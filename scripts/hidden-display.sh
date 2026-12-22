@@ -3,7 +3,7 @@
 # windows on the real one. The command is not run if that desktop does not come up.
 # usage: scripts/hidden-display.sh <command> [args...]
 # With HIDDEN_X11=1 the command sees an X11 desktop instead: that KWin looks after X11 windows too,
-# and WAYLAND_DISPLAY is not set.
+# and WAYLAND_DISPLAY leads nowhere.
 #   sudo drops the variable, so pass it on: sudo WAYLAND_DISPLAY="$WAYLAND_DISPLAY" waydroid-pogue ...
 # Its KWin has its own settings and D-Bus session, apart from the player's.
 set -euo pipefail
@@ -25,7 +25,8 @@ unset DISPLAY
 if [ -n "${HIDDEN_X11:-}" ]; then
   for _ in $(seq 100); do [ -s "$conf/x11" ] && break; sleep 0.1; done
   read -r x11 auth < "$conf/x11" || { echo "hidden X11 display did not start" >&2; exit 1; }
-  env -u WAYLAND_DISPLAY DISPLAY="$x11" XAUTHORITY="$auth" WAYDROID_POGUE_X11=1 HIDDEN_WAYLAND="$name" HIDDEN_DISPLAY_BUS="$(cat "$conf/bus")" "$@"
+  # (leaving WAYLAND_DISPLAY out would mean wayland-0: the real desktop)
+  env WAYLAND_DISPLAY=/nonexistent/hidden DISPLAY="$x11" XAUTHORITY="$auth" WAYDROID_POGUE_X11=1 HIDDEN_WAYLAND="$name" HIDDEN_DISPLAY_BUS="$(cat "$conf/bus")" "$@"
   exit
 fi
 WAYLAND_DISPLAY="$name" HIDDEN_DISPLAY_BUS=$(cat "$conf/bus") "$@"
