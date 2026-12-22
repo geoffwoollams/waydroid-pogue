@@ -23,9 +23,9 @@
 #
 # ---- entries
 
-runtime android13-pogue1 95b2f05ef9769a4e3fe83de43dfaeeff89a90e521b247648db0d86c9f2dadca8 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/waydroid-pogue-x86_64.tar.xz
-system android13-pogue1 14922728ade8db51387889627b80a40e926df6233b44670196c24c3398a397c2 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/system.img.xz
-vendor android13-pogue1 775a0745d86d102c6b6471fa1aafb74095fdac5e5cca139c32d7c150ed34c3a2 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/vendor.img.xz
+runtime android13-pogue1 952a7af263cf8a9662ea83ab0d237ee8d5c9122492f61a75912694efd24c67e7 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/waydroid-pogue-x86_64.tar.xz
+system android13-pogue1 6f812b57afe9fd6ec5bbd3d84a966fda0ec3f87ac3fe930babceef44ea67d31f 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/system.img.xz
+vendor android13-pogue1 7f86d629c290a81aa0d3a5b9f3b4110e8ec28c4debd0909f4ab63030a9a21dd7 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/vendor.img.xz
 addon/icu70-arm android13-pogue1 dc2c9b1b2bb78e927d19f994fcc97409a8198fdf9fe7f1320731819f3ac0c5aa 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/icu70-arm.zip
 addon/webview android13-pogue1 c468bd3ee17d9cf02bffb247f6236999e7ff66667b342ac0ca58686e301cdc84 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/webview.zip
 addon/houdini 2f8f088671182e17e67321e098e8411a3972a628 2e82cdc88ddc4d418f7fb861aeebb7c49c83a91b97f57da10510b5e1146a4ed5 0 https://github.com/supremegamers/vendor_intel_proprietary_houdini/archive/2f8f088671182e17e67321e098e8411a3972a628.zip
