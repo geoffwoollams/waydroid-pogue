@@ -30,6 +30,9 @@ fi
 if [ -f "$work/root/system/bin/init" ]; then # the system image
   sudo cp -r --preserve=mode "$here/files/." "$work/root/"
   sudo python3 -I "$here/patch.py" "$work/root"
+  if sudo grep -rl --include='*.rc' '^ *keycodes ' "$work/root"; then
+    echo "a service waits for a key combination, which would stop init (see remove.txt)" >&2; exit 1
+  fi
 fi
 sudo du -sh "$work/root"
 rm -f "$out"

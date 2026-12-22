@@ -2,6 +2,8 @@
 
 mod addon;
 mod android;
+mod bar;
+mod bar_draw;
 mod binder;
 mod container;
 mod erofs;
@@ -23,7 +25,8 @@ const USAGE: &str = "usage: waydroid-pogue <command>
 
   check                     what this machine supports
   setup                     (as root, once) add what `check` lists under setup
-  start [--no-network]      start Android and wait until it is ready
+  start [--no-network] [--windowed]
+                            start Android and wait until it is ready
   stop                      stop Android
   status                    whether Android is running (JSON)
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON)
@@ -31,7 +34,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
   list                      installed packages, asked of Android (JSON)
-  launch <package> [--no-network] [--keep-running]
+  launch <package> [--no-network] [--windowed] [--keep-running]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
   shell [command...]        a shell inside Android
@@ -64,6 +67,9 @@ fn run(args: &[String]) -> Result<i32> {
     if cmd == "__nsexec" {
         let pid = args.get(1).context("pid")?.parse()?;
         return android::nsexec_main(pid, &args[2..]);
+    }
+    if cmd == "__bar" {
+        return bar::main(&args[1..]);
     }
     if cmd == "__userns" {
         return userns::child_main(&args[1..]);
@@ -100,7 +106,7 @@ fn run(args: &[String]) -> Result<i32> {
         },
         "start" => {
             let t0 = Instant::now();
-            start(&session, &paths, Some(!args.iter().any(|a| a == "--no-network")))?;
+            start(&session, &paths, Some(!args.iter().any(|a| a == "--no-network")), args.iter().any(|a| a == "--windowed"))?;
             container::log::info(&format!("Android ready in {} ms", t0.elapsed().as_millis()));
             Ok(0)
         }
@@ -124,7 +130,7 @@ fn run(args: &[String]) -> Result<i32> {
             if args.len() < 2 {
                 bail!("install what?");
             }
-            let a = start(&session, &paths, None)?;
+            let a = start(&session, &paths, None, false)?;
             // The clock is the computer's, so this tells which games are the new ones.
             let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
             for f in &args[1..] {
@@ -142,7 +148,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "apps" => {
             let apps = if args.iter().any(|a| a == "--refresh") {
-                start(&session, &paths, None)?.refresh_apps()?
+                start(&session, &paths, None, false)?.refresh_apps()?
             } else {
                 android::known_apps(&paths)?
             };
@@ -150,27 +156,32 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "uninstall" => {
-            let a = start(&session, &paths, None)?;
+            let a = start(&session, &paths, None, false)?;
             a.uninstall(args.get(1).context("uninstall which package?")?)?;
             a.refresh_apps()?;
             Ok(0)
         }
         "list" => {
-            let a = start(&session, &paths, None)?;
+            let a = start(&session, &paths, None, false)?;
             println!("{}", serde_json::to_string_pretty(&a.list()?)?);
             Ok(0)
         }
         "launch" => {
             let pkg = args.get(1).context("launch which package?")?;
+            let windowed = args.iter().any(|a| a == "--windowed");
             let network = !args.iter().any(|a| a == "--no-network");
             let keep = args.iter().any(|a| a == "--keep-running");
             let was_running = container::running(&paths).is_some();
             let t0 = Instant::now();
             let r = (|| -> Result<()> {
-                let a = start(&session, &paths, Some(network))?;
+                let a = start(&session, &paths, Some(network), windowed)?;
                 let since = a.launch(pkg)?;
                 container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
                 let r = a.wait_game_end(pkg, since);
+                if !(was_running || keep) && !a.game_pids(pkg).is_empty() {
+                    // Closed, but still there: a moment to finish saving.
+                    std::thread::sleep(Duration::from_millis(500));
+                }
                 container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));
                 if was_running || keep {
                     let _ = a.hide();
@@ -208,7 +219,7 @@ fn run(args: &[String]) -> Result<i32> {
 
 /// Starts Android if it is not running, and waits until it is ready. `network`: whether it must
 /// have one, or None when that doesn't matter.
-fn start(session: &Session, paths: &Paths, network: Option<bool>) -> Result<android::Android> {
+fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool) -> Result<android::Android> {
     let was = container::running(paths);
     if let (Some(s), Some(n)) = (&was, network) {
         if s.network != n {
@@ -216,7 +227,7 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>) -> Result<andr
         }
     }
     let was = was.is_some();
-    container::start(session, paths, network.unwrap_or(true))?;
+    container::start(session, paths, network.unwrap_or(true), windowed)?;
     let a = android::Android::attach(paths)?;
     if !was {
         let t = a.wait_boot(Duration::from_secs(90))?;

@@ -24,7 +24,7 @@ waydroid-pogue check                       # what this machine supports, which A
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
 waydroid-pogue apps                        # the installed games, names and icons (JSON), without starting Android
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
-                                           # (--no-network: without internet access)
+                                           # (--no-network: without internet access; --windowed: not in full screen)
 waydroid-pogue uninstall com.example.game
 waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 ```
@@ -32,6 +32,10 @@ waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 `waydroid-pogue` with no arguments lists every command. It runs as the player, without root. Some
 computers need one thing set up first, once: when `check` lists anything under `setup`, run
 `sudo waydroid-pogue setup` (or through pkexec). [DESIGN.md](DESIGN.md#without-root) says what that changes.
+
+The game's window has wine-pogue's title bar: above the game in a window, and sliding down from the top of the screen in
+full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
+`WAYDROID_POGUE_BAR=0` leaves it out.
 
 It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
 

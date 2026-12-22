@@ -246,10 +246,14 @@ impl Android {
             // Named after the package here too, whatever Android said.
             let name = format!("{}.png", a.package);
             let to = kept.join(&name);
+            // For the title bar (bar_draw.rs).
+            let art = format!("{}.bar", a.package);
+            let _ = std::fs::copy(drawn.join(&art), kept.join(&art));
             a.icon = a.icon.take().filter(|_| std::fs::copy(drawn.join(&name), &to).is_ok()).map(|_| to);
         }
         for e in std::fs::read_dir(&kept)?.flatten() {
-            if !apps.iter().any(|a| a.icon.as_deref() == Some(&e.path())) {
+            let of = e.path().file_stem().map(|s| s.to_string_lossy().into_owned());
+            if !apps.iter().any(|a| Some(&a.package) == of.as_ref()) {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -315,6 +319,12 @@ impl Android {
     /// Closes the game's window (when Android keeps running).
     pub fn hide(&self) -> Result<()> {
         self.sh("setprop waydroid.active_apps none").map(|_| ())
+    }
+
+    /// Leaves the game as a phone's home button does, which lets it save.
+    pub fn go_home(&self) -> Result<()> {
+        self.hide()?;
+        self.sh("cmd activity start -a android.intent.action.MAIN -c android.intent.category.HOME").map(|_| ())
     }
 
     pub fn force_stop(&self, package: &str) -> Result<()> {

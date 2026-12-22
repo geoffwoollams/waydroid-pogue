@@ -7,7 +7,7 @@
 //! mounted on the host, and the loop devices detach by themselves when Android stops.
 
 use crate::paths::{ensure_dir, Paths, Session};
-use crate::{binder, gpu, loopdev, props, sandbox, setup, sys, userns, watcher};
+use crate::{bar, binder, gpu, loopdev, props, sandbox, setup, sys, userns, watcher};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
@@ -66,7 +66,7 @@ pub fn running(paths: &Paths) -> Option<State> {
     State::load(paths)
 }
 
-pub fn start(session: &Session, paths: &Paths, network: bool) -> Result<State> {
+pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) -> Result<State> {
     if let Some(s) = running(paths) {
         return Ok(s);
     }
@@ -133,6 +133,15 @@ pub fn start(session: &Session, paths: &Paths, network: bool) -> Result<State> {
     let (go_read, go_write) = pipe()?;
     let (err_read, err_write) = pipe()?;
     let (watcher_read, watcher_write) = std::os::unix::net::UnixStream::pair()?;
+    // Android's window goes by way of the title bar. Not in Steam's game mode, where there are no
+    // windows, nor as root.
+    let gamescope = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "gamescope") || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
+    let bar = session.wayland_socket().filter(|_| ids.is_some() && !gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0")).and_then(|_| {
+        let socket = paths.run.join("window");
+        let _ = std::fs::remove_file(&socket);
+        let l = std::os::unix::net::UnixListener::bind(&socket).map_err(|e| log::warn(&format!("no title bar: {e}"))).ok()?;
+        Some((l, socket))
+    });
     let args = ChildArgs {
         system: if ids.is_some() { paths.rootfs().join("system") } else { system_img },
         vendor: if ids.is_some() { paths.rootfs().join("vendor") } else { vendor_img },
@@ -141,7 +150,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool) -> Result<State> {
         props: props_path,
         data,
         render_node: gpu.as_ref().map(|g| g.render_node.clone()),
-        wayland: session.wayland_socket(),
+        wayland: bar.as_ref().map(|b| b.1.clone()).or(session.wayland_socket()),
         pulse: session.pulse_socket(),
         stage: paths.run.join("stage"),
         go_read: go_read.as_raw(),
@@ -155,6 +164,9 @@ pub fn start(session: &Session, paths: &Paths, network: bool) -> Result<State> {
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
+    if let (Some((listener, _)), Some(display)) = (bar, session.wayland_socket()) {
+        bar::spawn(listener, bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
+    }
 
     let result = (|| -> Result<(PathBuf, Option<i32>)> {
         let cgroup;
@@ -556,6 +568,13 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
             sys::bind_file(&host, &dev.join(n))?;
         }
     }
+    // Where the display driver makes its pipes for the mouse, keyboard and touch. It runs as
+    // Android's system user (1000) and can't make the folder itself; without it, games get no
+    // input. (1004 is Android's group for input.)
+    let input = dev.join("input");
+    std::fs::create_dir_all(&input)?;
+    std::fs::set_permissions(&input, std::os::unix::fs::PermissionsExt::from_mode(0o775))?;
+    std::os::unix::fs::chown(&input, Some(1000), Some(1004)).context("giving Android its input folder")?;
     if Path::new("/dev/net/tun").exists() {
         sys::bind_file(Path::new("/dev/net/tun"), &dev.join("tun"))?;
     }
