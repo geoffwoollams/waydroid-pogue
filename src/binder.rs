@@ -46,6 +46,10 @@ pub fn mount(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
     sys::mount(Some("binder"), dir, Some("binder"), 0, None).context("mounting binderfs")?;
     for name in DEVICES {
+        // Some kernels put the usual three there themselves (CONFIG_ANDROID_BINDER_DEVICES)
+        if dir.join(name).exists() {
+            continue;
+        }
         let ctl = OpenOptions::new().read(true).write(true).open(dir.join("binder-control"))?;
         let mut dev = BinderfsDevice { name: [0; 256], major: 0, minor: 0 };
         dev.name[..name.len()].copy_from_slice(name.as_bytes());

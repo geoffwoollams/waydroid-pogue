@@ -22,7 +22,6 @@ const DNS_ADDR: &str = "10.0.2.3";
 pub struct State {
     pub pid: i32,
     pub start_time: u64,
-    pub pasta_pid: Option<i32>,
     /// Whether Android was started with a network.
     pub network: bool,
     pub cgroup: PathBuf,
@@ -176,15 +175,17 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         bar::spawn(listener, bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
     }
 
-    let result = (|| -> Result<(PathBuf, Option<i32>)> {
+    let result = (|| -> Result<PathBuf> {
         ids.apply(pid).context("giving Android its user ids")?;
         let userns = std::fs::File::open(format!("/proc/{pid}/ns/user"))?;
         // systemd takes a moment: start the network meanwhile.
         let scope = Scope::ask(session, pid)?;
-        let pasta = if network { start_network(pid, paths)? } else { None };
-        if let Some(pasta) = pasta.filter(|_| !paths.settled().exists()) {
-            // The first time it is paused before Android runs: settle lets it go on.
-            unsafe { libc::kill(pasta, libc::SIGSTOP) };
+        if network {
+            start_network(pid, paths)?;
+            if !paths.settled().exists() {
+                // The first time it is paused before Android runs: settle lets it go on.
+                signal_network(paths, &[libc::SIGSTOP]);
+            }
         }
         let cgroup = scope.wait()?;
         // Let the container go on.
@@ -200,13 +201,14 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         if !msg.is_empty() {
             bail!("{}", String::from_utf8_lossy(&msg));
         }
-        Ok((cgroup, pasta))
+        Ok(cgroup)
     })();
-    let (cgroup, pasta_pid) = match result {
+    let cgroup = match result {
         Ok(p) => p,
         Err(e) => {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+            stop_network(paths);
             return Err(e);
         }
     };
@@ -214,7 +216,6 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let state = State {
         pid,
         start_time: sys::start_time(pid).unwrap_or(0),
-        pasta_pid,
         network,
         cgroup,
     };
@@ -227,15 +228,14 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
 /// whether it is online (android.rs).
 pub fn settle(paths: &Paths) -> Result<()> {
     let _lock = lock(paths)?;
-    let state = running(paths).context("Android is not running")?;
-    if let Some(pasta) = state.pasta_pid {
-        unsafe { libc::kill(pasta, libc::SIGCONT) };
-    }
+    running(paths).context("Android is not running")?;
+    signal_network(paths, &[libc::SIGCONT]);
     Ok(std::fs::write(paths.settled(), "")?)
 }
 
 pub fn stop(paths: &Paths) -> Result<bool> {
     let Some(state) = running(paths) else {
+        stop_network(paths);
         let _ = std::fs::remove_file(paths.state());
         return Ok(false);
     };
@@ -245,12 +245,7 @@ pub fn stop(paths: &Paths) -> Result<bool> {
     if std::fs::write(state.cgroup.join("cgroup.kill"), "1").is_err() {
         unsafe { libc::kill(state.pid, libc::SIGKILL) };
     }
-    if let Some(p) = state.pasta_pid {
-        unsafe {
-            libc::kill(p, libc::SIGTERM);
-            libc::kill(p, libc::SIGCONT); // in case it is still paused
-        }
-    }
+    stop_network(paths);
     let deadline = Instant::now() + Duration::from_secs(5);
     while sys::start_time(state.pid) == Some(state.start_time) && Instant::now() < deadline {
         // When this process started Android, init is our child: reap it.
@@ -388,12 +383,31 @@ pub fn cgroup_of(pid: i32) -> Option<PathBuf> {
     Some(Path::new(CGROUPS).join(path))
 }
 
-fn start_network(pid: i32, paths: &Paths) -> Result<Option<i32>> {
+/// Signals the pasta that `start_network` started last, if it is still there.
+fn signal_network(paths: &Paths, signals: &[libc::c_int]) {
+    let pidfile = paths.run.join("pasta.pid");
+    let Some(pid) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok()) else { return };
+    // Not some later process with its number: the file's name is among its arguments.
+    let args = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+    if args.split(|&b| b == 0).any(|a| a == pidfile.as_os_str().as_encoded_bytes()) {
+        for &s in signals {
+            unsafe { libc::kill(pid, s) };
+        }
+    }
+}
+
+/// pasta ends by itself when Android does, but not while it is paused.
+fn stop_network(paths: &Paths) {
+    signal_network(paths, &[libc::SIGTERM, libc::SIGCONT]);
+}
+
+fn start_network(pid: i32, paths: &Paths) -> Result<()> {
     let Some(pasta) = which("pasta") else {
         log::warn("pasta not found: Android has no network");
-        return Ok(None);
+        return Ok(());
     };
     let pidfile = paths.run.join("pasta.pid");
+    stop_network(paths); // one left paused by an Android that died on its first start
     let _ = std::fs::remove_file(&pidfile);
     // No ports forwarded in either direction and the host's own services out of reach
     // (--no-map-gw): Android only reaches out. DNS goes to the host's resolver through
@@ -414,7 +428,7 @@ fn start_network(pid: i32, paths: &Paths) -> Result<Option<i32>> {
     if !status.success() {
         bail!("pasta failed ({status})");
     }
-    Ok(std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse().ok()))
+    Ok(())
 }
 
 /// Removes a cgroup and every cgroup inside it (deepest first).
