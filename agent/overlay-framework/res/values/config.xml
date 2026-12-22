@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No lock screen. SystemUI is not in the image; naming a component that does not exist
+         makes Android treat the device as having no lock screen, so it never waits for one
+         to draw (5 s at every boot otherwise). -->
+    <string name="config_keyguardComponent" translatable="false">io.pogue.home/io.pogue.home.NoKeyguard</string>
+    <!-- No wallpaper to wait for at boot -->
+    <bool name="config_checkWallpaperAtBoot">false</bool>
+    <!-- No screensavers, no lock on sleep -->
+    <bool name="config_dreamsSupported">false</bool>
+    <bool name="config_dreamsEnabledByDefault">false</bool>
+</resources>

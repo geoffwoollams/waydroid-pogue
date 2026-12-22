@@ -1,0 +1,76 @@
+# Paths (relative to the image root) removed from the Android system image.
+# Kept on purpose: providers games call (Downloads, Media, Settings, Contacts),
+# Shell (pm/am), PackageInstaller, NetworkStack, PermissionController (apex).
+
+# Home screen, status bar, settings, setup
+system/system_ext/priv-app/Launcher3QuickStep
+system/system_ext/priv-app/SystemUI
+system/system_ext/priv-app/Settings
+system/system_ext/priv-app/LineageSetupWizard
+system/system_ext/priv-app/LineageParts
+system/system_ext/priv-app/ThemePicker
+system/system_ext/priv-app/Seedvault
+system/system_ext/priv-app/EmergencyInfo
+system/system_ext/priv-app/StorageManager
+system/system_ext/priv-app/AvatarPicker
+system/system_ext/priv-app/QuickAccessWallet
+system/system_ext/priv-app/WaydroidUpdater
+system/system_ext/app/AccessibilityMenu
+system/system_ext/app/LocalContactsBackup
+system/system_ext/app/Profiles
+system/product/priv-app/SettingsIntelligence
+system/product/priv-app/Contacts
+
+# Bundled apps
+system/product/app/Aperture
+system/product/app/ApertureLensLauncher
+system/product/app/Backgrounds
+system/product/app/Camelot
+system/product/app/DeskClock
+system/product/app/Etar
+system/product/app/ExactCalculator
+system/product/app/Gallery2
+system/product/app/Glimpse
+system/product/app/Jelly
+system/product/app/LatinIME
+system/product/app/PhotoTable
+system/product/app/Recorder
+system/product/app/ThemesStub
+system/product/app/Twelve
+system/app/BasicDreams
+system/app/EasterEgg
+system/app/PrintRecommendationService
+system/app/PrintSpooler
+system/app/SimAppDialog
+system/app/BookmarkProvider
+system/app/WallpaperBackup
+system/priv-app/LiveWallpapersPicker
+system/priv-app/DeviceDiagnostics
+system/priv-app/DeviceAsWebcam
+system/priv-app/ManagedProvisioning
+system/priv-app/PrivateSpace
+system/priv-app/BuiltInPrintService
+system/priv-app/DocumentsUI
+system/priv-app/SoundPicker
+system/priv-app/MtpService
+system/priv-app/Telecom
+system/priv-app/TeleService
+system/priv-app/MmsService
+system/priv-app/CalendarProvider
+system/priv-app/DynamicSystemInstallationService
+
+# WebView is an optional download (installed into /data when chosen)
+#system/product/app/webview  (needs a stand-in first: system_server will not start without a WebView provider)
+
+# Media and fonts
+system/product/media/wallpaper
+system/product/media/audio/ringtones
+system/product/media/audio/alarms
+system/product/media/audio/notifications
+system/fonts/NotoSerifCJK-Regular.ttc
+
+# Overlays for apps removed above
+system/product/overlay/ApertureFrameworksBaseOverlay.apk
+system/product/overlay/GlimpseFrameworksBaseOverlay.apk
+system/product/overlay/Launcher3Overlay.apk
+system/product/overlay/DocumentsUIOverlay.apk

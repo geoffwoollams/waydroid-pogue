@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PogueHome: the only "home screen" in the image. It draws one black frame so
+     Android can finish booting, then stays behind whatever game is running. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.pogue.home"
+    android:versionCode="1"
+    android:versionName="1">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
+    <application
+        android:label="Pogue"
+        android:persistent="false"
+        android:allowBackup="false"
+        android:hasCode="true"
+        android:directBootAware="true"
+        android:defaultToDeviceProtectedStorage="true">
+        <activity
+            android:name=".HomeActivity"
+            android:exported="true"
+            android:directBootAware="true"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:stateNotNeeded="true"
+            android:resumeWhilePausing="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:screenOrientation="unspecified"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
+            <intent-filter android:priority="1000">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
