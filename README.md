@@ -53,7 +53,7 @@ While running it also uses `$XDG_RUNTIME_DIR/waydroid-pogue/`.
 ## How Pogue uses it
 
 Nothing is downloaded until the first time someone adds an Android game. Pogue then offers the download, with WebView
-as an option for games that show web pages, and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
+as an option (on by default: many games with ads crash without it), and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
 1. the runtime;
 2. the two images, unpacked into `images/`;
 3. the ARM translator `check` names:

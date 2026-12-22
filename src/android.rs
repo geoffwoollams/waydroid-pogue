@@ -367,7 +367,10 @@ impl Android {
             seen |= alive;
             if seen && !alive {
                 container::log::info(&format!("{package} is no longer running"));
-                return Ok(());
+                return match self.crash(package) {
+                    Some(why) => Err(anyhow::anyhow!(why)),
+                    None => Ok(()),
+                };
             }
             if !seen && t0.elapsed() > Duration::from_secs(30) {
                 bail!("{package} did not start");
@@ -384,6 +387,20 @@ impl Android {
                 }
             }
         }
+    }
+
+    /// What to tell the player if the game ended by crashing.
+    fn crash(&self, package: &str) -> Option<String> {
+        // (a native crash is written down a moment after the process is gone)
+        for _ in 0..5 {
+            if crashed(&self.sh("logcat -d -b crash").unwrap_or_default(), package) {
+                // Many games' ads need WebView, and not all of them check that it is there.
+                let no_webview = !self.sh("logcat -d | grep -m1 MissingWebViewPackageException").unwrap_or_default().is_empty();
+                return Some(if no_webview { "the game crashed: it needs WebView" } else { "the game crashed" }.into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        None
     }
 
     /// Host PIDs of the package's processes inside this Android.
@@ -417,6 +434,14 @@ fn log_check_encrypted(zip: &mut zip::ZipArchive<File>) -> Result<()> {
         return Ok(());
     }
     bail!("this .apkm bundle is encrypted; export it as an .apks or .xapk instead")
+}
+
+/// Whether Android's crash log has a crash of the game itself (not of a helper process of its).
+fn crashed(log: &str, package: &str) -> bool {
+    log.lines().any(|l| {
+        l.split_once(" Process: ").is_some_and(|(_, p)| p.split(',').next() == Some(package))
+            || l.split_once("Cmdline: ").is_some_and(|(_, c)| c.trim() == package)
+    })
 }
 
 pub fn check_package_name(p: &str) -> Result<()> {
@@ -466,4 +491,18 @@ pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
     }
     let status = cmd.status().with_context(|| format!("running {}", argv[0]))?;
     Ok(status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crashed;
+
+    #[test]
+    fn only_the_games_own_crash_counts() {
+        let java = "12-22 08:54:42.935   756  1960 E AndroidRuntime: Process: org.a.game, PID: 756\n";
+        let native = "12-22 08:54:53.314   719   890 F DEBUG   : Cmdline: org.a.game\n";
+        assert!(crashed(java, "org.a.game") && crashed(native, "org.a.game"));
+        assert!(!crashed(java, "org.a") && !crashed(native, "org.a.game2") && !crashed("", "org.a.game"));
+        assert!(!crashed(&java.replace("game,", "game:ads,"), "org.a.game"));
+    }
 }
