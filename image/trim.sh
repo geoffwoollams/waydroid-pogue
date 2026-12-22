@@ -1,6 +1,6 @@
 #!/bin/bash
 # Make a trimmed, compressed (EROFS) copy of a Waydroid system or vendor image. Needs root.
-# usage: trim.sh <image in> <image out> [compression, default lz4hc]
+# usage: trim.sh <image in> <image out> [compression, default lz4hc; none for none]
 #   REMOVE    paths to delete, one per line (default: remove.txt; /dev/null for none)
 #   PROP_ADD  lines appended to system/build.prop when the image has one (default: build.prop.add)
 #   OVERLAY   folder copied over the image's root (default: overlay/, built by agent/build.sh)
@@ -27,9 +27,13 @@ fi
 if [ -d "$overlay" ]; then
   sudo cp -r --preserve=mode "$overlay/." "$work/root/"
 fi
+if [ -f "$work/root/system/bin/init" ]; then # the system image
+  sudo cp -r --preserve=mode "$here/files/." "$work/root/"
+  sudo python3 -I "$here/patch.py" "$work/root"
+fi
 sudo du -sh "$work/root"
 rm -f "$out"
 # -T0: fixed timestamps, so the same input gives the same image.
-sudo mkfs.erofs -z"$comp" -T0 "$out" "$work/root" >/dev/null
+sudo mkfs.erofs $([ "$comp" = none ] || echo "-z$comp") -T0 "$out" "$work/root" >/dev/null
 sudo chown "$(id -u):$(id -g)" "$out"
 ls -la "$out"

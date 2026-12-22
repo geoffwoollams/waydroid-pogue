@@ -1,6 +1,6 @@
 # Paths (relative to the image root) removed from the Android system image.
 # Kept on purpose: providers games call (Downloads, Media, Settings, Contacts),
-# Shell (pm/am), PackageInstaller, NetworkStack, PermissionController (apex).
+# Shell (pm/am), PackageInstaller, NetworkStackNext, PermissionController (apex).
 
 # Home screen, status bar, settings, setup
 system/system_ext/priv-app/Launcher3QuickStep
@@ -129,3 +129,151 @@ system/product/overlay/NavigationBarModeGestural
 system/product/overlay/NavigationBarModeGesturalExtraWideBack
 system/product/overlay/NavigationBarModeGesturalNarrowBack
 system/product/overlay/NavigationBarModeGesturalWideBack
+
+# ==== Second round: nothing here is used by games in one window on a PC ====
+# apps with no use here
+system/app/NfcNci
+system/app/SecureElement
+system/app/KeyChain
+system/app/CertInstaller
+system/app/CompanionDeviceManager
+system/app/CaptivePortalLogin
+system/app/CameraExtensionsProxy
+system/app/HTMLViewer
+system/app/PacProcessor
+system/priv-app/StatementService
+system/priv-app/MediaProviderLegacy
+system/priv-app/BlockedNumberProvider
+system/priv-app/BackupRestoreConfirmation
+system/priv-app/SharedStorageBackup
+system/priv-app/LocalTransport
+system/priv-app/VpnDialogs
+system/priv-app/ProxyHandler
+system/priv-app/DownloadProviderUi
+system/system_ext/app/WAPPushManager
+system/system_ext/app/SimpleSettingsConfig
+system/system_ext/priv-app/SimpleDeviceConfig
+system/apex/com.android.tethering/app
+system/apex/com.android.wifi/app
+system/apex/com.android.ondevicepersonalization/app
+system/product/overlay/DisplayCutoutEmulationWaterfall
+system/product/overlay/DisplayCutoutEmulationHole
+system/product/overlay/DisplayCutoutEmulationDouble
+system/product/overlay/DisplayCutoutEmulationTall
+system/product/overlay/DisplayCutoutEmulationCorner
+system/product/overlay/LineageBlackTheme
+# NetworkStackNext, the same package, is the one Android uses
+system/priv-app/NetworkStack
+# files nothing reads
+system/apex/com.android.btservices/lib64/libbluetooth_jni.so
+system/fonts/NotoColorEmojiLegacy.ttf
+system/product/lib64/libjni_latinime.so
+system/product/lib64/libjni_jpegstream.so
+system/etc/NOTICE.xml.gz
+system/etc/protolog.conf.json.gz
+# start-up jobs and daemons
+system/etc/init/profcollectd.rc
+system/etc/init/heapprofd.rc
+system/etc/init/perfetto.rc
+system/etc/init/traced_perf.rc
+system/etc/init/atrace.rc
+system/etc/init/atrace_userdebug.rc
+system/etc/init/simpleperf.rc
+system/etc/init/lpdumpd.rc
+system/etc/init/bootstat.rc
+system/etc/init/bootstat-debug.rc
+system/etc/init/incidentd.rc
+system/etc/init/dumpstate.rc
+system/etc/init/dmesgd.rc
+system/etc/init/logtagd.rc
+system/etc/init/logcatd.rc
+system/etc/init/llkd.rc
+system/etc/init/gsid.rc
+system/etc/init/snapuserd.rc
+system/etc/init/storaged.rc
+system/etc/init/mdnsd.rc
+system/etc/init/mtpd.rc
+system/etc/init/racoon.rc
+system/etc/init/uncrypt.rc
+system/etc/init/usbd.rc
+system/etc/init/wificond.rc
+system/etc/init/recovery-persist.rc
+system/etc/init/recovery-refresh.rc
+system/etc/init/clean_scratch_files.rc
+system/etc/init/bootanim.rc
+system/etc/init/blank_screen.rc
+system/etc/init/rss_hwm_reset.rc
+# tools (developer, disk, phone modem)
+system/bin/simpleperf
+system/bin/simpleperf_app_runner
+system/bin/profcollectd
+system/bin/profcollectctl
+system/lib64/libsimpleperf_profcollect.so
+system/bin/perfetto
+system/bin/heapprofd
+system/bin/traced
+system/bin/traced_probes
+system/bin/traced_perf
+system/bin/trigger_perfetto
+system/bin/tcpdump
+system/bin/strace
+system/bin/iperf3
+system/bin/snapshotctl
+system/bin/snapuserd
+system/bin/gsid
+system/bin/gsi_tool
+system/bin/lpdump
+system/bin/lpdumpd
+system/bin/mdnsd
+system/bin/mtpd
+system/bin/racoon
+system/bin/wificond
+system/bin/storaged
+system/bin/incidentd
+system/bin/incident
+system/bin/incident_helper
+system/bin/dumpstate
+system/bin/llkd
+system/bin/uncrypt
+system/bin/usbd
+system/bin/bootanimation
+system/bin/iw
+system/bin/mkfs.erofs
+system/bin/dump.erofs
+system/bin/fsck.erofs
+system/bin/make_f2fs
+system/bin/fsck.f2fs
+system/bin/dump.f2fs
+system/bin/resize2fs
+system/bin/tune2fs
+system/bin/e2fsdroid
+system/bin/mke2fs
+system/bin/e2fsck
+system/bin/sgdisk
+system/bin/mkfs.ntfs
+system/bin/mount.ntfs
+system/bin/fsck.ntfs
+system/bin/mkfs.exfat
+system/bin/fsck.exfat
+system/system_ext/bin
+system/framework/monkey.jar
+system/framework/uiautomator.jar
+system/framework/hid.jar
+system/framework/vr.jar
+system/framework/telecom.jar
+system/framework/lockagent.jar
+system/framework/incident-helper-cmd.jar
+system/framework/requestsync.jar
+system/lib64/liblockagent.so
+# SSH server, updater, root adb (commands go in through the runtime, not adb)
+system/product/bin
+system/product/etc/ssh
+system/product/etc/init/init.openssh.rc
+system/product/lib64/libssh.so
+system/system_ext/etc/init/adb_root.rc
+system/system_ext/etc/init/init.lineage-updater.rc
+system/apex/com.android.adbd/etc/init.rc
+system/apex/com.android.os.statsd/etc/init.rc
+# Replaced by image/files (see there)
+system/bin/iptables-restore
+system/bin/ip6tables-restore

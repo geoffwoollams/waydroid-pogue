@@ -1,0 +1,5 @@
+#!/system/bin/sh
+# Stands in for Android's own: most Linux kernels now come without legacy iptables, and there
+# Android tried each of its 39 batches of rules in vain, 100 ms at a time, before it would start.
+# netd ends each batch with #PING and waits for it to come back; the rules are ignored, as before.
+while IFS= read -r l; do [ "$l" = "#PING" ] && echo "#PING"; done
