@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PogueVending: an offline stand-in for the Play Store, which Google's client libraries want
+     beside Play services. Billing is unavailable and the licence server can't be reached.
+     Shares its code with PogueGms (agent/gms/src); like it, has no INTERNET permission.
+
+     Left out, so that games hear "not available" from their own client library: Play Integrity,
+     asset delivery, in-app updates, in-app reviews and the install referrer. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.android.vending"
+    android:versionCode="999999999"
+    android:versionName="offline">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
+    <application
+        android:label="Offline Play Store"
+        android:allowBackup="false"
+        android:hasCode="true">
+        <meta-data android:name="fake-signature" android:value="@string/google_certificate" />
+
+        <service android:name="io.pogue.gms.BillingService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.android.vending.billing.InAppBillingService.BIND" />
+            </intent-filter>
+        </service>
+
+        <service android:name="io.pogue.gms.LicensingService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.android.vending.licensing.ILicensingService" />
+            </intent-filter>
+        </service>
+
+        <!-- "Rate this game" and "more games" buttons: nothing happens. -->
+        <activity
+            android:name="io.pogue.gms.CancelActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="market" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="http" />
+                <data android:scheme="https" />
+                <data android:host="play.google.com" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

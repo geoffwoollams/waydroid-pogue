@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- PogueGms: an offline stand-in for Google Play services. It is there, and as new as any game
+     asks for, but nobody is signed in and nothing else is offered. It has no INTERNET permission,
+     so it could not reach Google if it tried.
+
+     Only services with something better to say than "unavailable" are here. For any other, the
+     game's own copy of Google's client library fails to bind and reports API_UNAVAILABLE.
+
+     The certificate it reports (@string/google_certificate, filled in by agent/build.sh) is Google's
+     public one, which client libraries compare with. Android reports it only for the key that
+     image/trust-gms.py put in services.jar. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.google.android.gms"
+    android:versionCode="999999999"
+    android:versionName="offline">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
+    <application
+        android:label="Offline Google Play services"
+        android:allowBackup="false"
+        android:hasCode="true">
+        <meta-data android:name="fake-signature" android:value="@string/google_certificate" />
+
+        <!-- Play Games and Google sign-in: "sign-in required". -->
+        <service android:name="io.pogue.gms.SignedOutService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.games.service.START" />
+                <action android:name="com.google.android.gms.games.internal.connect.service.START" />
+                <action android:name="com.google.android.gms.auth.api.signin.service.START" />
+            </intent-filter>
+        </service>
+
+        <!-- The advertising ID of someone who has deleted it. -->
+        <service android:name="io.pogue.gms.AdvertisingIdService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.ads.identifier.service.START" />
+            </intent-filter>
+        </service>
+
+        <!-- Screens games open without checking that they exist: closed at once, as cancelled. -->
+        <activity
+            android:name="io.pogue.gms.CancelActivity"
+            android:exported="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="com.google.android.gms.auth.GOOGLE_SIGN_IN" />
+                <action android:name="com.google.android.gms.common.account.CHOOSE_ACCOUNT" />
+                <action android:name="com.google.android.gms.common.account.CHOOSE_ACCOUNT_USERTILE" />
+                <action android:name="com.google.android.gms.games.PLAY_GAMES_UPGRADE" />
+                <action android:name="com.google.android.gms.games.SHOW_SELECT_SNAPSHOT" />
+                <action android:name="com.google.android.gms.games.VIEW_ACHIEVEMENTS" />
+                <action android:name="com.google.android.gms.games.VIEW_LEADERBOARDS" />
+                <action android:name="com.google.android.gms.games.VIEW_LEADERBOARD_SCORES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
