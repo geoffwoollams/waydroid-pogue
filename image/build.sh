@@ -22,8 +22,8 @@ mkdir -p "$work/overlay/system/framework"
 python3 "$here/trust-gms.py" "$work/services.jar" "$work/overlay/system/framework/services.jar" "$work/gms.der"
 chmod 644 "$work/overlay/system/framework/services.jar"
 
-OVERLAY="$work/overlay" "$here/trim.sh" "$system" "$out/system.img" none
-REMOVE="$here/remove-vendor.txt" OVERLAY=/nonexistent "$here/trim.sh" "$vendor" "$out/vendor.img" none
+OVERLAY="$work/overlay" "$here/trim.sh" "$system" "$out/system.img"
+REMOVE="$here/remove-vendor.txt" OVERLAY=/nonexistent "$here/trim.sh" "$vendor" "$out/vendor.img"
 
 cd "$out"
 # The images hold plain files: xz then makes a much smaller download than from ones already

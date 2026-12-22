@@ -98,6 +98,10 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
         let mut e = zip.by_index(i)?;
         let Some(rel) = place(e.name()) else { continue };
         let out = dest.join(&rel);
+        // Nor through a link an earlier entry made.
+        if rel.ancestors().skip(1).any(|a| dest.join(a).is_symlink()) {
+            bail!("{} is not a proper add-on ({} goes through a link)", zip_path.display(), rel.display());
+        }
         let mode = e.unix_mode().unwrap_or(0o644);
         if e.is_dir() {
             std::fs::create_dir_all(&out)?;

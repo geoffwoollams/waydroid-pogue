@@ -8,7 +8,6 @@ mod binder;
 mod container;
 mod erofs;
 mod gpu;
-mod loopdev;
 mod paths;
 mod props;
 mod sandbox;
@@ -32,7 +31,8 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             start Android and wait until it is ready
   stop                      stop Android
   status                    whether Android is running (JSON)
-  install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON)
+  install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
+                            Leaves Android running, as every command but launch does: see stop
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
@@ -79,6 +79,9 @@ fn run(args: &[String]) -> Result<i32> {
     }
     if cmd == "__userns-in" {
         return userns::in_main(&args[1..]);
+    }
+    if sys::is_root() && !matches!(cmd, "setup" | "help" | "--help") {
+        bail!("run this as the player, not as root: only setup needs it");
     }
     let session = Session::detect()?;
     let paths = Paths::new(&session);
@@ -239,7 +242,11 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
     let boot = || {
         container::start(session, paths, network.unwrap_or(true), windowed)?;
         let a = android::Android::attach(paths)?;
-        let t = if was { Duration::ZERO } else { a.wait_boot(Duration::from_secs(90))? };
+        // (at once when it is ready; another command may have only just started it)
+        let t = a.wait_boot(Duration::from_secs(90))?;
+        if !paths.settled().exists() {
+            a.settle()?;
+        }
         Ok::<_, anyhow::Error>((a, t))
     };
     let mut booted = boot();
@@ -259,11 +266,11 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
     let gpu = gpu::detect();
     let images = ["system.img", "vendor.img"].iter().all(|i| {
         let image = paths.images().join(i);
-        image.exists() || (!sys::is_root() && container::unpacked(paths, &image))
+        image.exists() || container::unpacked(paths, &image)
     });
     let report = serde_json::json!({
         // Not empty: `waydroid-pogue setup` has to run once as root (e.g. through pkexec).
-        "setup": if sys::is_root() { Vec::new() } else { setup::missing(session) },
+        "setup": setup::missing(session),
         "binderfs": binder::available(),
         "gpu": gpu.as_ref().map(|g| serde_json::json!({ "node": g.render_node, "driver": g.kernel_driver })),
         // Where games would show: "wayland", "x11" or nowhere.

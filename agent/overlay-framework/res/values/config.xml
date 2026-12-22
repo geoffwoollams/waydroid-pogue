@@ -6,6 +6,8 @@
     <string name="config_keyguardComponent" translatable="false">io.pogue.home/io.pogue.home.NoKeyguard</string>
     <!-- No wallpaper to wait for at boot -->
     <bool name="config_checkWallpaperAtBoot">false</bool>
+    <!-- The time is the computer's: no asking a time server (Google's) at every start -->
+    <string name="config_ntpServer" translatable="false"></string>
     <!-- No screensavers, no lock on sleep -->
     <bool name="config_dreamsSupported">false</bool>
     <bool name="config_dreamsEnabledByDefault">false</bool>

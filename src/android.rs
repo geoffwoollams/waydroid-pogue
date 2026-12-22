@@ -6,7 +6,6 @@ use crate::paths::Paths;
 use crate::sandbox;
 use anyhow::{bail, Context, Result};
 use std::fs::File;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -51,10 +50,15 @@ impl Android {
     }
 
     pub fn sh(&self, script: &str) -> Result<String> {
-        let out = self.command(&["/system/bin/sh", "-c", script]).stdin(Stdio::null()).output()?;
+        self.run(&["/system/bin/sh", "-c", script])
+    }
+
+    /// Runs a command without a shell: for anything a game or its files name.
+    fn run(&self, argv: &[&str]) -> Result<String> {
+        let out = self.command(argv).stdin(Stdio::null()).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         if !out.status.success() {
-            bail!("`{script}` failed: {}{}", stdout.trim(), String::from_utf8_lossy(&out.stderr).trim());
+            bail!("`{}` failed: {}{}", argv.join(" "), stdout.trim(), String::from_utf8_lossy(&out.stderr).trim());
         }
         Ok(stdout)
     }
@@ -82,38 +86,34 @@ impl Android {
         bail!("Android did not finish starting within {} s", timeout.as_secs())
     }
 
+    /// The first start: Android isn't to ask Google whether it is online each time it starts. Its
+    /// network waits until that is in its settings, and saved.
+    pub fn settle(&self) -> Result<()> {
+        self.sh("cmd settings put global captive_portal_mode 0; \
+                 for i in $(seq 100); do grep -q captive_portal_mode /data/system/users/0/settings_global.xml && exit 0; sleep 0.1; done; exit 1")
+            .context("setting Android up")?;
+        container::settle(&self.paths)
+    }
+
     // -----------------------------------------------------------------------------------
     // Packages
 
     /// Installs an .apk, or the split APKs and OBB files of an .xapk / .apks / .apkm bundle.
-    /// Returns the package name when it could be read.
-    pub fn install(&self, file: &Path) -> Result<Option<String>> {
+    pub fn install(&self, file: &Path) -> Result<()> {
         let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match ext.as_str() {
             "apk" => {
                 let size = std::fs::metadata(file)?.len();
                 let name = file.file_name().unwrap().to_string_lossy().into_owned();
-                self.install_session(vec![Part { name, size, open: Box::new({
-                    let f = file.to_path_buf();
-                    move || Ok(Box::new(File::open(&f)?) as Box<dyn Read>)
-                }) }])?;
-                Ok(None)
+                self.install_session(vec![(name, size)], |_, to| Ok(std::io::copy(&mut File::open(file)?, to)?))
             }
             "xapk" | "apks" | "apkm" => self.install_bundle(file),
             _ => bail!("{} is not an APK or an APK bundle", file.display()),
         }
     }
 
-    fn install_bundle(&self, file: &Path) -> Result<Option<String>> {
+    fn install_bundle(&self, file: &Path) -> Result<()> {
         let mut zip = zip::ZipArchive::new(File::open(file)?).context("reading the bundle")?;
-        let mut package = None;
-        if let Ok(mut m) = zip.by_name("manifest.json") {
-            let mut s = String::new();
-            m.read_to_string(&mut s)?;
-            package = serde_json::from_str::<serde_json::Value>(&s)
-                .ok()
-                .and_then(|v| v.get("package_name").and_then(|p| p.as_str()).map(String::from));
-        }
         if zip.by_name("info.json").is_err() && file.extension().map_or(false, |e| e == "apkm") {
             // Older APKMirror bundles are encrypted.
             log_check_encrypted(&mut zip)?;
@@ -126,37 +126,25 @@ impl Android {
             if name.ends_with(".apk") && !name.contains('/') {
                 parts.push((i, name, e.size()));
             } else if name.starts_with("Android/obb/") && !e.is_dir() {
-                obbs.push((i, name, e.size()));
+                if name.split('/').any(|part| part == "..") {
+                    bail!("{} is not a proper bundle ({name})", file.display());
+                }
+                obbs.push((i, name));
             }
         }
         if parts.is_empty() {
             bail!("no APKs in {}", file.display());
         }
-        let path = file.to_path_buf();
-        self.install_session(
-            parts
-                .into_iter()
-                .map(|(i, name, size)| {
-                    let path = path.clone();
-                    Part {
-                        name,
-                        size,
-                        open: Box::new(move || {
-                            let mut z = zip::ZipArchive::new(File::open(&path)?)?;
-                            let mut buf = Vec::new();
-                            z.by_index(i)?.read_to_end(&mut buf)?;
-                            Ok(Box::new(std::io::Cursor::new(buf)) as Box<dyn Read>)
-                        }),
-                    }
-                })
-                .collect(),
-        )?;
+        let numbers: Vec<usize> = parts.iter().map(|p| p.0).collect();
+        self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), |n, to| {
+            Ok(std::io::copy(&mut zip.by_index(numbers[n])?, to)?)
+        })?;
         // OBB files go through Android's shared storage, so they get its owners and permissions.
-        for (i, name, _) in obbs {
+        for (i, name) in obbs {
             let dest = format!("/storage/emulated/0/{name}");
             let dir = dest.rsplit_once('/').map(|d| d.0).unwrap_or("/storage/emulated/0");
             let mut child = self
-                .command(&["/system/bin/sh", "-c", &format!("mkdir -p '{dir}' && cat > '{dest}'")])
+                .command(&["/system/bin/sh", "-c", "mkdir -p \"$1\" && cat > \"$2\"", "sh", dir, &dest])
                 .stdin(Stdio::piped())
                 .spawn()?;
             std::io::copy(&mut zip.by_index(i)?, child.stdin.as_mut().unwrap())?;
@@ -165,11 +153,12 @@ impl Android {
                 bail!("copying {name} failed");
             }
         }
-        Ok(package)
+        Ok(())
     }
 
-    fn install_session(&self, parts: Vec<Part>) -> Result<()> {
-        let total: u64 = parts.iter().map(|p| p.size).sum();
+    /// Installs APKs, given as (name, size). `copy` writes one, by its number.
+    fn install_session(&self, parts: Vec<(String, u64)>, mut copy: impl FnMut(usize, &mut dyn std::io::Write) -> Result<u64>) -> Result<()> {
+        let total: u64 = parts.iter().map(|p| p.1).sum();
         // -r replace, -d allow downgrade, -t test packages, -g grant all permissions
         // (there is no one to ask: no permission dialogs).
         let out = self.sh(&format!("cmd package install-create -r -d -t -g -S {total}"))?;
@@ -179,22 +168,21 @@ impl Android {
             .and_then(|s| s.parse::<u64>().ok())
             .with_context(|| format!("unexpected answer: {out}"))?;
         let result = (|| -> Result<()> {
-            for (n, p) in parts.into_iter().enumerate() {
-                let name = format!("{n}_{}", p.name.replace(['/', ' ', '\''], "_"));
+            for (n, (part, size)) in parts.iter().enumerate() {
+                let name = format!("{n}_{}", part.replace(['/', ' ', '\''], "_"));
                 let mut child = self
-                    .command(&["cmd", "package", "install-write", "-S", &p.size.to_string(), &session.to_string(), &name, "-"])
+                    .command(&["cmd", "package", "install-write", "-S", &size.to_string(), &session.to_string(), &name, "-"])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()?;
-                let mut input = (p.open)()?;
-                let copied = std::io::copy(&mut input, child.stdin.as_mut().unwrap());
+                let copied = copy(n, child.stdin.as_mut().unwrap());
                 drop(child.stdin.take());
                 // Android's own words say more than the broken pipe they come with.
                 let out = child.wait_with_output()?;
                 if !out.status.success() {
                     let said = [out.stdout, out.stderr].concat();
-                    bail!("writing {}: {}", p.name, String::from_utf8_lossy(&said).trim());
+                    bail!("writing {part}: {}", String::from_utf8_lossy(&said).trim());
                 }
                 copied?;
             }
@@ -287,7 +275,8 @@ impl Android {
             since = Self::uptime_ms();
             // The display driver opens a window only for the apps named here (Waydroid's
             // "single window" mode: the app fills one window; nothing else is ever shown).
-            let out = self.sh(&format!("setprop waydroid.active_apps {package} && cmd activity start-activity -n {component}"))?;
+            self.run(&["setprop", "waydroid.active_apps", package])?;
+            let out = self.run(&["cmd", "activity", "start-activity", "-n", &component])?;
             if out.contains("Error") {
                 bail!("{}", out.trim());
             }
@@ -429,12 +418,6 @@ impl Android {
     }
 }
 
-struct Part {
-    name: String,
-    size: u64,
-    open: Box<dyn Fn() -> Result<Box<dyn Read>>>,
-}
-
 fn log_check_encrypted(zip: &mut zip::ZipArchive<File>) -> Result<()> {
     if zip.file_names().any(|n| n.ends_with(".apk")) {
         return Ok(());
@@ -476,20 +459,16 @@ pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
     if let Some(cgroup) = container::cgroup_of(pid) {
         let _ = std::fs::write(cgroup.join("cgroup.procs"), std::process::id().to_string());
     }
-    let rootless = !crate::sys::is_root();
     let mut fds = Vec::new();
     // The user namespace first: it is what allows entering the others.
-    let user: &[&str] = if rootless { &["user"] } else { &[] };
-    for ns in user.iter().chain(&["cgroup", "ipc", "uts", "net", "pid", "mnt"]) {
+    for ns in ["user", "cgroup", "ipc", "uts", "net", "pid", "mnt"] {
         fds.push((ns, File::open(format!("/proc/{pid}/ns/{ns}")).with_context(|| format!("opening {ns} namespace"))?));
     }
     for (ns, f) in &fds {
         crate::sys::check(unsafe { libc::setns(f.as_raw_fd(), 0) }, &format!("entering {ns} namespace"))?;
     }
-    if rootless {
-        crate::userns::become_root()?;
-    }
-    sandbox::apply(if rootless { sandbox::For::Rootless } else { sandbox::For::Root })?;
+    crate::userns::become_root()?;
+    sandbox::apply(false)?;
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).env_clear().envs(env);
     if !cmd.get_envs().any(|(k, _)| k == "PATH") {

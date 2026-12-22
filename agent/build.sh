@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the APKs that go into the image, with the Android SDK's command-line tools (no Gradle):
-#   <out>/system/app/PogueHome/PogueHome.apk               blank home + stand-in lock screen
+#   <out>/system/app/PogueHome/PogueHome.apk               blank home screen
 #   <out>/system/product/overlay/PogueFramework.apk        framework settings overlay
 #   <out>/system/priv-app/PogueGms/PogueGms.apk            offline stand-in for Google Play services
 #   <out>/system/priv-app/PogueVending/PogueVending.apk    offline stand-in for the Play Store

@@ -1,12 +1,12 @@
 #!/bin/bash
-# Make a trimmed, compressed (EROFS) copy of a Waydroid system or vendor image. Needs root.
-# usage: trim.sh <image in> <image out> [compression, default lz4hc; none for none]
+# Make a trimmed copy (EROFS) of a Waydroid system or vendor image. Needs root.
+# usage: trim.sh <image in> <image out>
 #   REMOVE    paths to delete, one per line (default: remove.txt; /dev/null for none)
 #   PROP_ADD  lines appended to system/build.prop when the image has one (default: build.prop.add)
 #   OVERLAY   folder copied over the image's root (default: overlay/, built by agent/build.sh)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-in=$1 out=$2 comp=${3:-lz4hc}
+in=$1 out=$2
 remove=${REMOVE:-$here/remove.txt}
 prop_add=${PROP_ADD:-$here/build.prop.add}
 overlay=${OVERLAY:-$here/overlay}
@@ -38,6 +38,6 @@ sudo python3 -I "$here/phone.py" "$work/root"
 sudo du -sh "$work/root"
 rm -f "$out"
 # -T0: fixed timestamps, so the same input gives the same image.
-sudo mkfs.erofs $([ "$comp" = none ] || echo "-z$comp") -T0 "$out" "$work/root" >/dev/null
+sudo mkfs.erofs -T0 "$out" "$work/root" >/dev/null
 sudo chown "$(id -u):$(id -g)" "$out"
 ls -la "$out"

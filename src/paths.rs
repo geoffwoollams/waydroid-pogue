@@ -41,6 +41,7 @@ impl Session {
     pub fn detect() -> Result<Session> {
         let uid = ["PKEXEC_UID", "SUDO_UID"]
             .iter()
+            .filter(|_| crate::sys::is_root())
             .find_map(|v| std::env::var(v).ok()?.parse::<u32>().ok())
             .unwrap_or_else(|| unsafe { libc::getuid() });
         let (user, home, gid) = passwd(uid)?;
@@ -106,7 +107,7 @@ fn passwd(uid: u32) -> Result<(String, PathBuf, u32)> {
 pub struct Paths {
     /// ~/.local/share/waydroid-pogue
     pub root: PathBuf,
-    /// $XDG_RUNTIME_DIR/waydroid-pogue (as root, /run/waydroid-pogue): state, log, generated props
+    /// $XDG_RUNTIME_DIR/waydroid-pogue: state, log, generated props
     pub run: PathBuf,
 }
 
@@ -115,7 +116,7 @@ impl Paths {
         let root = std::env::var_os("WAYDROID_POGUE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| session.home.join(".local/share/waydroid-pogue"));
-        let run = if crate::sys::is_root() { PathBuf::from("/run/waydroid-pogue") } else { session.runtime_dir.join("waydroid-pogue") };
+        let run = session.runtime_dir.join("waydroid-pogue");
         Paths { root, run }
     }
     /// system.img and vendor.img
@@ -142,6 +143,10 @@ impl Paths {
     }
     pub fn icons(&self) -> PathBuf {
         self.root.join("icons")
+    }
+    /// There once Android's first start is over (container::settle)
+    pub fn settled(&self) -> PathBuf {
+        self.root.join("settled")
     }
     pub fn state(&self) -> PathBuf {
         self.run.join("state.json")

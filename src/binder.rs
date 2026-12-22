@@ -30,14 +30,13 @@ fn has_filesystem(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Loads the binder module if need be, which only root can do.
+/// Loads the binder module, as root (setup).
 pub fn load() -> Result<()> {
-    if !available() && sys::is_root() {
+    if !available() {
         let _ = Command::new("modprobe").arg("binder_linux").status();
     }
     if !available() {
-        let hint = if sys::is_root() { "" } else { " (or its module is not loaded; `waydroid-pogue setup`, as root, loads it)" };
-        bail!("this Linux kernel has no binderfs (CONFIG_ANDROID_BINDERFS){hint}; Android apps cannot run without it");
+        bail!("this Linux kernel has no binderfs (CONFIG_ANDROID_BINDERFS); Android apps cannot run without it");
     }
     Ok(())
 }
@@ -45,13 +44,8 @@ pub fn load() -> Result<()> {
 /// Mounts a binderfs with Android's three devices. A user namespace may do this too.
 pub fn mount(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir)?;
-    if !sys::is_mountpoint(dir)? {
-        sys::mount(Some("binder"), dir, Some("binder"), 0, None).context("mounting binderfs")?;
-    }
+    sys::mount(Some("binder"), dir, Some("binder"), 0, None).context("mounting binderfs")?;
     for name in DEVICES {
-        if dir.join(name).exists() {
-            continue;
-        }
         let ctl = OpenOptions::new().read(true).write(true).open(dir.join("binder-control"))?;
         let mut dev = BinderfsDevice { name: [0; 256], major: 0, minor: 0 };
         dev.name[..name.len()].copy_from_slice(name.as_bytes());

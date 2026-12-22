@@ -121,6 +121,14 @@ impl Map {
     }
 }
 
+/// newuidmap and newgidmap can't be brought along: they have to be setuid.
+pub fn check_tools() -> Result<()> {
+    if ["newuidmap", "newgidmap"].iter().any(|t| crate::container::which(t).is_none()) {
+        bail!("newuidmap and newgidmap are missing: install them first (the package is called uidmap, shadow or shadow-utils)");
+    }
+    Ok(())
+}
+
 /// Whether this Linux lets only chosen programs use user namespaces (Ubuntu's AppArmor).
 pub fn restricted() -> bool {
     std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").is_ok_and(|s| s.trim() == "1")

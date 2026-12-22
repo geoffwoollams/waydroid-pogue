@@ -44,6 +44,9 @@ pub const MAX_FDS: usize = 28;
 pub type FdRoom = [u64; 32];
 
 pub fn send(to: RawFd, bytes: &[u8], fds: &[OwnedFd]) -> std::io::Result<usize> {
+    if fds.len() > MAX_FDS {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
     let mut room: FdRoom = [0; 32];
     let mut iov = libc::iovec { iov_base: bytes.as_ptr() as *mut _, iov_len: bytes.len() };
     let mut m: libc::msghdr = unsafe { std::mem::zeroed() };

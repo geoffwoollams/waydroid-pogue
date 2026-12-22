@@ -3,20 +3,15 @@
 # Shell (pm/am), PackageInstaller, NetworkStackNext, PermissionController (apex).
 
 # Home screen, status bar, settings, setup
-system/system_ext/priv-app/Launcher3QuickStep
 system/system_ext/priv-app/SystemUI
 system/system_ext/priv-app/Settings
-system/system_ext/priv-app/LineageSetupWizard
 system/system_ext/priv-app/LineageParts
 system/system_ext/priv-app/ThemePicker
 system/system_ext/priv-app/Seedvault
 system/system_ext/priv-app/EmergencyInfo
 system/system_ext/priv-app/StorageManager
-system/system_ext/priv-app/AvatarPicker
 system/system_ext/priv-app/QuickAccessWallet
 system/system_ext/priv-app/WaydroidUpdater
-system/system_ext/app/AccessibilityMenu
-system/system_ext/app/LocalContactsBackup
 system/system_ext/app/Profiles
 system/product/priv-app/SettingsIntelligence
 system/product/priv-app/Contacts
@@ -25,18 +20,15 @@ system/product/priv-app/Contacts
 system/product/app/Aperture
 system/product/app/ApertureLensLauncher
 system/product/app/Backgrounds
-system/product/app/Camelot
 system/product/app/DeskClock
 system/product/app/Etar
 system/product/app/ExactCalculator
 system/product/app/Gallery2
-system/product/app/Glimpse
 system/product/app/Jelly
 system/product/app/LatinIME
 system/product/app/PhotoTable
 system/product/app/Recorder
 system/product/app/ThemesStub
-system/product/app/Twelve
 system/app/BasicDreams
 system/app/EasterEgg
 system/app/PrintRecommendationService
@@ -45,10 +37,7 @@ system/app/SimAppDialog
 system/app/BookmarkProvider
 system/app/WallpaperBackup
 system/priv-app/LiveWallpapersPicker
-system/priv-app/DeviceDiagnostics
-system/priv-app/DeviceAsWebcam
 system/priv-app/ManagedProvisioning
-system/priv-app/PrivateSpace
 system/priv-app/BuiltInPrintService
 system/priv-app/DocumentsUI
 system/priv-app/SoundPicker
@@ -59,20 +48,16 @@ system/priv-app/MmsService
 system/priv-app/CalendarProvider
 system/priv-app/DynamicSystemInstallationService
 
-# WebView is an optional download (installed into /data when chosen)
+# WebView is an add-on: a download of its own
 system/product/app/webview
 
 # Media and fonts
-system/product/media/wallpaper
 system/product/media/audio/ringtones
 system/product/media/audio/alarms
 system/product/media/audio/notifications
 system/fonts/NotoSerifCJK-Regular.ttc
 
 # Overlays for apps removed above
-system/product/overlay/ApertureFrameworksBaseOverlay.apk
-system/product/overlay/GlimpseFrameworksBaseOverlay.apk
-system/product/overlay/Launcher3Overlay.apk
 system/product/overlay/DocumentsUIOverlay.apk
 
 # Android 13 (LineageOS 20) names
@@ -83,7 +68,6 @@ system/product/priv-app/Eleven
 system/product/app/LocalContactsBackup
 system/product/overlay/TrebuchetOverlay.apk
 system/product/media/bootanimation.zip
-system/product/media/bootanimation-dark.zip
 system/app/CtsShimPrebuilt
 system/priv-app/CtsShimPrivPrebuilt
 
@@ -242,7 +226,6 @@ system/bin/dump.erofs
 system/bin/fsck.erofs
 system/bin/make_f2fs
 system/bin/fsck.f2fs
-system/bin/dump.f2fs
 system/bin/resize2fs
 system/bin/tune2fs
 system/bin/e2fsdroid

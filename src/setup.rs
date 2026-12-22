@@ -80,6 +80,7 @@ pub fn run(session: &Session) -> Result<()> {
     if session.uid == 0 {
         bail!("run setup from the player's account, with sudo or pkexec");
     }
+    userns::check_tools()?;
     if !binder::available() {
         binder::load()?;
         // (kernels with binder built in don't get here)

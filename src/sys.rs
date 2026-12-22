@@ -58,16 +58,6 @@ pub fn bind_file(src: &Path, target: &Path) -> Result<()> {
     bind(src, target, false)
 }
 
-pub fn is_mountpoint(p: &Path) -> Result<bool> {
-    let want = std::fs::canonicalize(p)?;
-    let info = std::fs::read_to_string("/proc/self/mountinfo")?;
-    Ok(info.lines().any(|l| l.split(' ').nth(4).map_or(false, |m| Path::new(&unescape(m)) == want)))
-}
-
-fn unescape(s: &str) -> String {
-    s.replace("\\040", " ").replace("\\011", "\t").replace("\\012", "\n").replace("\\134", "\\")
-}
-
 pub fn check(rc: libc::c_int, what: &str) -> Result<()> {
     if rc < 0 {
         return Err(std::io::Error::last_os_error()).context(what.to_string());

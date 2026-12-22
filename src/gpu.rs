@@ -48,10 +48,6 @@ fn describe(node: PathBuf) -> Option<Gpu> {
     let vulkan = match driver.as_str() {
         "i915" | "xe" => Some("intel"),
         "amdgpu" => Some("radeon"),
-        "panfrost" => Some("panfrost"),
-        "msm" | "msm_dpu" => Some("freedreno"),
-        "vc4" => Some("broadcom"),
-        "nouveau" => Some("nouveau"),
         _ => None,
     };
     Some(Gpu { render_node: node, kernel_driver: driver, vulkan })

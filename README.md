@@ -13,6 +13,9 @@ directly: one 3 MB static binary, with no LXC, Python or Waydroid install needed
 **X11 support is added, so Wayland is no longer a requirement.** Unlike in Waydroid, games run on X11 and Wayland desktops
 alike, with the same title bar, full screen, mouse, keyboard and touch.
 
+**It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
+and what time it is. Only the games use the network.
+
 [DESIGN.md](DESIGN.md) explains how it all works and why.
 
 |                                       |                                                      |
@@ -58,6 +61,7 @@ Files live in `~/.local/share/waydroid-pogue/`:
 - `addons/` holds the add-ons, each laid over the system image at start;
 - `data/` holds Android's `/data`: installed games and their saves;
 - `apps.json` and `icons/` hold what `apps` prints.
+- `settled` says that Android's first start is over.
 
 Much of this belongs to user ids only Android uses, so `rm` can't delete it: `waydroid-pogue purge` does.
 

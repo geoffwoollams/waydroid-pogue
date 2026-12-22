@@ -35,7 +35,6 @@ const KEEP: [u32; 24] = [
 
 const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
 const AUDIT_ARCH_I386: u32 = 0x4000_0003;
-const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
 const RET_ALLOW: u32 = 0x7FFF_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
 const X32_BIT: u32 = 0x4000_0000;
@@ -62,14 +61,6 @@ fn rules(arch: u32) -> &'static [(u32, u32)] {
             (264, 0), (404, 0), (79, 0), (25, 0),     // clock_settime(64), settimeofday, stime
             (286, 0), (287, 0), (288, 0),             // add_key, request_key, keyctl
             (87, 0), (115, 0),                        // swapon, swapoff
-        ],
-        AUDIT_ARCH_AARCH64 => &[
-            (105, EPERM), (106, EPERM), (273, EPERM), // init_module, delete_module, finit_module
-            (104, EPERM), (294, EPERM),               // kexec_load, kexec_file_load
-            (265, ENOSYS),                            // open_by_handle_at
-            (171, 0), (266, 0), (112, 0), (170, 0),   // adjtimex, clock_adjtime, clock_settime, settimeofday
-            (217, 0), (218, 0), (219, 0),             // add_key, request_key, keyctl
-            (224, 0), (225, 0),                       // swapon, swapoff
         ],
         _ => &[],
     }
@@ -127,30 +118,8 @@ fn rootless_rules(arch: u32) -> &'static [Rule] {
             (14, &[(1, libc::S_IFMT, DEVICE)], DONE),  // mknod
             (297, &[(2, libc::S_IFMT, DEVICE)], DONE), // mknodat
         ],
-        AUDIT_ARCH_AARCH64 => &[
-            (280, BPF_OPEN, WATCHER),
-            (280, BPF_READ, NO_ENTRY),
-            (280, BPF_WRITE, DONE),
-            (280, &[], REFUSED),
-            (140, &[], DONE),                                      // setpriority
-            (164, &[(0, !0, PRIORITY_LIMITS)], DONE),              // setrlimit
-            (261, &[(1, !0, PRIORITY_LIMITS)], DONE),              // prlimit64
-            (33, &[(2, libc::S_IFMT, DEVICE)], DONE),              // mknodat
-            (208, &[(1, !0, SOCKET), (2, !0, FORCE_BUFFER)], DONE), // setsockopt
-        ],
         _ => &[],
     }
-}
-
-/// Which limits to set.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum For {
-    /// The host's root
-    Root,
-    /// A user namespace, without a watcher: a command run inside Android
-    Rootless,
-    /// A user namespace, with a watcher: Android itself
-    RootlessWatched,
 }
 
 fn stmt(code: u16, k: u32) -> libc::sock_filter {
@@ -162,7 +131,8 @@ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
 
 /// A seccomp program that checks the architecture (64- and 32-bit x86 processes both
 /// run in Android), then applies that architecture's rules. Anything else is allowed.
-fn program(limits: For) -> Vec<libc::sock_filter> {
+/// `watched`: Android itself, with a watcher; otherwise a command run inside it.
+fn program(watched: bool) -> Vec<libc::sock_filter> {
     const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const JGE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
@@ -171,42 +141,36 @@ fn program(limits: For) -> Vec<libc::sock_filter> {
 
     const FAIL: u8 = 255; // filled in below
 
-    let native = if cfg!(target_arch = "aarch64") { AUDIT_ARCH_AARCH64 } else { AUDIT_ARCH_X86_64 };
     let mut blocks: Vec<(u32, Vec<libc::sock_filter>)> = Vec::new();
-    for arch in [native, AUDIT_ARCH_I386] {
-        if arch == AUDIT_ARCH_I386 && native != AUDIT_ARCH_X86_64 {
-            continue;
-        }
+    for arch in [AUDIT_ARCH_X86_64, AUDIT_ARCH_I386] {
         let mut b = vec![stmt(LD_W_ABS, 0)]; // seccomp_data.nr
         if arch == AUDIT_ARCH_X86_64 {
             // x32 system calls: refuse them all rather than check each again
             b.push(jump(JGE, X32_BIT, 0, 1));
             b.push(stmt(RET, RET_ERRNO | libc::EPERM as u32));
         }
-        if limits != For::Root {
-            for &(nr, tests, answer) in rootless_rules(arch) {
-                // Every test must hold; the first that doesn't leads to the next rule.
-                let mut rule = Vec::new();
-                for &(arg, mask, values) in tests {
-                    rule.push(stmt(LD_W_ABS, 16 + 8 * arg)); // low half of the argument
-                    rule.push(stmt(AND, mask));
-                    for (n, &v) in values.iter().enumerate() {
-                        let left = (values.len() - 1 - n) as u8;
-                        rule.push(jump(JEQ, v, left, if left > 0 { 0 } else { FAIL }));
-                    }
+        for &(nr, tests, answer) in rootless_rules(arch) {
+            // Every test must hold; the first that doesn't leads to the next rule.
+            let mut rule = Vec::new();
+            for &(arg, mask, values) in tests {
+                rule.push(stmt(LD_W_ABS, 16 + 8 * arg)); // low half of the argument
+                rule.push(stmt(AND, mask));
+                for (n, &v) in values.iter().enumerate() {
+                    let left = (values.len() - 1 - n) as u8;
+                    rule.push(jump(JEQ, v, left, if left > 0 { 0 } else { FAIL }));
                 }
-                let answer = if answer == WATCHER && limits != For::RootlessWatched { REFUSED } else { answer };
-                rule.push(stmt(RET, answer));
-                let len = rule.len();
-                for (n, r) in rule.iter_mut().enumerate() {
-                    if r.jf == FAIL {
-                        r.jf = (len - 1 - n) as u8;
-                    }
-                }
-                b.push(jump(JEQ, nr, 0, len as u8 + 1));
-                b.extend(rule);
-                b.push(stmt(LD_W_ABS, 0)); // the number again, for the next rule
             }
+            let answer = if answer == WATCHER && !watched { REFUSED } else { answer };
+            rule.push(stmt(RET, answer));
+            let len = rule.len();
+            for (n, r) in rule.iter_mut().enumerate() {
+                if r.jf == FAIL {
+                    r.jf = (len - 1 - n) as u8;
+                }
+            }
+            b.push(jump(JEQ, nr, 0, len as u8 + 1));
+            b.extend(rule);
+            b.push(stmt(LD_W_ABS, 0)); // the number again, for the next rule
         }
         for &(nr, errno) in rules(arch) {
             b.push(jump(JEQ, nr, 0, 1));
@@ -233,9 +197,9 @@ fn program(limits: For) -> Vec<libc::sock_filter> {
 }
 
 /// Drops capabilities from the bounding set (so the next exec runs without them),
-/// sets no_new_privs and installs the system call filter. With `RootlessWatched`, returns
+/// sets no_new_privs and installs the system call filter. With `watched`, returns
 /// where the watcher hears of system calls.
-pub fn apply(limits: For) -> Result<Option<OwnedFd>> {
+pub fn apply(watched: bool) -> Result<Option<OwnedFd>> {
     let last: u32 = std::fs::read_to_string("/proc/sys/kernel/cap_last_cap")
         .ok()
         .and_then(|s| s.trim().parse().ok())
@@ -246,9 +210,8 @@ pub fn apply(limits: For) -> Result<Option<OwnedFd>> {
         }
     }
     crate::sys::check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }, "no_new_privs")?;
-    let prog = program(limits);
+    let prog = program(watched);
     let fprog = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr() as *mut libc::sock_filter };
-    let watched = limits == For::RootlessWatched;
     let flags = if watched { libc::SECCOMP_FILTER_FLAG_NEW_LISTENER } else { 0 };
     let fd = unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, flags, &fprog) } as libc::c_int;
     crate::sys::check(fd, "installing seccomp filter")?;
@@ -260,8 +223,8 @@ mod tests {
     use super::*;
 
     /// Runs the filter as the kernel would.
-    fn answer(limits: For, arch: u32, nr: u32, args: [u32; 6]) -> u32 {
-        let prog = program(limits);
+    fn answer(watched: bool, arch: u32, nr: u32, args: [u32; 6]) -> u32 {
+        let prog = program(watched);
         let (mut a, mut pc) = (0, 0);
         loop {
             let i = prog[pc];
@@ -281,7 +244,7 @@ mod tests {
 
     #[test]
     fn filter() {
-        let x = |nr, args| answer(For::RootlessWatched, AUDIT_ARCH_X86_64, nr, args);
+        let x = |nr, args| answer(true, AUDIT_ARCH_X86_64, nr, args);
         assert_eq!(x(133, [0, libc::S_IFCHR | 0o600, 0, 0, 0, 0]), DONE);
         assert_eq!(x(133, [0, libc::S_IFIFO | 0o600, 0, 0, 0, 0]), RET_ALLOW);
         assert_eq!(x(54, [5, 1, 33, 0, 0, 0]), DONE);
@@ -295,10 +258,8 @@ mod tests {
         assert_eq!(x(321, [5, 0, 0, 0, 0, 0]), REFUSED);
         assert_eq!(x(175, [0; 6]), REFUSED); // init_module
         assert_eq!(x(0, [0; 6]), RET_ALLOW); // read
-        assert_eq!(answer(For::RootlessWatched, AUDIT_ARCH_I386, 357, [7, 0, 0, 0, 0, 0]), WATCHER);
-        assert_eq!(answer(For::RootlessWatched, AUDIT_ARCH_I386, 128, [0; 6]), REFUSED);
-        assert_eq!(answer(For::Rootless, AUDIT_ARCH_X86_64, 321, [7, 0, 0, 0, 0, 0]), REFUSED);
-        assert_eq!(answer(For::Root, AUDIT_ARCH_X86_64, 321, [7, 0, 0, 0, 0, 0]), RET_ALLOW);
-        assert_eq!(answer(For::Root, AUDIT_ARCH_X86_64, 141, [0; 6]), RET_ALLOW);
+        assert_eq!(answer(true, AUDIT_ARCH_I386, 357, [7, 0, 0, 0, 0, 0]), WATCHER);
+        assert_eq!(answer(true, AUDIT_ARCH_I386, 128, [0; 6]), REFUSED);
+        assert_eq!(answer(false, AUDIT_ARCH_X86_64, 321, [7, 0, 0, 0, 0, 0]), REFUSED);
     }
 }

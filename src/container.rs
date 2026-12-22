@@ -1,13 +1,12 @@
 //! Starting and stopping Android: a set of namespaces with Android's /init as PID 1.
 //!
-//! Run by the player, those are inside a user namespace (see userns.rs) and nothing needs
-//! root. Run by root, there is none, and the images are mounted rather than unpacked.
+//! Those are inside a user namespace (see userns.rs), so nothing needs root.
 //!
 //! Everything is mounted inside the container's own mount namespace, so nothing is left
-//! mounted on the host, and the loop devices detach by themselves when Android stops.
+//! mounted on the host.
 
 use crate::paths::{ensure_dir, Display, Paths, Session};
-use crate::{bar, binder, gpu, loopdev, props, sandbox, setup, sys, userns, watcher, x11};
+use crate::{bar, binder, gpu, props, sandbox, setup, sys, userns, watcher, x11};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
@@ -17,8 +16,6 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 const CGROUPS: &str = "/sys/fs/cgroup";
-const ROOT_CGROUP: &str = "/sys/fs/cgroup/waydroid-pogue";
-const NETNS: &str = "/run/netns/waydroid-pogue";
 const DNS_ADDR: &str = "10.0.2.3";
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -29,7 +26,6 @@ pub struct State {
     /// Whether Android was started with a network.
     pub network: bool,
     pub cgroup: PathBuf,
-    pub started_at_ms: u128,
 }
 
 impl State {
@@ -39,7 +35,7 @@ impl State {
     }
 }
 
-/// Laid over the system image when Android runs as the player.
+/// Laid over the system image: Android isn't run by the computer's root here.
 const ROOTLESS_FILES: [(&str, &str); 1] =
     [("system/etc/init/bpfloader.rc", include_str!("rootless/system/etc/init/bpfloader.rc"))];
 
@@ -47,8 +43,6 @@ const ROOTLESS_FILES: [(&str, &str); 1] =
 struct ChildArgs {
     system: PathBuf,
     vendor: PathBuf,
-    /// In a user namespace: system and vendor are folders, not images
-    rootless: bool,
     addons: Vec<PathBuf>,
     props: PathBuf,
     data: PathBuf,
@@ -57,6 +51,8 @@ struct ChildArgs {
     pulse: Option<PathBuf>,
     stage: PathBuf,
     go_read: RawFd,
+    /// The parent's end of the same pipe, to close: the child must notice when the parent is gone
+    go_write: RawFd,
     /// Where to send the watcher's end of the seccomp filter
     watcher: RawFd,
     err_write: RawFd,
@@ -66,53 +62,52 @@ pub fn running(paths: &Paths) -> Option<State> {
     State::load(paths)
 }
 
+/// Held while Android is being started, so that two commands at once can't start two on the same
+/// data. (A lock of this kind isn't passed on to child processes.)
+fn lock(paths: &Paths) -> Result<std::fs::File> {
+    ensure_dir(&paths.run)?;
+    let file = std::fs::File::create(paths.run.join("lock"))?;
+    let mut whole: libc::flock = unsafe { std::mem::zeroed() };
+    whole.l_type = libc::F_WRLCK as _;
+    sys::check(unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&file), libc::F_SETLKW, &whole) }, "waiting for another start")?;
+    Ok(file)
+}
+
 pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) -> Result<State> {
+    let _lock = lock(paths)?;
     if let Some(s) = running(paths) {
         return Ok(s);
     }
     let display = session.display().context("there is no desktop to show games on (neither Wayland nor X11)")?;
-    let ids = if sys::is_root() {
-        if display == Display::X11 {
-            bail!("on an X11 desktop this can't be run as root");
-        }
-        None
-    } else {
-        let missing = setup::missing(session);
-        if !missing.is_empty() {
-            bail!("this computer needs `waydroid-pogue setup` run once as root (missing: {})", serde_json::to_string(&missing)?);
-        }
-        Some(userns::Map::new(session)?)
-    };
-    binder::load()?;
-    ensure_dir(&paths.run)?;
+    if paths.root.to_string_lossy().contains([',', ':']) {
+        // (they separate overlayfs's options)
+        bail!("Android can't run from {}: its path has a comma or a colon in it", paths.root.display());
+    }
+    userns::check_tools()?;
+    let missing = setup::missing(session);
+    if !missing.is_empty() {
+        bail!("this computer needs `waydroid-pogue setup` run once as root (missing: {})", serde_json::to_string(&missing)?);
+    }
+    let ids = userns::Map::new(session)?;
     let images = paths.images();
     let system_img = images.join("system.img");
     let vendor_img = images.join("vendor.img");
     for img in [&system_img, &vendor_img] {
-        if !img.exists() && (ids.is_none() || !unpacked(paths, img)) {
+        if !img.exists() && !unpacked(paths, img) {
             bail!("{} is missing", img.display());
         }
     }
-    if ids.is_some() {
-        // What is inside belongs to Android's users; no one else on this computer may get
-        // at it (its files can be setuid, and one of those users is the player).
-        std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-        unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
-        // An image from before the title bar: its init waits for good on the input pipes.
-        if paths.rootfs().join("system/system/system_ext/etc/init/init.lineage-system_ext.rc").exists() {
-            bail!("the Android images are older than this program: replace them with the ones it came with");
-        }
-    }
+    // What is inside belongs to Android's users; no one else on this computer may get
+    // at it (its files can be setuid, and one of those users is the player).
+    std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
     let t0 = Instant::now();
     let data = paths.data();
-    if !data.exists() {
-        ensure_dir(&data)?;
-    }
-    check_data_owner(&data, ids.is_some())?;
+    ensure_dir(&data)?;
     // Shared with PogueHome: it notes here when the home screen comes back (a game ended).
     let pogue_dir = data.join("pogue");
     ensure_dir(&pogue_dir)?;
-    let _ = std::fs::set_permissions(&pogue_dir, std::os::unix::fs::PermissionsExt::from_mode(0o777));
+    let _ = std::fs::set_permissions(&pogue_dir, std::os::unix::fs::PermissionsExt::from_mode(0o1777));
     let events = pogue_dir.join("home");
     // Made here so that the player can read it whichever Android user writes to it, and new
     // each time: its times are the computer's uptime, which starts over.
@@ -140,20 +135,13 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         .unwrap_or_default();
     addons.sort();
 
-    if ids.is_none() {
-        // Leftovers from a container that was killed.
-        let _ = std::fs::write(Path::new(ROOT_CGROUP).join("cgroup.kill"), "1");
-        let _ = remove_cgroup(Path::new(ROOT_CGROUP));
-        std::fs::create_dir_all(ROOT_CGROUP).context("making Android's cgroup")?;
-    }
-
     let (go_read, go_write) = pipe()?;
     let (err_read, err_write) = pipe()?;
     let (watcher_read, watcher_write) = std::os::unix::net::UnixStream::pair()?;
     // Android's window goes by way of the title bar. Not in Steam's game mode, where there are no
-    // windows, nor as root. On X11 there is no other way.
+    // windows. On X11 there is no other way.
     let gamescope = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "gamescope") || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
-    let wanted = display == Display::X11 || (ids.is_some() && !gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0"));
+    let wanted = display == Display::X11 || (!gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0"));
     let bar = wanted.then(|| {
         let socket = paths.run.join("window");
         let _ = std::fs::remove_file(&socket);
@@ -163,9 +151,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let bar = bar.flatten();
     let _ = std::fs::remove_file(x11::unshared(paths));
     let args = ChildArgs {
-        system: if ids.is_some() { paths.rootfs().join("system") } else { system_img },
-        vendor: if ids.is_some() { paths.rootfs().join("vendor") } else { vendor_img },
-        rootless: ids.is_some(),
+        system: paths.rootfs().join("system"),
+        vendor: paths.rootfs().join("vendor"),
         addons,
         props: props_path,
         data,
@@ -174,6 +161,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         pulse: session.pulse_socket(),
         stage: paths.run.join("stage"),
         go_read: go_read.as_raw(),
+        go_write: go_write.as_raw(),
         watcher: std::os::fd::AsRawFd::as_raw_fd(&watcher_write),
         err_write: err_write.as_raw(),
     };
@@ -189,30 +177,23 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     }
 
     let result = (|| -> Result<(PathBuf, Option<i32>)> {
-        let cgroup;
-        let pasta;
-        let mut userns = None;
-        if let Some(ids) = &ids {
-            ids.apply(pid).context("giving Android its user ids")?;
-            userns = Some(std::fs::File::open(format!("/proc/{pid}/ns/user"))?);
-            // systemd takes a moment: start the network meanwhile.
-            let scope = Scope::ask(session, pid)?;
-            pasta = if network { start_network(pid, paths, true).context("starting networking (pasta)")? } else { None };
-            cgroup = scope.wait()?;
-        } else {
-            cgroup = PathBuf::from(ROOT_CGROUP);
-            std::fs::write(cgroup.join("cgroup.procs"), pid.to_string()).context("moving Android into its cgroup")?;
-            pasta = if network { start_network(pid, paths, false).context("starting networking (pasta)")? } else { None };
+        ids.apply(pid).context("giving Android its user ids")?;
+        let userns = std::fs::File::open(format!("/proc/{pid}/ns/user"))?;
+        // systemd takes a moment: start the network meanwhile.
+        let scope = Scope::ask(session, pid)?;
+        let pasta = if network { start_network(pid, paths)? } else { None };
+        if let Some(pasta) = pasta.filter(|_| !paths.settled().exists()) {
+            // The first time it is paused before Android runs: settle lets it go on.
+            unsafe { libc::kill(pasta, libc::SIGSTOP) };
         }
+        let cgroup = scope.wait()?;
         // Let the container go on.
         go_write.write_byte()?;
         drop(go_write);
-        if let Some(userns) = userns {
-            // (none comes when the container failed before that; the error pipe tells why)
-            if let Some(calls) = sys::receive_fd(&watcher_read)? {
-                let pid = watcher::start(calls, userns)?;
-                let _ = std::fs::write(cgroup.join("cgroup.procs"), pid.to_string());
-            }
+        // (none comes when the container failed before that; the error pipe tells why)
+        if let Some(calls) = sys::receive_fd(&watcher_read)? {
+            let pid = watcher::start(calls, userns)?;
+            let _ = std::fs::write(cgroup.join("cgroup.procs"), pid.to_string());
         }
         // The error pipe closes on exec (success) or brings back a message.
         let msg = err_read.read_all()?;
@@ -226,9 +207,6 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         Err(e) => {
             unsafe { libc::kill(pid, libc::SIGKILL) };
             unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
-            if ids.is_none() {
-                release_netns();
-            }
             return Err(e);
         }
     };
@@ -239,11 +217,21 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         pasta_pid,
         network,
         cgroup,
-        started_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),
     };
     std::fs::write(paths.state(), serde_json::to_vec(&state)?)?;
     log::info(&format!("container started in {} ms (pid {pid})", t0.elapsed().as_millis()));
     Ok(state)
+}
+
+/// Ends Android's first start: it gets its network only now that it has been told not to ask Google
+/// whether it is online (android.rs).
+pub fn settle(paths: &Paths) -> Result<()> {
+    let _lock = lock(paths)?;
+    let state = running(paths).context("Android is not running")?;
+    if let Some(pasta) = state.pasta_pid {
+        unsafe { libc::kill(pasta, libc::SIGCONT) };
+    }
+    Ok(std::fs::write(paths.settled(), "")?)
 }
 
 pub fn stop(paths: &Paths) -> Result<bool> {
@@ -258,7 +246,10 @@ pub fn stop(paths: &Paths) -> Result<bool> {
         unsafe { libc::kill(state.pid, libc::SIGKILL) };
     }
     if let Some(p) = state.pasta_pid {
-        unsafe { libc::kill(p, libc::SIGTERM) };
+        unsafe {
+            libc::kill(p, libc::SIGTERM);
+            libc::kill(p, libc::SIGCONT); // in case it is still paused
+        }
     }
     let deadline = Instant::now() + Duration::from_secs(5);
     while sys::start_time(state.pid) == Some(state.start_time) && Instant::now() < deadline {
@@ -266,14 +257,9 @@ pub fn stop(paths: &Paths) -> Result<bool> {
         unsafe { libc::waitpid(state.pid, std::ptr::null_mut(), libc::WNOHANG) };
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Android makes its own cgroups inside ours (uid_N/pid_N); remove them first.
-    if sys::is_root() {
-        remove_cgroup_wait(&state.cgroup, deadline);
-        release_netns();
-    } else {
-        // Those belong to Android's users: remove them as Android's root.
-        let _ = userns::command_in(userns, "empty-scope")?.arg(&state.cgroup).status();
-    }
+    // Android makes cgroups of its own inside ours (uid_N/pid_N). They belong to its users: remove
+    // them as Android's root.
+    let _ = userns::command_in(userns, "empty-scope")?.arg(&state.cgroup).status();
     let _ = std::fs::remove_file(paths.state());
     Ok(true)
 }
@@ -334,31 +320,20 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
     })
 }
 
-/// Deletes data/ and rootfs/, which a plain `rm` can't: most of it belongs to Android's users.
+/// Deletes the games, and data/ and rootfs/, which a plain `rm` can't: most of it belongs to
+/// Android's users.
 pub fn purge(session: &Session, paths: &Paths) -> Result<()> {
     if running(paths).is_some() {
         bail!("Android is running: stop it first");
     }
     for dir in [paths.data(), paths.rootfs()].iter().filter(|d| d.exists()) {
-        if sys::is_root() {
-            std::fs::remove_dir_all(dir)?;
-        } else {
-            userns::run(session, &["remove".as_ref(), dir.as_os_str()])?;
-        }
+        userns::run(session, &["remove".as_ref(), dir.as_os_str()])?;
     }
-    Ok(())
-}
-
-/// Android's files have different owners on the host when it runs as root and when it runs
-/// as the player. Using one's with the other would spoil them.
-fn check_data_owner(data: &Path, rootless: bool) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let owners: Vec<u32> = std::fs::read_dir(data)?.flatten().filter_map(|e| Some(e.metadata().ok()?.uid())).collect();
-    if rootless && owners.contains(&0) {
-        bail!("{} was made by Android running as root; scripts/data-to-rootless.py converts it", data.display());
+    for f in [paths.apps(), paths.settled()].iter().filter(|f| f.exists()) {
+        std::fs::remove_file(f)?;
     }
-    if !rootless && owners.iter().any(|&u| u >= 100_000) {
-        bail!("{} was made without root: run waydroid-pogue without sudo", data.display());
+    if paths.icons().exists() {
+        std::fs::remove_dir_all(paths.icons())?;
     }
     Ok(())
 }
@@ -413,23 +388,10 @@ pub fn cgroup_of(pid: i32) -> Option<PathBuf> {
     Some(Path::new(CGROUPS).join(path))
 }
 
-fn start_network(pid: i32, paths: &Paths, rootless: bool) -> Result<Option<i32>> {
+fn start_network(pid: i32, paths: &Paths) -> Result<Option<i32>> {
     let Some(pasta) = which("pasta") else {
         log::warn("pasta not found: Android has no network");
         return Ok(None);
-    };
-    let target = if rootless {
-        // It joins the container's user namespace as well, and runs as the player.
-        vec![pid.to_string()]
-    } else {
-        // As root it joins namespaces by name from /run/netns (AppArmor confines it to that
-        // on Ubuntu).
-        let netns = Path::new(NETNS);
-        ensure_dir(netns.parent().unwrap())?;
-        let _ = unsafe { libc::umount2(sys::cstr(netns).as_ptr(), libc::MNT_DETACH) };
-        std::fs::write(netns, b"")?;
-        sys::bind(Path::new(&format!("/proc/{pid}/ns/net")), netns, false)?;
-        ["--runas", "0:0", "--netns", "waydroid-pogue"].map(String::from).to_vec()
     };
     let pidfile = paths.run.join("pasta.pid");
     let _ = std::fs::remove_file(&pidfile);
@@ -442,11 +404,13 @@ fn start_network(pid: i32, paths: &Paths, rootless: bool) -> Result<Option<i32>>
         .args(["--quiet", "-I", "eth0", "-t", "none", "-u", "none", "-T", "none", "-U", "none"])
         .args(["--no-map-gw", "--dns-forward", DNS_ADDR, "--dhcp-dns", "-P"])
         .arg(&pidfile)
-        .args(target)
+        // It joins the container's user namespace as well, and runs as the player.
+        .arg(pid.to_string())
         // pasta's warnings (e.g. no IPv6 nameserver) belong in the log, not the terminal.
         .stdout(std::process::Stdio::null())
         .stderr(log_file(paths))
-        .status()?;
+        .status()
+        .context("starting networking (pasta)")?;
     if !status.success() {
         bail!("pasta failed ({status})");
     }
@@ -473,12 +437,6 @@ fn log_file(paths: &Paths) -> std::process::Stdio {
         .map_or_else(|_| std::process::Stdio::null(), Into::into)
 }
 
-fn release_netns() {
-    let netns = Path::new(NETNS);
-    unsafe { libc::umount2(sys::cstr(netns).as_ptr(), libc::MNT_DETACH) };
-    let _ = std::fs::remove_file(netns);
-}
-
 pub fn which(name: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("WAYDROID_POGUE_LIBEXEC") {
         let p = Path::new(&dir).join(name);
@@ -502,7 +460,7 @@ fn spawn(args: &ChildArgs, log: std::fs::File) -> Result<i32> {
     const STACK: usize = 1 << 20;
     let mut stack = vec![0u8; STACK];
     let flags = libc::CLONE_NEWNS | libc::CLONE_NEWPID | libc::CLONE_NEWUTS | libc::CLONE_NEWIPC | libc::CLONE_NEWNET
-        | if args.rootless { libc::CLONE_NEWUSER } else { 0 };
+        | libc::CLONE_NEWUSER;
     let payload = Box::new((args as *const ChildArgs, log));
     extern "C" fn entry(arg: *mut libc::c_void) -> libc::c_int {
         let (args, log) = unsafe { *Box::from_raw(arg as *mut (*const ChildArgs, std::fs::File)) };
@@ -531,14 +489,13 @@ fn spawn(args: &ChildArgs, log: std::fs::File) -> Result<i32> {
 fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> {
     use std::os::fd::AsRawFd;
     // Wait for the parent: cgroup and network first.
+    unsafe { libc::close(a.go_write) };
     let mut b = [0u8; 1];
     if unsafe { libc::read(a.go_read, b.as_mut_ptr() as *mut libc::c_void, 1) } != 1 {
         bail!("cancelled");
     }
     unsafe { libc::close(a.go_read) };
-    if a.rootless {
-        userns::become_root()?;
-    }
+    userns::become_root()?;
     unsafe { libc::setsid() };
     sys::check(unsafe { libc::unshare(libc::CLONE_NEWCGROUP) }, "new cgroup namespace")?;
     sys::mount(None, Path::new("/"), None, libc::MS_REC | libc::MS_PRIVATE, None)?;
@@ -551,26 +508,18 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     std::fs::create_dir_all(&root)?;
 
     // System image, with add-ons laid over it.
-    mount_system(a, &a.system, &lower)?;
-    let mut dirs: Vec<String> = a.addons.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    if a.rootless {
-        let over = st.join("rootless");
-        for (name, text) in ROOTLESS_FILES {
-            let file = over.join(name);
-            std::fs::create_dir_all(file.parent().unwrap())?;
-            std::fs::write(file, text)?;
-        }
-        dirs.insert(0, over.to_string_lossy().into_owned());
+    sys::bind(&a.system, &lower, true)?;
+    let over = st.join("rootless");
+    for (name, text) in ROOTLESS_FILES {
+        let file = over.join(name);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        std::fs::write(file, text)?;
     }
-    if dirs.is_empty() {
-        sys::bind(&lower, &root, false)?;
-    } else {
-        dirs.push(lower.to_string_lossy().into_owned());
-        sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
-    }
+    let dirs: Vec<_> = [&over].into_iter().chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
+    sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 
     // Vendor image and the generated properties.
-    mount_system(a, &a.vendor, &root.join("vendor"))?;
+    sys::bind(&a.vendor, &root.join("vendor"), true)?;
     sys::bind(&a.props, &root.join("vendor/waydroid.prop"), true)?;
     allow_kernel(&root, st).context("telling Android of the kernel")?;
 
@@ -579,11 +528,9 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     // /dev: only what Android needs.
     let dev = root.join("dev");
     sys::mount(Some("tmpfs"), &dev, Some("tmpfs"), libc::MS_NOSUID, Some("mode=0755"))?;
-    // init makes random and urandom itself, and stops if they already exist. In a user
-    // namespace no one can make devices: they are put here, and sandbox.rs tells init that
-    // it made them.
-    let more: &[&str] = if a.rootless { &["random", "urandom"] } else { &["uhid"] };
-    for n in ["null", "zero", "full", "tty", "fuse"].iter().chain(more) {
+    // In a user namespace no one can make devices: random and urandom are put here too, and
+    // sandbox.rs tells init that it made them.
+    for n in ["null", "zero", "full", "tty", "fuse", "random", "urandom"] {
         let host = Path::new("/dev").join(n);
         if host.exists() {
             sys::bind_file(&host, &dev.join(n))?;
@@ -618,13 +565,11 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     std::os::unix::fs::symlink("pts/ptmx", dev.join("ptmx"))?;
 
     sys::mount(Some("proc"), &root.join("proc"), Some("proc"), libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None)?;
-    if a.rootless {
-        // init insists on changing this file's mode, and the host's isn't its to change.
-        // Nothing in the host's boot options is meant for Android.
-        let cmdline = st.join("cmdline");
-        std::fs::write(&cmdline, "androidboot.hardware=panther\n")?;
-        sys::bind_file(&cmdline, &root.join("proc/cmdline"))?;
-    }
+    // init insists on changing this file's mode, and the host's isn't its to change.
+    // Nothing in the host's boot options is meant for Android.
+    let cmdline = st.join("cmdline");
+    std::fs::write(&cmdline, "androidboot.hardware=panther\n")?;
+    sys::bind_file(&cmdline, &root.join("proc/cmdline"))?;
     sys::mount(Some("sysfs"), &root.join("sys"), Some("sysfs"), libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None)?;
     let _ = sys::mount(Some("cgroup2"), &root.join("sys/fs/cgroup"), Some("cgroup2"), libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None);
 
@@ -665,7 +610,7 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
         libc::dup2(log.as_raw_fd(), 1);
         libc::dup2(log.as_raw_fd(), 2);
     }
-    if let Some(calls) = sandbox::apply(if a.rootless { sandbox::For::RootlessWatched } else { sandbox::For::Root })? {
+    if let Some(calls) = sandbox::apply(true)? {
         sys::send_fd(a.watcher, &calls)?;
     }
     let init = CString::new("/init").unwrap();
@@ -674,15 +619,6 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     let envp: Vec<*const libc::c_char> = env.iter().map(|c| c.as_ptr()).chain(std::iter::once(std::ptr::null())).collect();
     unsafe { libc::execve(init.as_ptr(), argv.as_ptr(), envp.as_ptr()) };
     Err(std::io::Error::last_os_error()).context("starting Android's /init")
-}
-
-/// Puts an image's files, read-only, at `target`.
-fn mount_system(a: &ChildArgs, from: &Path, target: &Path) -> Result<()> {
-    if a.rootless {
-        return sys::bind(from, target, true);
-    }
-    let dev = loopdev::attach(from)?;
-    sys::mount(Some(&dev.path.to_string_lossy()), target, Some(loopdev::fs_type(from)?), libc::MS_RDONLY, None)
 }
 
 // ---------------------------------------------------------------------------------------

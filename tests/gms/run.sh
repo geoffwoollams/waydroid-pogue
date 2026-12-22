@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run the test games on the installed image and show what Play services told them. Needs root
-# (sudo). Fails unless every check passes in both. Runs on an invisible desktop
+# Run the test games on the installed image and show what Play services told them.
+# Fails unless every check passes in both. Runs on an invisible desktop
 # (scripts/hidden-display.sh), never the one in use.
 # usage: run.sh <folder with gmstest-v1.apk and gmstest-v2.apk> [waydroid-pogue binary]
 #   WAYDROID_POGUE_HOME  use another folder than ~/.local/share/waydroid-pogue
@@ -11,7 +11,7 @@ case "${WAYLAND_DISPLAY:-}" in
   *) exec "$repo/scripts/hidden-display.sh" "$0" "$@" ;;
 esac
 apks=$1 bin=${2:-$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue}
-wp() { sudo WAYLAND_DISPLAY="$WAYLAND_DISPLAY" ${WAYDROID_POGUE_HOME:+WAYDROID_POGUE_HOME="$WAYDROID_POGUE_HOME"} "$bin" "$@"; }
+wp() { "$bin" "$@"; }
 trap 'wp stop' EXIT
 wp start
 clean() { wp shell pm uninstall "io.pogue.gmstest.$1" >/dev/null 2>&1 || true; }

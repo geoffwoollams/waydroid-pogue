@@ -135,8 +135,8 @@ impl Setup {
                     .args(["org.freedesktop.portal.Settings", "ReadOne", "ss", "org.freedesktop.appearance", "color-scheme"])
                     .stderr(std::process::Stdio::null())
                     .output();
-                // "v u 2": the player prefers light
-                !out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim().ends_with(" 2"))
+                // "v u 2": the player prefers light. 0: no preference, as GNOME says of its light style
+                !out.is_ok_and(|o| [" 0", " 2"].iter().any(|v| String::from_utf8_lossy(&o.stdout).trim().ends_with(v)))
             }
         })
     }
