@@ -2,7 +2,7 @@
 # .apkm), never before. Same format as wine-pogue's downloads.txt, so the same reader and make-offline.sh handle it.
 #
 # One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
-#   name       runtime     waydroid-pogue and pasta (tar.xz): unpack anywhere, run waydroid-pogue (as root, for now)
+#   name       runtime     waydroid-pogue and pasta (tar.xz): unpack anywhere, run waydroid-pogue
 #              system      Android 13 system image (xz): unpack to ~/.local/share/waydroid-pogue/images/system.img
 #              vendor      its vendor image, likewise images/vendor.img
 #              addon/<a>   ZIPs for `waydroid-pogue addon add <a> <zip>...`; which ones (`waydroid-pogue check` says):

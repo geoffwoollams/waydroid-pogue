@@ -94,6 +94,10 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         // at it (its files can be setuid, and one of those users is the player).
         std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
         unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
+        // An image from before the title bar: its init waits for good on the input pipes.
+        if paths.rootfs().join("system/system/system_ext/etc/init/init.lineage-system_ext.rc").exists() {
+            bail!("the Android images are older than this program: replace them with the ones it came with");
+        }
     }
     let t0 = Instant::now();
     let data = paths.data();
