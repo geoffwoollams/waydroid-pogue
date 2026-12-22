@@ -5,16 +5,21 @@
 //! layer (a subsurface) of the game's window. In a window the bar sits above the game. In full
 //! screen it slides down when the pointer reaches the top, or after a swipe down from there.
 //!
+//! The menu over the game (menu.rs) is two more such layers, under the bar.
+//!
 //! What is changed on the way: the size the desktop asks for (less the bar), the window's outline
-//! (plus the bar), its app id, and input meant for the bar.
+//! (plus the bar), its app id, and input meant for the bar or the menu.
 
 use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
+use crate::menu::{key_for, Menu};
+use crate::pads::Pads;
 use crate::paths::{Display, Paths, Session};
 use crate::wire::*;
 use crate::x11;
 use anyhow::{bail, Context, Result};
+use pogue_overlay::overlay::{Action, LayerId};
 use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -46,8 +51,13 @@ const SERVER_IDS: u32 = 0xff00_0000;
 const SLOT: usize = 4 << 20;
 const SLOTS: usize = 3;
 const MAX_BARS: usize = 4;
-const POOL: usize = SLOT * SLOTS * MAX_BARS + ICON_ROOM * MAX_BARS;
 const ICON_ROOM: usize = 1 << 20;
+/// Where the menu's pictures are: for each window, two each of the tint and of the panel.
+const MENUS: usize = SLOT * SLOTS * MAX_BARS + ICON_ROOM * MAX_BARS;
+const SHEET_ROOM: [usize; 2] = [1 << 20, 40 << 20];
+const SHEET_SLOTS: usize = 2;
+const MENU_ROOM: usize = SHEET_SLOTS * (SHEET_ROOM[0] + SHEET_ROOM[1]);
+const POOL: usize = MENUS + MENU_ROOM * MAX_BARS;
 
 /// What the bar process is told.
 pub struct Start<'a> {
@@ -184,6 +194,10 @@ impl Memory {
         assert!(offset + len <= POOL);
         unsafe { std::slice::from_raw_parts_mut(self.at.add(offset), len) }
     }
+    /// It takes up no memory until it is drawn on again.
+    fn forget(&self, offset: usize, len: usize) {
+        unsafe { libc::fallocate(self.fd.as_raw_fd(), libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE, offset as _, len as _) };
+    }
 }
 
 impl Drop for Memory {
@@ -301,6 +315,7 @@ enum Kind {
     Seat,
     Pointer { seat: u32 },
     Touch { seat: u32 },
+    Keyboard,
     XdgSurface { surface: u32 },
     Toplevel { xdg: u32 },
     DataManager,
@@ -325,7 +340,34 @@ struct Slot {
     busy: bool,
 }
 
+/// One of the menu's layers.
+struct Sheet {
+    surface: u32,
+    sub: u32,
+    viewport: u32,
+    slots: [Slot; SHEET_SLOTS],
+    /// Where its pictures are in our memory.
+    at: usize,
+    room: usize,
+    dirty: bool,
+    /// Its place, size and how much of it lets the game through.
+    drawn: Option<(i32, i32, i32, u32, u32)>,
+}
+
+impl Sheet {
+    /// Everything of it but the surface itself, which stays for the next time.
+    fn clear(&mut self, memory: &Memory, out: &mut Vec<u8>) {
+        for s in self.slots.iter_mut().filter(|s| s.buffer != 0) {
+            put(out, s.buffer, 0, &[]);
+            *s = Slot { buffer: 0, size: (0, 0), busy: false };
+        }
+        memory.forget(self.at, self.room * SHEET_SLOTS);
+    }
+}
+
 struct Bar {
+    menu: Option<Menu>,
+    sheets: Vec<Sheet>,
     toplevel: u32,
     xdg: u32,
     parent: u32,
@@ -377,7 +419,21 @@ struct Pointer {
     clicked: Option<u32>,
 }
 
+#[derive(Default)]
+struct Keyboard {
+    /// The game's surface that has it, or 0.
+    surface: u32,
+    /// What the game knows to be held.
+    held: HashSet<u32>,
+    serial: u32,
+    time: u32,
+}
+
 struct Conn {
+    keyboards: HashMap<u32, Keyboard>,
+    /// Every finger on the game: on which surface, and where.
+    fingers: HashMap<(u32, i32), (u32, (i32, i32))>,
+    pads: Pads,
     setup: std::sync::Arc<Setup>,
     memory: Memory,
     g: Globals,
@@ -401,6 +457,9 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         Ok((s, g, next_id)) => (
             s,
             Some(Conn {
+                keyboards: HashMap::new(),
+                fingers: HashMap::new(),
+                pads: Pads::default(),
                 setup,
                 memory,
                 g,
@@ -429,7 +488,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
     let mut asked: Option<Instant> = None;
     let mut nudged = false;
     loop {
-        let mut fds = ends.map(poll_in);
+        let mut fds: Vec<libc::pollfd> = ends.into_iter().chain(conn.iter().flat_map(|c| c.pads.fds())).map(poll_in).collect();
         for i in 0..2 {
             if queues[i].size > 0 {
                 fds[i].events |= libc::POLLOUT;
@@ -441,7 +500,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         }
         let quiet = asked.map(|t| (t + QUIET).saturating_duration_since(Instant::now()));
         let wait = conn.as_ref().and_then(|c| [c.wait(), quiet].into_iter().flatten().min()).map_or(-1, |d| d.as_millis() as i32 + 1);
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) } < 0 {
             continue;
         }
         for i in 0..2 {
@@ -480,14 +539,16 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
             queues[1].push(to_server, to_server_files);
         }
         if let Some(conn) = &mut conn {
-            let mut to_server = Vec::new();
+            let (mut to_client, mut to_server) = (Vec::new(), Vec::new());
             conn.tick(&mut to_server);
+            conn.run_menus(&mut to_client, &mut to_server);
             if asked.is_some_and(|t| t.elapsed() >= QUIET) {
                 asked = None;
                 let id = conn.id();
                 put(&mut to_server, 1, 0, &[id]);
                 nudged = true;
             }
+            queues[0].push(to_client, vec![]);
             queues[1].push(to_server, vec![]);
         }
         for i in 0..2 {
@@ -496,12 +557,26 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
     }
 }
 
+/// Steam's game mode has no windows, so no title bar either. The menu is there.
+pub fn game_mode() -> bool {
+    pogue_overlay::settings::in_gamescope(|name| std::env::var(name).ok())
+}
+
+fn new_id(free: &mut Vec<u32>, next: &mut u32) -> u32 {
+    free.pop().unwrap_or_else(|| {
+        *next += 1;
+        *next - 1
+    })
+}
+
+/// One number for a finger of any touch screen.
+fn finger_id(touch: u32, finger: i32) -> u64 {
+    (touch as u64) << 32 | finger as u32 as u64
+}
+
 impl Conn {
     fn id(&mut self) -> u32 {
-        self.free.pop().unwrap_or_else(|| {
-            self.next_id += 1;
-            self.next_id - 1
-        })
+        new_id(&mut self.free, &mut self.next_id)
     }
 
     fn bar_of(&mut self, toplevel: u32) -> Option<&mut Bar> {
@@ -561,6 +636,13 @@ impl Conn {
                     put(out, p.shape, 0, &[]);
                 }
             }
+            (Some(Kind::Seat), 1) => {
+                self.kinds.insert(a.u(0), Kind::Keyboard);
+                self.keyboards.insert(a.u(0), Keyboard::default());
+            }
+            (Some(Kind::Keyboard), 0) => {
+                self.keyboards.remove(&id);
+            }
             (Some(Kind::Seat), 2) => {
                 self.kinds.insert(a.u(0), Kind::Touch { seat: id });
             }
@@ -575,7 +657,11 @@ impl Conn {
                 put_bytes(out, id, op, args);
                 if let Some(b) = self.bars.iter_mut().find(|b| b.parent == a.u(2)) {
                     b.layers.insert(a.u(1));
-                    put(out, b.sub, 2, &[a.u(1)]);
+                    let mut under = a.u(1);
+                    for (sub, surface) in b.sheets.iter().map(|s| (s.sub, s.surface)).chain([(b.sub, b.surface)]) {
+                        put(out, sub, 2, &[under]);
+                        under = surface;
+                    }
                 }
                 return;
             }
@@ -629,6 +715,8 @@ impl Conn {
     fn add_bar(&mut self, toplevel: u32, xdg: u32, parent: u32, package: &str, out: &mut Vec<u8>) {
         let Some(place) = (0..MAX_BARS).find(|p| self.bars.iter().all(|b| b.place != *p)) else { return };
         let art = std::fs::read(self.setup.paths.icons().join(format!("{package}.bar"))).ok().and_then(|b| Art::read(&b));
+        let menu = Menu::new(&self.setup.paths, package);
+        let sheets = if menu.is_some() { self.add_sheets(place, parent, out) } else { vec![] };
         let (surface, sub) = (self.id(), self.id());
         put(out, self.g.compositor, 0, &[surface]);
         put(out, self.g.subcompositor, 1, &[sub, surface, parent]);
@@ -681,7 +769,9 @@ impl Conn {
             open: false,
             left: None,
             moved_at: Instant::now(),
-            look: Look { dark: self.setup.dark(), ..Look::default() },
+            look: Look { dark: self.setup.dark(), menu: menu.is_some(), ..Look::default() },
+            menu,
+            sheets,
             drawn: None,
         });
     }
@@ -697,6 +787,12 @@ impl Conn {
         }
         for s in b.slots.iter().filter(|s| s.buffer != 0) {
             put(out, s.buffer, 0, &[]);
+        }
+        for mut s in b.sheets {
+            for id in [s.viewport, s.sub, s.surface].into_iter().filter(|i| *i != 0) {
+                put(out, id, 0, &[]);
+            }
+            s.clear(&self.memory, out);
         }
         for p in self.pointers.values_mut().filter(|p| p.bar == b.surface || b.layers.contains(&p.game)) {
             *p = Pointer { shape: p.shape, ..Pointer::default() };
@@ -764,6 +860,11 @@ impl Conn {
                         return;
                     }
                 }
+                Kind::Keyboard => {
+                    if !self.keyboard_event(id, op, a) {
+                        return;
+                    }
+                }
                 Kind::TabletSeat if op == 1 => {
                     self.kinds.insert(a.u(0), Kind::TabletTool);
                 }
@@ -810,6 +911,11 @@ impl Conn {
             if let Some(s) = b.slots.iter_mut().find(|s| s.buffer == id) {
                 s.busy = false;
                 return self.draw(i, out);
+            }
+            // (the menu is drawn at every turn)
+            if let Some(s) = b.sheets.iter_mut().flat_map(|s| &mut s.slots).find(|s| s.buffer == id) {
+                s.busy = false;
+                return;
             }
         }
     }
@@ -881,6 +987,10 @@ impl Conn {
                 } else {
                     (p.bar, p.game) = (0, a.u(1));
                     self.reached_top(&p, out);
+                    if self.menu_pointer(&p) {
+                        game = false;
+                        self.shape(&p, 1, out);
+                    }
                 }
             }
             1 => {
@@ -891,6 +1001,9 @@ impl Conn {
                         self.bars[i].look.pressed = None;
                         self.hover(i, None, out);
                     }
+                } else if let Some((m, _)) = self.menu_on(p.game) {
+                    m.overlay.pointer_left();
+                    game = !m.overlay.has_input();
                 }
                 p = Pointer { shape: p.shape, ..Pointer::default() };
             }
@@ -901,7 +1014,9 @@ impl Conn {
                     self.bar_motion(&mut p, seat, out);
                 } else {
                     self.reached_top(&p, out);
-                    if !p.grabbed {
+                    if self.menu_pointer(&p) {
+                        game = false;
+                    } else if !p.grabbed {
                         self.edges(id, &mut p, client, out);
                     }
                 }
@@ -913,6 +1028,8 @@ impl Conn {
                     if left {
                         self.bar_button(&mut p, serial, time, down, out);
                     }
+                } else if self.menu_button(&p, a.u(2), down) {
+                    game = false;
                 } else if left && down && p.edge != 0 {
                     game = false;
                     if let Some(b) = self.bars.iter().find(|b| b.layers.contains(&p.game)) {
@@ -923,7 +1040,16 @@ impl Conn {
                 }
             }
             5 => {}
-            _ => game = p.bar == 0,
+            _ => {
+                game = p.bar == 0;
+                if let Some((m, _)) = self.menu_on(p.game).filter(|(m, _)| m.overlay.has_input()) {
+                    game = false;
+                    // (upright, and how far: about 10 for a notch)
+                    if op == 4 && a.u(1) == 0 {
+                        m.wheel(a.i(2) as f32 / 256.0);
+                    }
+                }
+            }
         }
         self.pointers.insert(id, p);
         game
@@ -975,6 +1101,9 @@ impl Conn {
     }
 
     fn open(&mut self, i: usize, out: &mut Vec<u8>) {
+        if game_mode() {
+            return;
+        }
         let b = &mut self.bars[i];
         if !b.open {
             b.open = true;
@@ -987,7 +1116,7 @@ impl Conn {
 
     fn hover(&mut self, i: usize, at: Option<(i32, i32)>, out: &mut Vec<u8>) {
         let b = &mut self.bars[i];
-        let hot = at.and_then(|(x, y)| bar_draw::button_at(x, y, b.size.0));
+        let hot = at.and_then(|(x, y)| bar_draw::button_at(x, y, b.size.0, b.look.menu));
         if b.look.hot != hot || b.look != b.drawn.map_or(Look::default(), |d| d.0) {
             b.look.hot = hot;
             self.draw(i, out);
@@ -1017,7 +1146,7 @@ impl Conn {
 
     fn bar_button(&mut self, p: &mut Pointer, serial: u32, time: u32, down: bool, out: &mut Vec<u8>) {
         let Some(i) = self.bars.iter().position(|b| b.surface == p.bar) else { return };
-        let on = bar_draw::button_at(p.at.0, p.at.1, self.bars[i].size.0);
+        let on = bar_draw::button_at(p.at.0, p.at.1, self.bars[i].size.0, self.bars[i].look.menu);
         if down {
             p.press = Some(Press { button: on, serial, at: p.at });
             self.bars[i].look.pressed = on;
@@ -1043,6 +1172,11 @@ impl Conn {
     fn press(&mut self, i: usize, button: Button, title: bool, out: &mut Vec<u8>) {
         let b = &mut self.bars[i];
         match button {
+            Button::Menu => {
+                if let Some(m) = &mut b.menu {
+                    if m.overlay.has_input() { m.overlay.close() } else { m.overlay.open() }
+                }
+            }
             Button::Minimize => {
                 put(out, b.toplevel, 13, &[]);
                 if b.mode.fullscreen {
@@ -1069,7 +1203,7 @@ impl Conn {
             0 => {
                 let (surface, finger, at) = (a.u(2), a.i(3), (a.fixed(4), a.fixed(5)));
                 if let Some(i) = self.bars.iter().position(|b| b.surface == surface) {
-                    let button = bar_draw::button_at(at.0, at.1, self.bars[i].size.0);
+                    let button = bar_draw::button_at(at.0, at.1, self.bars[i].size.0, self.bars[i].look.menu);
                     self.bar_touch.insert((id, finger), (surface, Press { button, serial: a.u(0), at }));
                     self.bars[i].left = None;
                     self.bars[i].look.pressed = button;
@@ -1078,6 +1212,10 @@ impl Conn {
                 }
                 if at.1 < ZONE * 2 && self.bars.iter().any(|b| b.mode.fullscreen && b.layers.contains(&surface)) {
                     self.swipes.insert((id, finger));
+                }
+                self.fingers.insert((id, finger), (surface, at));
+                if let Some((m, scale)) = self.menu_on(surface) {
+                    return !m.overlay.finger_down(finger_id(id, finger), at.0 as f32 * scale, at.1 as f32 * scale);
                 }
             }
             1 => {
@@ -1094,6 +1232,11 @@ impl Conn {
                         }
                     }
                     return false;
+                }
+                if let Some((surface, at)) = self.fingers.remove(&key) {
+                    if let Some((m, scale)) = self.menu_on(surface) {
+                        return !m.overlay.finger_up(finger_id(key.0, key.1), at.0 as f32 * scale, at.1 as f32 * scale, false);
+                    }
                 }
             }
             2 => {
@@ -1119,12 +1262,28 @@ impl Conn {
                     }
                     return false;
                 }
+                if let Some(finger) = self.fingers.get_mut(&key) {
+                    finger.1 = at;
+                    let surface = finger.0;
+                    if let Some((m, scale)) = self.menu_on(surface) {
+                        return !m.overlay.finger_moved(finger_id(key.0, key.1), at.0 as f32 * scale, at.1 as f32 * scale);
+                    }
+                }
             }
             4 => {
+                for (key, (surface, at)) in std::mem::take(&mut self.fingers) {
+                    if let Some((m, scale)) = self.menu_on(surface) {
+                        m.overlay.finger_up(finger_id(key.0, key.1), at.0 as f32 * scale, at.1 as f32 * scale, true);
+                    }
+                }
                 self.swipes.clear();
                 self.bar_touch.clear();
             }
-            5 | 6 => return !self.bar_touch.contains_key(&(id, a.i(0))),
+            5 | 6 => {
+                let key = (id, a.i(0));
+                let surface = self.fingers.get(&key).map_or(0, |f| f.0);
+                return !self.bar_touch.contains_key(&key) && self.menu_on(surface).is_none_or(|(m, _)| !m.overlay.has_input());
+            }
             _ => {}
         }
         true
@@ -1132,7 +1291,11 @@ impl Conn {
 
     /// Ends the game as the home button would, so that it can save. `launch` sees that and
     /// stops Android.
-    fn close(&self) {
+    fn close(&mut self) {
+        for m in self.bars.iter_mut().filter_map(|b| b.menu.as_mut()) {
+            // A paused game couldn't.
+            m.act(&Action::Quit(true));
+        }
         let paths = self.setup.paths.clone();
         std::thread::spawn(move || {
             let left = Android::attach(&paths).and_then(|a| a.go_home());
@@ -1148,7 +1311,7 @@ impl Conn {
 
     /// How long until `tick` has something to do.
     fn wait(&self) -> Option<Duration> {
-        self.bars.iter().filter_map(|b| b.wait()).min()
+        self.bars.iter().flat_map(|b| [b.wait(), b.menu.as_ref().map(|m| m.wait())]).flatten().min()
     }
 
     fn tick(&mut self, out: &mut Vec<u8>) {
@@ -1168,6 +1331,220 @@ impl Conn {
             self.draw(i, out);
         }
     }
+
+    // -----------------------------------------------------------------------------------
+    // The menu
+
+    fn add_sheets(&mut self, place: usize, parent: u32, out: &mut Vec<u8>) -> Vec<Sheet> {
+        let mut at = MENUS + MENU_ROOM * place;
+        SHEET_ROOM
+            .map(|room| {
+                let (surface, sub, region) = (self.id(), self.id(), self.id());
+                put(out, self.g.compositor, 0, &[surface]);
+                put(out, self.g.subcompositor, 1, &[sub, surface, parent]);
+                put(out, sub, 5, &[]);
+                // Input goes through it, to the game's surface, and the menu gets it from there.
+                put(out, self.g.compositor, 1, &[region]);
+                put(out, surface, 5, &[region]);
+                put(out, region, 0, &[]);
+                let mut viewport = 0;
+                if self.g.viewporter != 0 {
+                    viewport = self.id();
+                    put(out, self.g.viewporter, 1, &[viewport, surface]);
+                }
+                at += room * SHEET_SLOTS;
+                let slots = std::array::from_fn(|_| Slot { buffer: 0, size: (0, 0), busy: false });
+                Sheet { surface, sub, viewport, slots, at: at - room * SHEET_SLOTS, room, dirty: false, drawn: None }
+            })
+            .into()
+    }
+
+    /// The menu of the window with this surface of the game's, and its pixels for each of the desktop's.
+    fn menu_on(&mut self, surface: u32) -> Option<(&mut Menu, f32)> {
+        let b = self.bars.iter_mut().find(|b| b.layers.contains(&surface))?;
+        let scale = b.menu_scale() as f32 / 120.0;
+        Some((b.menu.as_mut()?, scale))
+    }
+
+    /// Whether the pointer is the menu's.
+    fn menu_pointer(&mut self, p: &Pointer) -> bool {
+        self.menu_on(p.game).is_some_and(|(m, scale)| m.overlay.pointer_moved(p.at.0 as f32 * scale, p.at.1 as f32 * scale))
+    }
+
+    fn menu_button(&mut self, p: &Pointer, button: u32, down: bool) -> bool {
+        let number = match button {
+            LEFT_BUTTON => 1,
+            0x111 => 3,
+            0x112 => 2,
+            other => other,
+        };
+        self.menu_on(p.game).is_some_and(|(m, scale)| m.overlay.pointer_button(number, down, p.at.0 as f32 * scale, p.at.1 as f32 * scale))
+    }
+
+    /// Whether the game may have this event.
+    fn keyboard_event(&mut self, id: u32, op: u32, a: Args) -> bool {
+        let Some(mut k) = self.keyboards.remove(&id) else { return true };
+        let mut game = true;
+        match op {
+            1 => {
+                (k.serial, k.surface) = (a.u(0), a.u(1));
+                k.held = a.bytes(2).0.chunks_exact(4).map(|c| u32::from_ne_bytes(c.try_into().unwrap())).collect();
+            }
+            2 => (k.surface, k.held) = (0, HashSet::new()),
+            3 => {
+                let (key, down) = (a.u(2), a.u(3) != 0);
+                (k.serial, k.time) = (a.u(0), a.u(1));
+                if self.menu_on(k.surface).is_some_and(|(m, _)| m.overlay.key(key_for(key), down, false)) {
+                    game = false;
+                } else if down {
+                    k.held.insert(key);
+                } else {
+                    k.held.remove(&key);
+                }
+            }
+            _ => {}
+        }
+        self.keyboards.insert(id, k);
+        game
+    }
+
+    fn run_menus(&mut self, client: &mut Vec<u8>, out: &mut Vec<u8>) {
+        if self.bars.iter().all(|b| b.menu.is_none()) {
+            return;
+        }
+        let pads = self.pads.read();
+        for i in 0..self.bars.len() {
+            let b = &mut self.bars[i];
+            let (size, scale) = (b.size, b.menu_scale());
+            let Some(m) = b.menu.as_mut().filter(|_| b.settled) else { continue };
+            m.overlay.set_size(bar_draw::scaled(size.0, scale), bar_draw::scaled(size.1, scale), scale as f32 / 120.0);
+            m.overlay.set_window_state(b.mode.fullscreen, b.mode.maximized, b.mode.active);
+            for (id, now) in &pads {
+                match now {
+                    // Another window's, while that is in front.
+                    Some(_) if !b.mode.active => drop(m.overlay.pad(*id, 0, 0, 0)),
+                    Some((buttons, x, y)) => drop(m.overlay.pad(*id, *buttons, *x, *y)),
+                    None => m.overlay.pad_removed(*id),
+                }
+            }
+            m.tick();
+            let actions: Vec<Action> = std::iter::from_fn(|| m.overlay.next_action()).collect();
+            for action in &actions {
+                m.act(action);
+            }
+            for action in actions {
+                match action {
+                    Action::MenuOpened => self.let_go(i, client, out),
+                    Action::MenuClosed => self.take_up(i, client),
+                    Action::Quit(_) => self.close(),
+                    _ => {}
+                }
+            }
+            self.draw_menu(i, out);
+        }
+    }
+
+    /// The menu opened: the game lets go of everything.
+    fn let_go(&mut self, i: usize, client: &mut Vec<u8>, out: &mut Vec<u8>) {
+        let b = &self.bars[i];
+        for (id, k) in self.keyboards.iter_mut().filter(|(_, k)| b.layers.contains(&k.surface)) {
+            for key in k.held.drain() {
+                put(client, *id, 3, &[k.serial, k.time, key, 0]);
+            }
+        }
+        for (id, _) in self.kinds.iter().filter(|(_, k)| matches!(k, Kind::Touch { .. })) {
+            if self.fingers.iter().any(|((touch, _), f)| touch == id && b.layers.contains(&f.0)) {
+                put(client, *id, 4, &[]);
+            }
+        }
+        for (id, p) in self.pointers.iter_mut().filter(|(_, p)| b.layers.contains(&p.game)) {
+            (p.grabbed, p.edge) = (false, 0);
+            put(client, *id, 1, &[p.serial, p.game]);
+            if p.shape != 0 {
+                put(out, p.shape, 1, &[p.serial, 1]);
+            }
+        }
+    }
+
+    fn take_up(&mut self, i: usize, client: &mut Vec<u8>) {
+        let b = &self.bars[i];
+        for (id, p) in self.pointers.iter().filter(|(_, p)| b.layers.contains(&p.game)) {
+            put(client, *id, 0, &[p.serial, p.game, p.at.0 as u32 * 256, p.at.1 as u32 * 256]);
+        }
+    }
+
+    fn draw_menu(&mut self, i: usize, out: &mut Vec<u8>) {
+        let b = &mut self.bars[i];
+        let (size, scale) = (b.size, b.menu_scale());
+        let Some(m) = &mut b.menu else { return };
+        let mut seen = [false; 2];
+        for l in m.overlay.layers() {
+            let n = match l.id {
+                LayerId::Tint => 0,
+                LayerId::Panel => 1,
+                LayerId::Bar => continue,
+            };
+            let s = &mut b.sheets[n];
+            let picture = (l.canvas.width, l.canvas.height);
+            // What of it is in the window. It slides in from the left: the rest is cut off, as moving
+            // the layer would have to wait for the game's next picture.
+            let away = (-l.x).max(0);
+            let (from, part, to) = if n == 0 {
+                (0, [picture.0 * 256, picture.1 * 256], size)
+            } else {
+                let to = ((picture.0 - away).max(0) * 120 / scale as i32, size.1.min(picture.1 * 120 / scale as i32));
+                (away * 256, [to.0 * scale as i32 * 256 / 120, to.1 * scale as i32 * 256 / 120], to)
+            };
+            if to.0 <= 0 || to.1 <= 0 || (s.viewport == 0 && n == 0) {
+                continue;
+            }
+            seen[n] = true;
+            s.dirty |= l.changed.right > l.changed.left;
+            let opacity = (l.opacity.clamp(0.0, 1.0) * 256.0) as u32;
+            let now = Some((away, to.0, to.1, opacity, l.canvas.generation));
+            if !s.dirty && s.drawn == now {
+                continue;
+            }
+            let bytes = (picture.0 * picture.1 * 4) as usize;
+            let Some(k) = s.slots.iter().position(|s| !s.busy).filter(|_| bytes <= s.room) else { continue };
+            let at = s.at + s.room * k;
+            for (to, from) in self.memory.part(at, bytes).chunks_exact_mut(4).zip(&l.canvas.pixels) {
+                let v = if opacity == 256 {
+                    *from
+                } else {
+                    // two parts at a time
+                    ((from & 0xff00ff) * opacity >> 8 & 0xff00ff) | ((from >> 8 & 0xff00ff) * opacity & 0xff00ff00)
+                };
+                to.copy_from_slice(&v.to_ne_bytes());
+            }
+            (s.dirty, s.drawn) = (false, now);
+            if s.slots[k].buffer == 0 || s.slots[k].size != picture {
+                if s.slots[k].buffer != 0 {
+                    put(out, s.slots[k].buffer, 0, &[]);
+                }
+                let id = new_id(&mut self.free, &mut self.next_id);
+                put(out, self.g.pool, 0, &[id, at as u32, picture.0 as u32, picture.1 as u32, picture.0 as u32 * 4, 0]);
+                s.slots[k].buffer = id;
+            }
+            (s.slots[k].size, s.slots[k].busy) = (picture, true);
+            put(out, s.surface, 1, &[s.slots[k].buffer, 0, 0]);
+            put(out, s.surface, 9, &[0, 0, picture.0 as u32, picture.1 as u32]);
+            if s.viewport != 0 {
+                put(out, s.viewport, 1, &[from as u32, 0, part[0] as u32, part[1] as u32]);
+                put(out, s.viewport, 2, &[to.0 as u32, to.1 as u32]);
+            }
+            put(out, s.surface, 6, &[]);
+        }
+        for (s, _) in b.sheets.iter_mut().zip(seen).filter(|(s, seen)| !seen && s.drawn.is_some()) {
+            s.drawn = None;
+            put(out, s.surface, 1, &[0, 0, 0]);
+            put(out, s.surface, 6, &[]);
+            s.clear(&self.memory, out);
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // The bar
 
     fn draw(&mut self, i: usize, out: &mut Vec<u8>) {
         let b = &mut self.bars[i];
@@ -1227,6 +1604,10 @@ pub fn first_window(screen: (i32, i32)) -> (i32, i32) {
 }
 
 impl Bar {
+    fn menu_scale(&self) -> u32 {
+        if self.viewport != 0 { self.scale } else { 120 }
+    }
+
     /// How much of the window is above the game.
     fn above(&self) -> i32 {
         if self.next.fullscreen { 0 } else { HEIGHT }

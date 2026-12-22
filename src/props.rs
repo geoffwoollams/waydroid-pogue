@@ -13,6 +13,8 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     let mut set = |k: &str, v: &str| {
         let _ = writeln!(p, "{k}={v}");
     };
+    // Games start at full volume (Android's own start is a third): the desktop has its own.
+    set("ro.config.media_vol_default", "15");
     set("sys.use_memfd", "true");
     set("ro.adb.secure", "1");
     set("ro.debuggable", "0");

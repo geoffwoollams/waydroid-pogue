@@ -6,15 +6,18 @@ const ICON: i32 = 20;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Button {
+    Menu,
     Minimize,
     Fullscreen,
     Close,
 }
-const BUTTONS: [Button; 3] = [Button::Minimize, Button::Fullscreen, Button::Close];
+/// The first is only there with a menu.
+const BUTTONS: [Button; 4] = [Button::Menu, Button::Minimize, Button::Fullscreen, Button::Close];
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
 pub struct Look {
     pub dark: bool,
+    pub menu: bool,
     pub inactive: bool,
     /// The middle button leaves full screen (or maximised), rather than going there.
     pub restore: bool,
@@ -81,12 +84,17 @@ pub fn scaled(v: i32, scale: u32) -> i32 {
     (v * scale as i32 + 60) / 120
 }
 
-pub fn button_at(x: i32, y: i32, width: i32) -> Option<Button> {
-    let from = width - BUTTON * BUTTONS.len() as i32;
+fn buttons(menu: bool) -> &'static [Button] {
+    &BUTTONS[!menu as usize..]
+}
+
+pub fn button_at(x: i32, y: i32, width: i32, menu: bool) -> Option<Button> {
+    let buttons = buttons(menu);
+    let from = width - BUTTON * buttons.len() as i32;
     if !(0..HEIGHT).contains(&y) || x < from || x >= width {
         return None;
     }
-    Some(BUTTONS[((x - from) / BUTTON) as usize])
+    Some(buttons[((x - from) / BUTTON) as usize])
 }
 
 type Rgb = [u8; 3];
@@ -159,7 +167,8 @@ pub fn draw(to: &mut [u8], size: (i32, i32), scale: u32, shown: i32, look: &Look
     };
     c.fill((0, 0), (width, height), back);
 
-    let buttons = width - s(BUTTON * BUTTONS.len() as i32);
+    let all = buttons(look.menu);
+    let buttons = width - s(BUTTON * all.len() as i32);
     if let Some(art) = art {
         let a = art.sizes.iter().min_by_key(|a| a.scale.abs_diff(scale)).unwrap();
         let (x0, y0) = (s(8), (height - a.icon.size as i32) / 2);
@@ -184,9 +193,9 @@ pub fn draw(to: &mut [u8], size: (i32, i32), scale: u32, shown: i32, look: &Look
     }
 
     let line = s(1).max(1);
-    for (n, button) in BUTTONS.into_iter().enumerate() {
-        let from = width - s(BUTTON * (BUTTONS.len() - n) as i32);
-        let to = width - s(BUTTON * (BUTTONS.len() - 1 - n) as i32);
+    for (n, button) in all.iter().copied().enumerate() {
+        let from = width - s(BUTTON * (all.len() - n) as i32);
+        let to = width - s(BUTTON * (all.len() - 1 - n) as i32);
         let close = button == Button::Close;
         let hot = look.hot == Some(button);
         let mut glyph = text;
@@ -204,6 +213,11 @@ pub fn draw(to: &mut [u8], size: (i32, i32), scale: u32, shown: i32, look: &Look
         }
         let (cx, cy) = ((from + to) / 2, height / 2);
         match button {
+            Button::Menu => {
+                for y in [cy - s(4), cy, cy + s(4)] {
+                    c.fill((cx - s(5), y), (cx + s(6), y + line), glyph);
+                }
+            }
             Button::Minimize => c.fill((cx - s(5), cy), (cx + s(6), cy + line), glyph),
             Button::Fullscreen if look.restore => {
                 c.frame((cx - s(2), cy - s(5)), (cx + s(6), cy + s(3)), line, glyph);
@@ -227,11 +241,12 @@ mod tests {
 
     #[test]
     fn buttons() {
-        assert_eq!(button_at(1279, 0, 1280), Some(Button::Close));
-        assert_eq!(button_at(1280 - 47, 10, 1280), Some(Button::Fullscreen));
-        assert_eq!(button_at(1280 - 138, 10, 1280), Some(Button::Minimize));
-        assert_eq!(button_at(1280 - 139, 10, 1280), None);
-        assert_eq!(button_at(1279, 32, 1280), None);
+        assert_eq!(button_at(1279, 0, 1280, false), Some(Button::Close));
+        assert_eq!(button_at(1280 - 47, 10, 1280, true), Some(Button::Fullscreen));
+        assert_eq!(button_at(1280 - 138, 10, 1280, true), Some(Button::Minimize));
+        assert_eq!(button_at(1280 - 139, 10, 1280, false), None);
+        assert_eq!(button_at(1280 - 139, 10, 1280, true), Some(Button::Menu));
+        assert_eq!(button_at(1279, 32, 1280, true), None);
     }
 
     #[test]

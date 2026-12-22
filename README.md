@@ -8,7 +8,7 @@ Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no A
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
-directly: one 3 MB static binary, with no LXC, Python or Waydroid install needed.
+directly: one 5 MB static binary, with no LXC, Python or Waydroid install needed.
 
 **X11 support is added, so Wayland is no longer a requirement.** Unlike in Waydroid, games run on X11 and Wayland desktops
 alike, with the same title bar, full screen, mouse, keyboard and touch.
@@ -47,7 +47,13 @@ computers need one thing set up first, once: when `check` lists anything under `
 
 The game's window has wine-pogue's title bar: above the game in a window, and sliding down from the top of the screen in
 full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
-`WAYDROID_POGUE_BAR=0` leaves it out (on Wayland).
+`WAYDROID_POGUE_BAR=0` leaves it out, and the menu with it (on Wayland).
+
+It has the same in-game menu as Pogue's other runners: pause, volume, screenshot and quit. View+B on a controller,
+Shift+Esc or the title bar's menu button opens it. The launcher can give it a picture, a logo, a colour and a language with
+pogue-overlay's `POGUE_OVERLAY_*` variables; `POGUE_OVERLAY=0` leaves it out.
+
+Controllers only work in the menu: they don't reach the games yet.
 
 `check` says which kind of desktop it found (`display`). On X11 the game is drawn by the
 graphics card X11 uses. Where that card's memory can't be shared with X11 (NVIDIA's own driver, some older set-ups),
@@ -61,7 +67,8 @@ Files live in `~/.local/share/waydroid-pogue/`:
 - `addons/` holds the add-ons, each laid over the system image at start;
 - `data/` holds Android's `/data`: installed games and their saves;
 - `apps.json` and `icons/` hold what `apps` prints.
-- `settled` says that Android's first start is over.
+- `settled` says that Android's first start is over;
+- `screenshots/` holds the menu's screenshots, where there is no Pictures folder.
 
 Much of this belongs to user ids only Android uses, so `rm` can't delete it: `waydroid-pogue purge` does.
 

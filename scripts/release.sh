@@ -33,6 +33,10 @@ cp "$repo/LICENSE" "$repo/NOTICE" "$repo/THIRD-PARTY.md" "$work/runtime/"
 cp -r "$repo/licenses" "$work/runtime/"
 cp "$work/passt-$PASST_COMMIT/LICENSES/GPL-2.0-or-later.txt" "$work/runtime/licenses/pasta-GPL-2.0-or-later.txt"
 python3 "$repo/scripts/crate-licenses.py" "$work/runtime/licenses/rust"
+overlay=$(realpath "$repo/../pogue-overlay")
+mkdir "$work/runtime/licenses/pogue-overlay"
+cp "$overlay"/{COPYING.LIB,THIRD-PARTY.md} "$overlay/core/fonts/OFL.txt" "$work/runtime/licenses/pogue-overlay/"
+tar -C "$(dirname "$overlay")" --exclude=.git --exclude=build --exclude=target --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/pogue-overlay-source.tar.xz" pogue-overlay
 printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s.tar.gz in this release\n' "$PASST_COMMIT" >> "$work/runtime/NOTICE"
 tar -C "$work/runtime" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-x86_64.tar.xz" .
 

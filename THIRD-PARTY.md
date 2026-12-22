@@ -18,7 +18,8 @@ and [LineageOS's build of it](https://github.com/LineageOS/android_external_chro
 
 **The runtime** (`waydroid-pogue-x86_64.tar.xz`) holds pasta, from [passt](https://passt.top) (GPL-2.0-or-later), whose
 source is in the same release, and Rust libraries under MIT, Apache-2.0 and similar licences, whose texts are in its
-`licenses` folder. glibc (LGPL-2.1-or-later) is linked in statically.
+`licenses` folder. pogue-overlay (LGPL-3.0-or-later) draws the menu: its source is in the same release, and its fonts are
+under the SIL Open Font License. glibc (LGPL-2.1-or-later) is linked in statically.
 
 **Not here:** the ARM translators, libhoudini and libndk_translation, are proprietary. `downloads_waydroid.txt` only
 points to where others publish them.

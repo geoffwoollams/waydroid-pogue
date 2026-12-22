@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 libc = "0.2"
+pogue-overlay = { path = "../pogue-overlay/core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 x11rb = { version = "0.13", features = ["cursor", "dri3", "present", "randr", "render", "resource_manager", "screensaver", "shm", "xinput", "xkb"] }

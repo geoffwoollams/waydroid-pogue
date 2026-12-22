@@ -137,10 +137,10 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let (go_read, go_write) = pipe()?;
     let (err_read, err_write) = pipe()?;
     let (watcher_read, watcher_write) = std::os::unix::net::UnixStream::pair()?;
-    // Android's window goes by way of the title bar. Not in Steam's game mode, where there are no
-    // windows. On X11 there is no other way.
-    let gamescope = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "gamescope") || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
-    let wanted = display == Display::X11 || (!gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0"));
+    // Android's window goes by way of the title bar's process, which has the menu too. On X11, as in
+    // Steam's game mode, there is no other way.
+    let windowed = windowed && !bar::game_mode();
+    let wanted = display == Display::X11 || std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0");
     let bar = wanted.then(|| {
         let socket = paths.run.join("window");
         let _ = std::fs::remove_file(&socket);

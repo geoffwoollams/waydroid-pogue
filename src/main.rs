@@ -8,6 +8,8 @@ mod binder;
 mod container;
 mod erofs;
 mod gpu;
+mod menu;
+mod pads;
 mod paths;
 mod props;
 mod sandbox;

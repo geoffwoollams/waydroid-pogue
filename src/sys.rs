@@ -65,6 +65,18 @@ pub fn check(rc: libc::c_int, what: &str) -> Result<()> {
     Ok(())
 }
 
+/// Now, for a file's name: 2026-01-31 23-59-59
+pub fn local_time() -> String {
+    let mut buf = [0u8; 32];
+    let n = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut t: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut t);
+        libc::strftime(buf.as_mut_ptr() as *mut _, buf.len(), c"%Y-%m-%d %H-%M-%S".as_ptr(), &t)
+    };
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
 pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
