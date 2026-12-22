@@ -4,7 +4,7 @@ use crate::sys;
 use anyhow::{bail, Context, Result};
 use std::fs::OpenOptions;
 use std::os::fd::AsRawFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 pub const DEVICES: [&str; 3] = ["binder", "hwbinder", "vndbinder"];
@@ -19,24 +19,34 @@ struct BinderfsDevice {
 // _IOWR('b', 1, struct binderfs_device)
 const BINDER_CTL_ADD: libc::c_ulong = 0xC108_6201;
 
+/// Whether the kernel has binderfs (its module loaded, when it is one).
+pub fn available() -> bool {
+    has_filesystem("binder")
+}
+
 fn has_filesystem(name: &str) -> bool {
     std::fs::read_to_string("/proc/filesystems")
         .map(|s| s.lines().any(|l| l.split_whitespace().last() == Some(name)))
         .unwrap_or(false)
 }
 
-/// Makes sure binderfs is available, mounted at <run>/binderfs, with Android's three devices.
-pub fn setup(run: &Path) -> Result<PathBuf> {
-    if !has_filesystem("binder") {
+/// Loads the binder module if need be, which only root can do.
+pub fn load() -> Result<()> {
+    if !available() && sys::is_root() {
         let _ = Command::new("modprobe").arg("binder_linux").status();
-        if !has_filesystem("binder") {
-            bail!("this Linux kernel has no binderfs (CONFIG_ANDROID_BINDERFS); Android apps cannot run on it");
-        }
     }
-    let dir = run.join("binderfs");
-    std::fs::create_dir_all(&dir)?;
-    if !sys::is_mountpoint(&dir)? {
-        sys::mount(Some("binder"), &dir, Some("binder"), 0, None).context("mounting binderfs")?;
+    if !available() {
+        let hint = if sys::is_root() { "" } else { " (or its module is not loaded; `waydroid-pogue setup`, as root, loads it)" };
+        bail!("this Linux kernel has no binderfs (CONFIG_ANDROID_BINDERFS){hint}; Android apps cannot run without it");
+    }
+    Ok(())
+}
+
+/// Mounts a binderfs with Android's three devices. A user namespace may do this too.
+pub fn mount(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(dir)?;
+    if !sys::is_mountpoint(dir)? {
+        sys::mount(Some("binder"), dir, Some("binder"), 0, None).context("mounting binderfs")?;
     }
     for name in DEVICES {
         if dir.join(name).exists() {
@@ -54,5 +64,5 @@ pub fn setup(run: &Path) -> Result<PathBuf> {
     for name in DEVICES {
         std::fs::set_permissions(dir.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
     }
-    Ok(dir)
+    Ok(())
 }

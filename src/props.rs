@@ -24,7 +24,7 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
         Some(g) => {
             set("ro.hardware.gralloc", "gbm");
             set("ro.hardware.egl", "mesa");
-            set("gralloc.gbm.device", &g.render_node.to_string_lossy());
+            set("gralloc.gbm.device", &format!("/dev/dri/{}", g.node_name()));
             if let Some(v) = g.vulkan {
                 set("ro.hardware.vulkan", v);
             }

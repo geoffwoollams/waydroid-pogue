@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result};
 use std::ffi::CString;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -34,7 +35,14 @@ pub fn bind(src: &Path, target: &Path, readonly: bool) -> Result<()> {
     let s = src.to_string_lossy().into_owned();
     mount(Some(&s), target, None, libc::MS_BIND | libc::MS_REC, None)?;
     if readonly {
-        mount(None, target, None, libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY, None)?;
+        // In a user namespace the host's own limits on that file system must be repeated.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        check(unsafe { libc::statvfs(cstr(target).as_ptr(), &mut st) }, "statvfs")?;
+        let mut keep = st.f_flag & (libc::ST_NOSUID | libc::ST_NODEV | libc::ST_NOEXEC | libc::ST_NOATIME | libc::ST_NODIRATIME);
+        if st.f_flag & libc::ST_RELATIME != 0 {
+            keep |= libc::MS_RELATIME;
+        }
+        mount(None, target, None, libc::MS_BIND | libc::MS_REMOUNT | libc::MS_RDONLY | keep, None)?;
     }
     Ok(())
 }
@@ -75,5 +83,52 @@ pub fn is_root() -> bool {
 pub fn start_time(pid: i32) -> Option<u64> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let rest = &s[s.rfind(')')? + 2..];
+    if rest.starts_with(['Z', 'X']) {
+        return None; // ended, and only waiting for its parent to notice
+    }
     rest.split(' ').nth(19)?.parse().ok()
+}
+
+/// Room for one file descriptor's control message, aligned as cmsghdr needs.
+type FdMessage = [u64; 8];
+
+fn fd_message(iov: &mut libc::iovec, control: &mut FdMessage) -> libc::msghdr {
+    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    m.msg_iov = iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+    m.msg_controllen = unsafe { libc::CMSG_SPACE(4) } as _;
+    m
+}
+
+/// Hands a file descriptor to the process at the other end of a Unix socket.
+pub fn send_fd(socket: RawFd, fd: &OwnedFd) -> Result<()> {
+    let mut byte = 0u8;
+    let mut iov = libc::iovec { iov_base: &mut byte as *mut u8 as *mut libc::c_void, iov_len: 1 };
+    let mut control = FdMessage::default();
+    let m = fd_message(&mut iov, &mut control);
+    unsafe {
+        let c = libc::CMSG_FIRSTHDR(&m);
+        (*c).cmsg_level = libc::SOL_SOCKET;
+        (*c).cmsg_type = libc::SCM_RIGHTS;
+        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
+        (libc::CMSG_DATA(c) as *mut RawFd).write_unaligned(fd.as_raw_fd());
+        check(libc::sendmsg(socket, &m, 0) as libc::c_int, "sending a file descriptor")
+    }
+}
+
+/// Takes the file descriptor `send_fd` sent, or None when the other end closed instead.
+pub fn receive_fd(socket: &impl AsRawFd) -> Result<Option<OwnedFd>> {
+    let mut byte = 0u8;
+    let mut iov = libc::iovec { iov_base: &mut byte as *mut u8 as *mut libc::c_void, iov_len: 1 };
+    let mut control = FdMessage::default();
+    let mut m = fd_message(&mut iov, &mut control);
+    unsafe {
+        check(libc::recvmsg(socket.as_raw_fd(), &mut m, libc::MSG_CMSG_CLOEXEC) as libc::c_int, "receiving a file descriptor")?;
+        let c = libc::CMSG_FIRSTHDR(&m);
+        if c.is_null() || (*c).cmsg_type != libc::SCM_RIGHTS {
+            return Ok(None);
+        }
+        Ok(Some(OwnedFd::from_raw_fd((libc::CMSG_DATA(c) as *const RawFd).read_unaligned())))
+    }
 }

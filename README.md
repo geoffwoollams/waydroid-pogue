@@ -8,11 +8,11 @@ directly: one 2 MB static binary, with no LXC, Python or Waydroid install needed
 
 |                                       |                                                      |
 |---------------------------------------|------------------------------------------------------|
-| Android ready, from cold              | about 6.3 s (stock Waydroid: 14–21 s)                |
+| Android ready, from cold              | about 5.5 s (stock Waydroid: 14–21 s)                |
 | Game in front, Android already running | about 0.5 s                                          |
-| Stop                                  | about 0.13 s                                         |
+| Stop                                  | about 0.03 s                                         |
 | Download                              | 518 MB, plus 18–75 MB for ARM translation            |
-| On disk                               | 782 MB of images, plus game data                     |
+| On disk                               | 1.4 GB unpacked, plus game data                      |
 
 Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu 9–10 s after a cold
 launch.
@@ -28,15 +28,21 @@ waydroid-pogue uninstall com.example.game
 waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 ```
 
-`waydroid-pogue` with no arguments lists every command. For now it runs as root (Pogue goes through pkexec), with the
-player's Wayland and PulseAudio sessions taken from `PKEXEC_UID` or `SUDO_UID`.
+`waydroid-pogue` with no arguments lists every command. It runs as the player, without root. Some
+computers need one thing set up first, once: when `check` lists anything under `setup`, run
+`sudo waydroid-pogue setup` (or through pkexec). [DESIGN.md](DESIGN.md#without-root) says what that changes.
+
+It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
 
 Files live in `~/.local/share/waydroid-pogue/`:
-- `images/` holds `system.img` and `vendor.img`;
+- `images/` holds `system.img` and `vendor.img`, which can be deleted after the first start;
+- `rootfs/` holds them unpacked;
 - `addons/` holds the add-ons, each laid over the system image at start;
 - `data/` holds Android's `/data`: installed games and their saves.
 
-While running it also uses `/run/waydroid-pogue/`.
+Much of this belongs to user ids only Android uses, so `rm` can't delete it: `waydroid-pogue purge` does.
+
+While running it also uses `$XDG_RUNTIME_DIR/waydroid-pogue/`.
 
 ## How Pogue uses it
 

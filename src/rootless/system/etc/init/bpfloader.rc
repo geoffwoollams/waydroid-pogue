@@ -1,0 +1,8 @@
+# In place of Android's own when it runs without root: loading BPF programs is for the
+# host's root alone. They count and limit each app's network use, which is not needed here.
+on load_bpf_programs
+    setprop bpf.progs_loaded 1
+
+service bpfloader /system/bin/true
+    oneshot
+    disabled

@@ -1,0 +1,186 @@
+//! What Android needs from the computer that only root can give. Most computers have it all
+//! already; where something is missing, `waydroid-pogue setup` adds it, once.
+
+use crate::paths::Session;
+use crate::{binder, gpu, sys, userns};
+use anyhow::{bail, Context, Result};
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+use std::process::Command;
+
+/// Android's group that every app is in ("everybody").
+const EVERYBODY: u32 = 9997;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Need {
+    /// The binder module isn't loaded (it is not loaded on demand)
+    Binder,
+    /// The player has no spare user ids for Android's users
+    UserIds,
+    /// Ubuntu's AppArmor keeps this program from using user namespaces
+    UserNamespaces,
+    /// Android's apps, whose user ids are spare ones, can't open the GPU
+    Gpu,
+}
+
+/// What is missing for this player. Run as the player.
+pub fn missing(session: &Session) -> Vec<Need> {
+    let mut v = Vec::new();
+    if !binder::available() {
+        v.push(Need::Binder);
+    }
+    if !userns::has_spare_ids(session) {
+        v.push(Need::UserIds);
+    } else {
+        if userns::restricted() && userns::run(session, &["probe".as_ref()]).is_err() {
+            v.push(Need::UserNamespaces);
+        }
+        let gid = userns::Map::new(session).ok().and_then(|m| m.gid(EVERYBODY));
+        if let (Some(g), Some(gid)) = (gpu::detect(), gid) {
+            if !group_can_use(&g.render_node, gid) {
+                v.push(Need::Gpu);
+            }
+        }
+    }
+    v
+}
+
+/// Whether a group with no other claim to a device may read and write it.
+fn group_can_use(node: &Path, gid: u32) -> bool {
+    let Ok(m) = std::fs::metadata(node) else { return false };
+    m.mode() & 0o006 == 0o006 || (m.gid() == gid && m.mode() & 0o060 == 0o060) || acl(node).is_some_and(|a| acl_allows(&a, gid))
+}
+
+fn acl(node: &Path) -> Option<Vec<u8>> {
+    let mut buf = vec![0u8; 4096];
+    let n = unsafe {
+        libc::getxattr(sys::cstr(node).as_ptr(), c"system.posix_acl_access".as_ptr(), buf.as_mut_ptr() as *mut libc::c_void, buf.len())
+    };
+    buf.truncate(usize::try_from(n).ok()?);
+    Some(buf)
+}
+
+/// Linux's form of an ACL: a version, then (tag u16, permissions u16, id u32) for each entry.
+fn acl_allows(acl: &[u8], gid: u32) -> bool {
+    const GROUP: u16 = 0x08;
+    const MASK: u16 = 0x10;
+    let entries = || acl.get(4..).unwrap_or(&[]).chunks_exact(8).map(|e| {
+        (u16::from_le_bytes([e[0], e[1]]), u16::from_le_bytes([e[2], e[3]]), u32::from_le_bytes([e[4], e[5], e[6], e[7]]))
+    });
+    let mask = entries().find(|e| e.0 == MASK).map_or(7, |e| e.1);
+    entries().any(|(tag, perm, id)| tag == GROUP && id == gid && perm & mask & 6 == 6)
+}
+
+/// Adds what is missing, for the player who asked through sudo or pkexec.
+pub fn run(session: &Session) -> Result<()> {
+    if !sys::is_root() {
+        bail!("setup needs root: sudo waydroid-pogue setup");
+    }
+    if session.uid == 0 {
+        bail!("run setup from the player's account, with sudo or pkexec");
+    }
+    if !binder::available() {
+        binder::load()?;
+        // (kernels with binder built in don't get here)
+        write("/etc/modules-load.d/waydroid-pogue.conf", "# Android's binder, for waydroid-pogue\nbinder_linux\n")?;
+    }
+    if !userns::has_spare_ids(session) {
+        let first = next_spare_id();
+        let range = format!("{first}-{}", first + 65535);
+        command("usermod", &["--add-subuids", &range, "--add-subgids", &range, &session.user])?;
+        println!("{}: spare user ids {range} (/etc/subuid, /etc/subgid)", session.user);
+    }
+    if userns::restricted() {
+        allow_user_namespaces()?;
+    }
+    let gid = userns::Map::new(session)?.gid(EVERYBODY).context("group of Android's apps")?;
+    if gpu::detect().is_some_and(|g| !group_can_use(&g.render_node, gid)) {
+        // Only for Android's apps, not everyone. The rule makes it last over restarts.
+        let acl = format!("group:{gid}:rw");
+        let tool = crate::container::which("setfacl").context("setfacl not found (package acl)")?;
+        let rule = format!(
+            "# Lets {}'s Android games (waydroid-pogue) use the GPU\n\
+             ACTION!=\"remove\", SUBSYSTEM==\"drm\", KERNEL==\"renderD*\", RUN+=\"{} -m {acl} $devnode\"\n",
+            session.user,
+            tool.display()
+        );
+        write(&format!("/etc/udev/rules.d/72-waydroid-pogue-{}.rules", session.uid), &rule)?;
+        for e in std::fs::read_dir("/dev/dri")?.flatten() {
+            if e.file_name().to_string_lossy().starts_with("renderD") {
+                command("setfacl", &["-m", &acl, &e.path().to_string_lossy()])?;
+            }
+        }
+    }
+    println!("waydroid-pogue is set up for {}", session.user);
+    Ok(())
+}
+
+/// The first id after every range already given out.
+fn next_spare_id() -> u32 {
+    ["/etc/subuid", "/etc/subgid"]
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .flat_map(|s| s.lines().filter_map(range_end).collect::<Vec<_>>())
+        .fold(100_000, u32::max)
+}
+
+fn range_end(line: &str) -> Option<u32> {
+    let mut f = line.trim().split(':').skip(1);
+    f.next()?.parse::<u32>().ok()?.checked_add(f.next()?.parse().ok()?)
+}
+
+/// An AppArmor profile that restricts nothing and allows user namespaces: what Ubuntu itself
+/// ships for browsers and other programs that need them.
+fn allow_user_namespaces() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let exe = exe.to_str().context("the program's path is not text")?;
+    if exe.contains(|c: char| c.is_control() || "\"\\*?[]{}^@".contains(c)) {
+        bail!("AppArmor can't name {exe}: install waydroid-pogue in a folder with a plainer name");
+    }
+    let file = "/etc/apparmor.d/waydroid-pogue";
+    write(
+        file,
+        &format!(
+            "abi <abi/4.0>,\ninclude <tunables/global>\n\n\
+             profile waydroid-pogue \"{exe}\" flags=(unconfined) {{\n  userns,\n  include if exists <local/waydroid-pogue>\n}}\n"
+        ),
+    )?;
+    command("apparmor_parser", &["-r", file])
+}
+
+fn write(path: &str, text: &str) -> Result<()> {
+    std::fs::write(path, text).with_context(|| format!("writing {path}"))?;
+    std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    println!("wrote {path}");
+    Ok(())
+}
+
+fn command(name: &str, args: &[&str]) -> Result<()> {
+    let status = Command::new(name).args(args).status().with_context(|| format!("running {name}"))?;
+    if !status.success() {
+        bail!("{name} failed ({status})");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acls() {
+        let entry = |tag: u16, perm: u16, id: u32| [&tag.to_le_bytes()[..], &perm.to_le_bytes(), &id.to_le_bytes()].concat();
+        let acl = |mask| [2u32.to_le_bytes().to_vec(), entry(1, 6, !0), entry(8, 6, 109997), entry(16, mask, !0), entry(32, 0, !0)].concat();
+        assert!(acl_allows(&acl(6), 109997));
+        assert!(!acl_allows(&acl(6), 109998));
+        assert!(!acl_allows(&acl(4), 109997));
+        assert!(!acl_allows(&[], 109997));
+    }
+
+    #[test]
+    fn ranges() {
+        assert_eq!(range_end("geoff:100000:65536"), Some(165536));
+        assert_eq!(range_end("# nothing"), None);
+    }
+}

@@ -4,12 +4,16 @@ mod addon;
 mod android;
 mod binder;
 mod container;
+mod erofs;
 mod gpu;
 mod loopdev;
 mod paths;
 mod props;
 mod sandbox;
+mod setup;
 mod sys;
+mod userns;
+mod watcher;
 
 use anyhow::{bail, Context, Result};
 use paths::{Paths, Session};
@@ -18,6 +22,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: waydroid-pogue <command>
 
   check                     what this machine supports
+  setup                     (as root, once) add what `check` lists under setup
   start                     start Android and wait until it is ready
   stop                      stop Android
   status                    whether Android is running (JSON)
@@ -29,6 +34,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             then stop Android (unless it was already running or --keep-running)
   shell [command...]        a shell inside Android
   logcat [args...]          Android's log
+  purge                     delete all games, their saves and the unpacked images
   addon add <name> <zip>... add (or replace) an add-on from downloaded ZIPs:
                             houdini or ndk (ARM translation), webview
   addon remove <name>       remove an add-on
@@ -36,6 +42,11 @@ const USAGE: &str = "usage: waydroid-pogue <command>
 ";
 
 fn main() {
+    // Android's init ignores files that others could write to.
+    unsafe { libc::umask(0o022) };
+    // Files our caller left open are not for Android: zygote even stops when it finds one.
+    const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+    unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) };
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
         Ok(code) => std::process::exit(code),
@@ -52,10 +63,20 @@ fn run(args: &[String]) -> Result<i32> {
         let pid = args.get(1).context("pid")?.parse()?;
         return android::nsexec_main(pid, &args[2..]);
     }
+    if cmd == "__userns" {
+        return userns::child_main(&args[1..]);
+    }
+    if cmd == "__userns-in" {
+        return userns::in_main(&args[1..]);
+    }
     let session = Session::detect()?;
     let paths = Paths::new(&session);
     match cmd {
         "check" => check(&session, &paths),
+        "setup" => {
+            setup::run(&session)?;
+            Ok(0)
+        }
         "addon" => match (args.get(1).map(String::as_str), args.get(2)) {
             (Some("add"), Some(name)) => {
                 let files: Vec<std::path::PathBuf> = args[3..].iter().map(Into::into).collect();
@@ -85,6 +106,10 @@ fn run(args: &[String]) -> Result<i32> {
             if !container::stop(&paths)? {
                 container::log::info("Android was not running");
             }
+            Ok(0)
+        }
+        "purge" => {
+            container::purge(&session, &paths)?;
             Ok(0)
         }
         "status" => {
@@ -173,17 +198,20 @@ fn start(session: &Session, paths: &Paths) -> Result<android::Android> {
 }
 
 fn check(session: &Session, paths: &Paths) -> Result<i32> {
-    let binder = std::fs::read_to_string("/proc/filesystems").map_or(false, |s| s.contains("binder"))
-        || std::path::Path::new(&format!("/lib/modules/{}", uname_release())).exists();
     let gpu = gpu::detect();
+    let images = ["system.img", "vendor.img"].iter().all(|i| {
+        let image = paths.images().join(i);
+        image.exists() || (!sys::is_root() && container::unpacked(paths, &image))
+    });
     let report = serde_json::json!({
-        "root": sys::is_root(),
-        "binderfs": binder,
+        // Not empty: `waydroid-pogue setup` has to run once as root (e.g. through pkexec).
+        "setup": if sys::is_root() { Vec::new() } else { setup::missing(session) },
+        "binderfs": binder::available(),
         "gpu": gpu.as_ref().map(|g| serde_json::json!({ "node": g.render_node, "driver": g.kernel_driver })),
         "wayland": session.wayland_socket(),
         "pulse": session.pulse_socket(),
         "pasta": container::which("pasta"),
-        "images": paths.images().join("system.img").exists() && paths.images().join("vendor.img").exists(),
+        "images": images,
         "data": paths.data(),
         // The ARM translator for this CPU (ndk's licence allows AMD CPUs only).
         "translator": addon::translator_for_cpu(),
@@ -191,10 +219,4 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(0)
-}
-
-fn uname_release() -> String {
-    let mut u: libc::utsname = unsafe { std::mem::zeroed() };
-    unsafe { libc::uname(&mut u) };
-    unsafe { std::ffi::CStr::from_ptr(u.release.as_ptr()) }.to_string_lossy().into_owned()
 }

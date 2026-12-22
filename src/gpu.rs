@@ -11,6 +11,12 @@ pub struct Gpu {
     pub vulkan: Option<&'static str>,
 }
 
+impl Gpu {
+    pub fn node_name(&self) -> String {
+        self.render_node.file_name().unwrap_or_default().to_string_lossy().into_owned()
+    }
+}
+
 /// NVIDIA's own driver has no Mesa driver Android could use.
 const UNSUPPORTED: [&str; 1] = ["nvidia"];
 

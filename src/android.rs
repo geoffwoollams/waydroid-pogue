@@ -6,7 +6,7 @@ use crate::paths::Paths;
 use crate::sandbox;
 use anyhow::{bail, Context, Result};
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -162,14 +162,18 @@ impl Android {
                     .command(&["cmd", "package", "install-write", "-S", &p.size.to_string(), &session.to_string(), &name, "-"])
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
                     .spawn()?;
                 let mut input = (p.open)()?;
-                std::io::copy(&mut input, child.stdin.as_mut().unwrap())?;
+                let copied = std::io::copy(&mut input, child.stdin.as_mut().unwrap());
                 drop(child.stdin.take());
+                // Android's own words say more than the broken pipe they come with.
                 let out = child.wait_with_output()?;
                 if !out.status.success() {
-                    bail!("writing {}: {}", p.name, String::from_utf8_lossy(&out.stdout));
+                    let said = [out.stdout, out.stderr].concat();
+                    bail!("writing {}: {}", p.name, String::from_utf8_lossy(&said).trim());
                 }
+                copied?;
             }
             let out = self.sh(&format!("cmd package install-commit {session}"))?;
             if !out.contains("Success") {
@@ -377,18 +381,23 @@ pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
             Some((k.to_string(), v.to_string()))
         })
         .collect();
-    let _ = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/sys/fs/cgroup/waydroid-pogue/cgroup.procs")
-        .and_then(|mut f| f.write_all(std::process::id().to_string().as_bytes()));
+    if let Some(cgroup) = container::cgroup_of(pid) {
+        let _ = std::fs::write(cgroup.join("cgroup.procs"), std::process::id().to_string());
+    }
+    let rootless = !crate::sys::is_root();
     let mut fds = Vec::new();
-    for ns in ["cgroup", "ipc", "uts", "net", "pid", "mnt"] {
+    // The user namespace first: it is what allows entering the others.
+    let user: &[&str] = if rootless { &["user"] } else { &[] };
+    for ns in user.iter().chain(&["cgroup", "ipc", "uts", "net", "pid", "mnt"]) {
         fds.push((ns, File::open(format!("/proc/{pid}/ns/{ns}")).with_context(|| format!("opening {ns} namespace"))?));
     }
     for (ns, f) in &fds {
         crate::sys::check(unsafe { libc::setns(f.as_raw_fd(), 0) }, &format!("entering {ns} namespace"))?;
     }
-    sandbox::apply()?;
+    if rootless {
+        crate::userns::become_root()?;
+    }
+    sandbox::apply(if rootless { sandbox::For::Rootless } else { sandbox::For::Root })?;
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).env_clear().envs(env);
     if !cmd.get_envs().any(|(k, _)| k == "PATH") {

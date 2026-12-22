@@ -80,7 +80,7 @@ fn passwd(uid: u32) -> Result<(String, PathBuf, u32)> {
 pub struct Paths {
     /// ~/.local/share/waydroid-pogue
     pub root: PathBuf,
-    /// /run/waydroid-pogue: state, binder devices, generated props
+    /// $XDG_RUNTIME_DIR/waydroid-pogue (as root, /run/waydroid-pogue): state, log, generated props
     pub run: PathBuf,
 }
 
@@ -89,11 +89,16 @@ impl Paths {
         let root = std::env::var_os("WAYDROID_POGUE_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| session.home.join(".local/share/waydroid-pogue"));
-        Paths { root, run: PathBuf::from("/run/waydroid-pogue") }
+        let run = if crate::sys::is_root() { PathBuf::from("/run/waydroid-pogue") } else { session.runtime_dir.join("waydroid-pogue") };
+        Paths { root, run }
     }
     /// system.img and vendor.img
     pub fn images(&self) -> PathBuf {
         std::env::var_os("WAYDROID_POGUE_IMAGES").map(PathBuf::from).unwrap_or_else(|| self.root.join("images"))
+    }
+    /// The images unpacked, for running as the player: system/ and vendor/
+    pub fn rootfs(&self) -> PathBuf {
+        self.root.join("rootfs")
     }
     /// Add-ons laid over the system image, one folder each (houdini/, ndk/, webview/ ...),
     /// each holding root/ (laid over Android's root: root/system/lib64/...) and an optional addon.prop.
