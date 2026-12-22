@@ -1,0 +1,10 @@
+# Paths (relative to the image root) removed from the Android vendor image.
+# The rest is mostly Mesa's 32- and 64-bit GPU drivers, which games need.
+
+# Vulkan drivers waydroid-pogue never picks (src/gpu.rs): with no usable GPU Android uses pastel
+lib/hw/vulkan.lvp.so
+lib64/hw/vulkan.lvp.so
+lib/hw/vulkan.intel_hasvk.so
+lib64/hw/vulkan.intel_hasvk.so
+# Start-up self-tests
+etc/init/boringssl_self_test.rc

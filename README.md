@@ -8,13 +8,13 @@ directly: one 2 MB static binary, with no LXC, Python or Waydroid install needed
 
 |                                       |                                                      |
 |---------------------------------------|------------------------------------------------------|
-| Android ready, from cold              | about 6.3 s (stock Waydroid: 14–21 s)                |
+| Android ready, from cold              | about 1.4 s (stock Waydroid: 14–21 s)                |
 | Game in front, Android already running | about 0.5 s                                          |
 | Stop                                  | about 0.13 s                                         |
-| Download                              | 518 MB, plus 18–75 MB for ARM translation            |
-| On disk                               | 782 MB of images, plus game data                     |
+| Download                              | 330 MB, plus 18–75 MB for ARM translation            |
+| On disk                               | 1.3 GB, plus game data                               |
 
-Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu 9–10 s after a cold
+Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu about 4 s after a cold
 launch.
 
 ## Using it

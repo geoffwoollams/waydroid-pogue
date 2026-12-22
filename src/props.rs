@@ -44,6 +44,8 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     set("waydroid.pulse_runtime_path", &format!("{XDG_RUNTIME_DIR}/pulse"));
     set("waydroid.wayland_display", WAYLAND_DISPLAY);
     set("waydroid.stub_sensors_hal", "1");
+    // Never a window for our blank home screen, only for the game.
+    set("waydroid.blacklist_apps", "io.pogue.home");
 
     // Add-ons (an ARM translator, WebView ...) bring their own properties.
     if let Ok(dir) = std::fs::read_dir(paths.addons()) {
