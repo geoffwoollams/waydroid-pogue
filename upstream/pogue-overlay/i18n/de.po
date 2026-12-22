@@ -1,0 +1,152 @@
+# pogue-overlay: the in-game menu in German.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: de\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. The first item of the in-game menu: back to the game. Also what B and Esc do there
+msgid "Resume"
+msgstr "Fortsetzen"
+
+#. A menu item with On or Off beside it: whether the game waits while the menu is open
+msgid "Pause Game"
+msgstr "Spiel pausieren"
+
+#. Beside Pause Game
+msgid "On"
+msgstr "An"
+
+#. Beside Pause Game
+msgid "Off"
+msgstr "Aus"
+
+#. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
+msgid "Save State"
+msgstr "Spielstand speichern"
+
+#. A menu item and the title of its page: goes back to a moment kept with Save State
+msgid "Load State"
+msgstr "Spielstand laden"
+
+#. A menu item: the game's sound volume
+msgid "Volume"
+msgstr "Lautstärke"
+
+#. Beside Volume, instead of a percentage
+msgid "Muted"
+msgstr "Stumm"
+
+#. A menu item: turns the sound off
+msgid "Mute"
+msgstr "Stummschalten"
+
+#. A menu item: turns the sound back on
+msgid "Unmute"
+msgstr "Stummschaltung aufheben"
+
+#. A menu item: a little more volume
+msgid "Louder"
+msgstr "Lauter"
+
+#. A menu item: a little less volume
+msgid "Quieter"
+msgstr "Leiser"
+
+#. A menu item: takes a picture of the game
+msgid "Screenshot"
+msgstr "Screenshot"
+
+#. The last item of the menu; it asks first
+msgid "Quit Game"
+msgstr "Spiel beenden"
+
+#. A button: doesn't quit after all
+msgid "Cancel"
+msgstr "Abbrechen"
+
+#. A menu item: to the page before. Also what B and Esc do there
+msgid "Back"
+msgstr "Zurück"
+
+#. At the bottom of the menu, after the picture of a button: what it does
+msgid "Select"
+msgstr "Auswählen"
+
+#. At the bottom of the menu, after an up and a down arrow: they move through its items
+msgid "Move"
+msgstr "Bewegen"
+
+#. One of the numbered places Save State keeps moments in
+msgid "Slot {number}"
+msgstr "Slot {number}"
+
+#. Beside a slot with nothing in it
+msgid "Empty"
+msgstr "Leer"
+
+#. A menu item for a game on several discs, with the one in use beside it
+msgid "Change Disc"
+msgstr "Disc wechseln"
+
+#. One of a game's discs
+msgid "Disc {number}"
+msgstr "Disc {number}"
+
+#. After the game's name: it waits while the menu is open
+msgid "Paused"
+msgstr "Pausiert"
+
+#. After the game's name: it goes on while the menu is open
+msgid "Still running"
+msgstr "Läuft weiter"
+
+#. After the game's name, above Cancel and Quit Game
+msgid "Quit? What isn't saved is lost"
+msgstr "Beenden? Nicht Gespeichertes geht verloren"
+
+#. After the game's name: the menu opened by itself, as the controller lost its connection
+msgid "Controller disconnected"
+msgstr "Controller getrennt"
+
+#. After the game's name, while it is being saved
+msgid "Saving to slot {number}…"
+msgstr "Wird in Slot {number} gespeichert …"
+
+#. After the game's name
+msgid "Saved to slot {number}"
+msgstr "In Slot {number} gespeichert"
+
+#. After the game's name
+msgid "Couldn't save to slot {number}"
+msgstr "Speichern in Slot {number} fehlgeschlagen"
+
+#. After the game's name, while a saved moment is being brought back
+msgid "Loading slot {number}…"
+msgstr "Slot {number} wird geladen …"
+
+#. After the game's name
+msgid "Couldn't load slot {number}"
+msgstr "Slot {number} konnte nicht geladen werden"
+
+#. After the game's name
+msgid "Screenshot saved"
+msgstr "Screenshot gespeichert"
+
+#. After the game's name
+msgid "Couldn't take a screenshot"
+msgstr "Screenshot konnte nicht erstellt werden"
+
+#. The battery's charge, and the volume beside Volume: with the language's own sign and space
+msgid "{percent}%"
+msgstr "{percent} %"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: {percent}%"
+msgstr "Lautstärke: {percent} %"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: muted"
+msgstr "Lautstärke: stumm"

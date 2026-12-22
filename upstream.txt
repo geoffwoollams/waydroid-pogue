@@ -1,0 +1,17 @@
+# Whose source is in upstream/, which is built from as it is: a name, where from, and the commit. Under each is what was left
+# out of it, in .gitignore's way of writing. .git* is left out of all of them, as those files would steer this repository's git.
+# scripts/update-source.sh writes the folder from this file, and the commits here.
+# Android itself isn't here: the images are made from Waydroid's own (image/), and image/sources.txt lists the source of
+# their parts under the GPL, LGPL and MPL. None of Waydroid's own
+# programs are built, so theirs isn't here either (DESIGN.md, Building).
+passt https://passt.top/passt f8df3f1b228fe19a74a269334fdfe6cc7d0605ce
+    /test/
+# It has no commits yet, so it is a copy of a folder beside this one, told by a checksum of its files. Once it has, put its
+# address and commit here.
+pogue-overlay ../pogue-overlay sha256:3c9eaab9c8b9f9f599187a1ae37120c975df8c9702f2351c5c2d472ae2243e35
+    /build/
+    /core/target/
+    /dist/
+    __pycache__/
+# The crates Cargo.lock names, as cargo vendor writes them. Each has its licence with it
+crates https://crates.io Cargo.lock

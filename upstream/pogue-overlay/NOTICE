@@ -1,0 +1,23 @@
+pogue-overlay
+Copyright (C) 2026 Geoff Woollams
+https://github.com/geoffwoollams/pogue-overlay
+
+pogue-overlay is licensed under the GNU Lesser General Public License, version 3 or (at your option) any later version
+(COPYING.LIB, which incorporates the GNU General Public License version 3 in COPYING). What it includes from others keeps
+its own licences (THIRD-PARTY.md).
+
+Additional term (section 7(b) of the GNU General Public License version 3, which also applies to the GNU Lesser
+General Public License version 3 through its section 1): the following attribution must be preserved in every
+copy and every modified version of the work covered by those licences, and in any work based on it:
+
+    Based on pogue-overlay by Geoff Woollams, https://github.com/geoffwoollams/pogue-overlay
+
+It must be kept
+  - in source form: in this NOTICE file, or in a file of the same purpose at the top of the distributed source;
+  - in object code (built binaries, archives, packages): in the documentation or licence files that are
+    distributed with it;
+  - in a program with an interactive user interface that displays Appropriate Legal Notices (an About box, say):
+    among those notices.
+
+Modified versions must be marked as changed, and must not misrepresent that they are the original work
+(section 7(c) of the GNU General Public License version 3).

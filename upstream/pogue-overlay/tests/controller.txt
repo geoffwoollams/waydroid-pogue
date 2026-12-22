@@ -1,0 +1,88 @@
+# The menu by controller: SDL's virtual one.
+pad connect
+wait 200
+pad a down
+> game: pad a down
+pad a up
+> game: pad a up
+pad b down
+> game: pad b down
+pad b up
+> game: pad b up
+pad back down
+> game: pad back down
+pad b down
+> action: menu opened
+> action: pause 1
+pad b up
+pad back up
+wait 300
+state
+> state: menu open, game paused
+# five down to Volume: the pad, then the stick
+pad dpdown down
+pad dpdown up
+pad dpdown down
+pad dpdown up
+stick 0 30000
+stick 0 0
+stick 0 30000
+stick 0 0
+stick 0 30000
+stick 0 0
+pad dpright down
+> action: volume 80
+pad dpright up
+# Change Disc, the second
+pad dpup down
+pad dpup up
+pad a down
+pad a up
+pad dpdown down
+pad dpdown up
+pad a down
+pad a up
+> action: item 1 choice 1
+# back to the game: B acts as it is let go, and the game sees none of it
+pad b down
+state
+> state: menu open, game paused
+pad b up
+> action: pause 0
+> action: menu closed
+wait 300
+# Start resumes too
+pad back down
+> game: pad back down
+pad b down
+> action: menu opened
+> action: pause 1
+pad back up
+pad b up
+pad start down
+pad start up
+> action: pause 0
+> action: menu closed
+# View and B again closes; what is held then stays from the game until it is let go
+pad back down
+> game: pad back down
+pad b down
+> action: menu opened
+> action: pause 1
+pad b up
+pad b down
+> action: pause 0
+> action: menu closed
+pad b up
+pad back up
+pad b down
+> game: pad b down
+pad b up
+> game: pad b up
+# a lost controller, after three seconds with it
+wait 3000
+pad disconnect
+wait 1700
+state
+> action: menu opened
+> state: menu open, game running

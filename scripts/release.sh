@@ -14,30 +14,27 @@ mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# pasta (passt project, GPL-2.0-or-later): built static from this exact source, which the
-# release carries too.
-PASST_COMMIT=f8df3f1
-PASST_SHA256=c2597d90b583f8a3b773fde31e2c0428596e24f07e2cadaa6dd54e096f7ecfbb
-curl -fsSL -o "$work/passt-$PASST_COMMIT.tar.gz" "https://passt.top/passt/snapshot/passt-$PASST_COMMIT.tar.gz"
-echo "$PASST_SHA256  $work/passt-$PASST_COMMIT.tar.gz" | sha256sum -c --quiet
-tar -C "$work" -xf "$work/passt-$PASST_COMMIT.tar.gz"
-make -C "$work/passt-$PASST_COMMIT" static VERSION="$PASST_COMMIT" >/dev/null
-cp "$work/passt-$PASST_COMMIT.tar.gz" "$out/"
+# pasta (passt project, GPL-2.0-or-later) and pogue-overlay (LGPL-3.0-or-later): built from upstream/, whose source of
+# them the release carries too.
+passt=$(awk '$1 == "passt" { print substr($3, 1, 7) }' "$repo/upstream.txt")
+pack() { tar -C "$repo/upstream" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/$2" "$1"; }
+pack passt "passt-$passt-source.tar.xz"
+pack pogue-overlay pogue-overlay-source.tar.xz
+cp -r "$repo/upstream/passt" "$work/passt"
+make -C "$work/passt" static VERSION="$passt" >/dev/null
 
 # (without this computer's folder names in it)
-(cd "$repo" && cargo --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
+(cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
 mkdir "$work/runtime"
 cp "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/runtime/"
-cp "$work/passt-$PASST_COMMIT/passt" "$work/runtime/pasta"   # pasta mode by its name
+cp "$work/passt/passt" "$work/runtime/pasta"   # pasta mode by its name
 cp "$repo/LICENSE" "$repo/NOTICE" "$repo/THIRD-PARTY.md" "$work/runtime/"
 cp -r "$repo/licenses" "$work/runtime/"
-cp "$work/passt-$PASST_COMMIT/LICENSES/GPL-2.0-or-later.txt" "$work/runtime/licenses/pasta-GPL-2.0-or-later.txt"
+cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$work/runtime/licenses/pasta-GPL-2.0-or-later.txt"
 python3 "$repo/scripts/crate-licenses.py" "$work/runtime/licenses/rust"
-overlay=$(realpath "$repo/../pogue-overlay")
 mkdir "$work/runtime/licenses/pogue-overlay"
-cp "$overlay"/{COPYING.LIB,THIRD-PARTY.md} "$overlay/core/fonts/OFL.txt" "$work/runtime/licenses/pogue-overlay/"
-tar -C "$(dirname "$overlay")" --exclude=.git --exclude=build --exclude=target --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/pogue-overlay-source.tar.xz" pogue-overlay
-printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s.tar.gz in this release\n' "$PASST_COMMIT" >> "$work/runtime/NOTICE"
+cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$work/runtime/licenses/pogue-overlay/"
+printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$work/runtime/NOTICE"
 tar -C "$work/runtime" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-x86_64.tar.xz" .
 
 "$repo/scripts/sources.sh" "$out"

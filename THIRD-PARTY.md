@@ -21,6 +21,9 @@ source is in the same release, and Rust libraries under MIT, Apache-2.0 and simi
 `licenses` folder. pogue-overlay (LGPL-3.0-or-later) draws the menu: its source is in the same release, and its fonts are
 under the SIL Open Font License. glibc (LGPL-2.1-or-later) is linked in statically.
 
+**In this repository,** `upstream/` has the source of passt, pogue-overlay and the Rust libraries, each with its own licence.
+[upstream.txt](upstream.txt) says where they are from.
+
 **Not here:** the ARM translators, libhoudini and libndk_translation, are proprietary. `downloads_waydroid.txt` only
 points to where others publish them.
 

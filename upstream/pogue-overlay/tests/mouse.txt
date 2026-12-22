@@ -1,0 +1,47 @@
+# The menu and the bar by mouse, in a window of 1280 x 752: the bar is the top 32.
+wait 200
+mouse 700 400
+button 1 down
+> game: mouse 1 down at 700,400
+# a drag begun in the game stays the game's, also over the bar
+mouse 1200 10
+button 1 up
+> game: mouse 1 up at 1200,10
+# the bar's menu button
+mouse 1119 16
+button 1 down
+button 1 up
+> action: menu opened
+> action: pause 1
+wait 300
+# Screenshot, the seventh of eight
+mouse 200 590
+button 1 down
+button 1 up
+> action: screenshot
+wait 100
+# beside the panel: back to the game
+mouse 900 400
+button 1 down
+state
+> state: menu open, game paused
+button 1 up
+> action: pause 0
+> action: menu closed
+wait 300
+button 1 down
+> game: mouse 1 down at 900,400
+button 1 up
+> game: mouse 1 up at 900,400
+# pressed on the bar, let go elsewhere: nothing
+mouse 1257 16
+button 1 down
+mouse 1000 300
+button 1 up
+state
+> state: menu closed, game running
+# close
+mouse 1257 16
+button 1 down
+button 1 up
+> action: quit 1

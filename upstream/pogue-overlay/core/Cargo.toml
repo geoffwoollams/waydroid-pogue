@@ -1,0 +1,35 @@
+[package]
+name = "pogue-overlay"
+version = "0.1.0"
+edition = "2021"
+license = "LGPL-3.0-or-later"
+description = "An in-game menu and title bar for game runners, drawn into plain pixels"
+publish = false
+
+[lib]
+name = "pogue_overlay"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+harfrust = "0.16.2"
+libc = "0.2.192"
+png = "0.18.1"
+unicode-bidi = "0.3.18"
+zune-jpeg = "0.5.17"
+
+[features]
+default = ["builtin-fonts"]
+# The Noto subsets in core/fonts (SIL Open Font License 1.1). Without them a host has to name a font.
+builtin-fonts = []
+
+[profile.release]
+opt-level = 2
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+
+# For the tools: as fast to run, quicker to build.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

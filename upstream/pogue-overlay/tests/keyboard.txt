@@ -1,0 +1,72 @@
+# The menu by keyboard. Lines with > are what the game and the host are told, in order; everything else is a command.
+wait 200
+key W:down
+> game: key W down
+key Left Shift:down
+> game: key Left Shift down
+key Escape:down
+> action: menu opened
+> action: pause 1
+key Escape:up
+key Left Shift:up
+wait 300
+# pressed in the game, let go in the menu: the host was told to let go of it
+key W:up
+state
+> state: menu open, game paused
+# Resume, Pause Game, Save State, Load State, Change Disc, Volume
+tap Down
+tap Down
+tap Down
+tap Down
+tap Down
+tap Right
+> action: volume 80
+tap Left
+> action: volume 70
+tap Up
+tap Up
+tap Up
+tap Return
+tap Down
+tap Return
+> action: save 1
+tap Escape
+tap Down
+tap Return
+# the first slot that has something
+tap Return
+> action: load 1
+> action: pause 0
+> action: menu closed
+wait 50
+tap W
+> game: key W down
+> game: key W up
+tap Escape
+> game: key Escape down
+> game: key Escape up
+key Left Shift:down
+> game: key Left Shift down
+tap Escape
+> action: menu opened
+> action: pause 1
+wait 100
+# Shift is held: closes too
+tap Escape
+> action: pause 0
+> action: menu closed
+key Left Shift:up
+wait 300
+key Right Shift:down
+> game: key Right Shift down
+tap Escape
+> action: menu opened
+> action: pause 1
+key Right Shift:up
+tap Q
+tap Down
+tap Return
+> action: quit 0
+> action: pause 0
+> action: menu closed

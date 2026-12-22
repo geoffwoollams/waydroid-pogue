@@ -1,0 +1,34 @@
+# The menu and the bar by touch, in full screen (--fullscreen): the bar comes with a swipe from the top.
+wait 300
+touch down 600 300
+> game: finger down
+touch up 600 300
+> game: finger up
+# a swipe that starts lower is the game's
+touch down 600 100
+> game: finger down
+touch move 600 200
+touch up 600 200
+> game: finger up
+touch down 600 2
+touch move 600 30
+touch move 600 60
+touch up 600 60
+wait 300
+# the bar's menu button: 1280 wide
+touch down 1119 16
+touch up 1119 16
+> action: menu opened
+> action: pause 1
+wait 300
+# Resume, the first of eight
+touch down 200 310
+touch up 200 310
+> action: pause 0
+> action: menu closed
+wait 3500
+# the bar has gone: here is the game again
+touch down 1257 25
+> game: finger down
+touch up 1257 25
+> game: finger up

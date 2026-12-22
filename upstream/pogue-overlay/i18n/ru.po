@@ -1,0 +1,152 @@
+# pogue-overlay: the in-game menu in Russian.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: ru\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. The first item of the in-game menu: back to the game. Also what B and Esc do there
+msgid "Resume"
+msgstr "Продолжить"
+
+#. A menu item with On or Off beside it: whether the game waits while the menu is open
+msgid "Pause Game"
+msgstr "Ставить игру на паузу"
+
+#. Beside Pause Game
+msgid "On"
+msgstr "Вкл."
+
+#. Beside Pause Game
+msgid "Off"
+msgstr "Выкл."
+
+#. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
+msgid "Save State"
+msgstr "Сохранить состояние"
+
+#. A menu item and the title of its page: goes back to a moment kept with Save State
+msgid "Load State"
+msgstr "Загрузить состояние"
+
+#. A menu item: the game's sound volume
+msgid "Volume"
+msgstr "Громкость"
+
+#. Beside Volume, instead of a percentage
+msgid "Muted"
+msgstr "Без звука"
+
+#. A menu item: turns the sound off
+msgid "Mute"
+msgstr "Выключить звук"
+
+#. A menu item: turns the sound back on
+msgid "Unmute"
+msgstr "Включить звук"
+
+#. A menu item: a little more volume
+msgid "Louder"
+msgstr "Громче"
+
+#. A menu item: a little less volume
+msgid "Quieter"
+msgstr "Тише"
+
+#. A menu item: takes a picture of the game
+msgid "Screenshot"
+msgstr "Снимок экрана"
+
+#. The last item of the menu; it asks first
+msgid "Quit Game"
+msgstr "Выйти из игры"
+
+#. A button: doesn't quit after all
+msgid "Cancel"
+msgstr "Отмена"
+
+#. A menu item: to the page before. Also what B and Esc do there
+msgid "Back"
+msgstr "Назад"
+
+#. At the bottom of the menu, after the picture of a button: what it does
+msgid "Select"
+msgstr "Выбрать"
+
+#. At the bottom of the menu, after an up and a down arrow: they move through its items
+msgid "Move"
+msgstr "Переместиться"
+
+#. One of the numbered places Save State keeps moments in
+msgid "Slot {number}"
+msgstr "Слот {number}"
+
+#. Beside a slot with nothing in it
+msgid "Empty"
+msgstr "Пусто"
+
+#. A menu item for a game on several discs, with the one in use beside it
+msgid "Change Disc"
+msgstr "Сменить диск"
+
+#. One of a game's discs
+msgid "Disc {number}"
+msgstr "Диск {number}"
+
+#. After the game's name: it waits while the menu is open
+msgid "Paused"
+msgstr "Пауза"
+
+#. After the game's name: it goes on while the menu is open
+msgid "Still running"
+msgstr "Игра продолжается"
+
+#. After the game's name, above Cancel and Quit Game
+msgid "Quit? What isn't saved is lost"
+msgstr "Выйти? Всё несохранённое будет потеряно"
+
+#. After the game's name: the menu opened by itself, as the controller lost its connection
+msgid "Controller disconnected"
+msgstr "Геймпад отключён"
+
+#. After the game's name, while it is being saved
+msgid "Saving to slot {number}…"
+msgstr "Сохранение в слот {number}…"
+
+#. After the game's name
+msgid "Saved to slot {number}"
+msgstr "Сохранено в слот {number}"
+
+#. After the game's name
+msgid "Couldn't save to slot {number}"
+msgstr "Не удалось сохранить в слот {number}"
+
+#. After the game's name, while a saved moment is being brought back
+msgid "Loading slot {number}…"
+msgstr "Загрузка из слота {number}…"
+
+#. After the game's name
+msgid "Couldn't load slot {number}"
+msgstr "Не удалось загрузить слот {number}"
+
+#. After the game's name
+msgid "Screenshot saved"
+msgstr "Снимок экрана сохранён"
+
+#. After the game's name
+msgid "Couldn't take a screenshot"
+msgstr "Не удалось сделать снимок экрана"
+
+#. The battery's charge, and the volume beside Volume: with the language's own sign and space
+msgid "{percent}%"
+msgstr "{percent} %"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: {percent}%"
+msgstr "Громкость: {percent} %"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: muted"
+msgstr "Громкость: без звука"
