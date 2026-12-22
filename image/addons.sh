@@ -4,7 +4,7 @@
 # usage: image/addons.sh <x86_64 system.img> <arm64 system.img> <out dir>
 #   (Waydroid's official LineageOS 20 VANILLA system images of the same build date)
 # Writes:
-#   webview.zip     the WebView taken out of our image (optional for players: some games
+#   webview.zip     the WebView taken out of our image (Pogue always adds it: some games
 #                   show web pages, e.g. sign-in or news screens)
 #   icu70-arm.zip   ARM builds of Android 13's ICU libraries. libhoudini's archive carries
 #                   newer ones (ICU 72) that crash on Android 13; added after it:

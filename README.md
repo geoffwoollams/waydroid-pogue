@@ -11,7 +11,7 @@ directly: one 2 MB static binary, with no LXC, Python or Waydroid install needed
 | Android ready, from cold              | about 1.4 s (stock Waydroid: 14–21 s)                |
 | Game in front, Android already running | about 0.5 s                                          |
 | Stop                                  | about 0.03 s                                         |
-| Download                              | 330 MB, plus 18–75 MB for ARM translation            |
+| Download                              | 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation |
 | On disk                               | 1.3 GB unpacked, plus game data                      |
 
 Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu about 4 s after a cold
@@ -52,15 +52,16 @@ While running it also uses `$XDG_RUNTIME_DIR/waydroid-pogue/`.
 
 ## How Pogue uses it
 
-Nothing is downloaded until the first time someone adds an Android game. Pogue then offers the download, with WebView
-as an option (on by default: many games with ads crash without it), and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
+Nothing is downloaded until the first time someone adds an Android game. Pogue then offers the download
+and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
 1. the runtime;
 2. the two images, unpacked into `images/`;
 3. the ARM translator `check` names:
    - `ndk` on AMD CPUs;
-   - otherwise `houdini` together with `icu70-arm`.
+   - otherwise `houdini` together with `icu70-arm`;
+4. WebView, Android's web browser part: many games crash without it, above all those with ads.
 
-   Pogue hands the translator to `addon add`. The file uses the same format as wine-pogue's `downloads.txt`, so the
+   Pogue hands the translator and WebView to `addon add`. The file uses the same format as wine-pogue's `downloads.txt`, so the
    same reader and `make-offline.sh` handle it.
 
 To play, Pogue runs `waydroid-pogue launch <package>` and waits for it to return.

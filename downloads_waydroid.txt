@@ -11,7 +11,7 @@
 #                              other CPUs: addon/houdini + icu70-arm  -> addon add houdini <houdini zip> <icu70-arm zip>
 #                            (ndk's licence allows AMD CPUs only; houdini's archive needs Android 13's ICU libraries
 #                            laid over its own)
-#                            addon/webview: optional, offered in the first-game popup: games that show web pages
+#                            addon/webview: always: many games crash without it, above all those with ads
 #   version    the release tag, or the archive's commit for addons from elsewhere
 #   sha256     what the file must hash to; nothing that doesn't is used
 #   min-pogue  the oldest Pogue release the entry is for; 0 for any
