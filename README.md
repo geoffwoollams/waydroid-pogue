@@ -66,8 +66,9 @@ arm64 VANILLA system of the same date. `release.sh` builds everything into `dist
 pasta, images, add-ons, pasta's source) and rewrites `downloads_waydroid.txt` with their checksums.
 
 `cargo build --release` puts the runtime in `target/x86_64-unknown-linux-gnu/release/`. It links glibc statically,
-so it runs on any x86_64 Linux. `agent/` holds the two small APKs baked into the image, and `agent/build.sh` builds
-them with an Android SDK.
+so it runs on any x86_64 Linux. `agent/` holds the small APKs baked into the image (a blank home screen, a settings
+overlay, and an offline stand-in for Google Play services and the Play Store), and `agent/build.sh` builds them with an
+Android SDK. `tests/gms/` checks the stand-in with Google's own client libraries.
 
 [DESIGN.md](DESIGN.md) explains how it all works and why.
 
