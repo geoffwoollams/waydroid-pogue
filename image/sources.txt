@@ -1,0 +1,22 @@
+# The parts of the images under the GPL, LGPL or MPL, and the exact source each was built from: the GPL and LGPL ask
+# that it is offered beside the programs. scripts/sources.sh packs them all for a release.
+# The images are Waydroid's build of 27 September 2026: AOSP's projects are at android-13.0.0_r75 (LineageOS 20's
+# manifest), LineageOS's and Waydroid's at the last commit before that build. Update these with the images.
+#
+# <name> <licence> <repository> <commit>
+dnsmasq GPL-2.0 https://android.googlesource.com/platform/external/dnsmasq 6c237fe72b5235ca5f46ee68f3ff78de84b28cbf
+e2fsprogs GPL-2.0 https://github.com/LineageOS/android_external_e2fsprogs 1a200621324ac25c6153daea64acfe51d6f2f9a7
+f2fs-tools GPL-2.0 https://android.googlesource.com/platform/external/f2fs-tools d729003e3a32c8175a3445668ff141639a14b10f
+iproute2 GPL-2.0 https://android.googlesource.com/platform/external/iproute2 0144e3b1f06e4ab8625f478cdf93e1b61aafcc1e
+iptables GPL-2.0 https://android.googlesource.com/platform/external/iptables d5cc7e9c6a5e7781d16a1b8eb0d7c63cd8839d00
+elfutils LGPL-3.0-or-GPL-2.0 https://android.googlesource.com/platform/external/elfutils ddc00d49eaf399d5be03b5f5897a1aced71b03c8
+libbpf LGPL-2.1-or-BSD https://android.googlesource.com/platform/external/libbpf f60dce0e55842ac7acfedb4a9a14dee74c803245
+libcap GPL-2.0-or-BSD https://android.googlesource.com/platform/external/libcap 81d4afd1dc02e81bd9f653233a0450bc18716558
+libexif LGPL-2.1 https://android.googlesource.com/platform/external/libexif de97ddab5189d4963022523adc900dc5a1af9f76
+libnl LGPL-2.1 https://android.googlesource.com/platform/external/libnl 083e67d2c8d40f21df5c05c31eaa350a02822691
+eigen MPL-2.0 https://android.googlesource.com/platform/external/eigen bc0f5df265caa21a2120c22453655a7fcc941991
+hyphenation-patterns LGPL-MPL-and-others https://android.googlesource.com/platform/external/hyphenation-patterns 756bcc4ca799288f180c70de82546175a3f395ea
+alsa-lib LGPL-2.1 https://github.com/waydroid/android_external_alsa-lib 8a1eff33a2430b29ea2fc11f32a0a349e90c1c93
+alsa-plugins LGPL-2.1 https://github.com/waydroid/android_external_alsa-plugins fcc0a2c3002ab0e68694896ded9c76dcd4cc1352
+libsndfile LGPL-2.1 https://github.com/waydroid/android_external_libsndfile a98ebd6db43760db0130997e3b0141e00222d582
+pulseaudio LGPL-2.1 https://github.com/waydroid/android_external_pulseaudio c680b1eec38d618062c0e903cbeacda37297a0b2

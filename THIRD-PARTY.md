@@ -1,0 +1,27 @@
+# What comes from others
+
+**The images** (`system.img.xz`, `vendor.img.xz`) are Waydroid's official LineageOS 20 (Android 13) images of 27 September
+2026, with parts removed and a few changed (`image/`). They are mostly Apache-2.0. Their licence notices are inside them, in
+`/system/etc/NOTICE.xml.gz` and `/vendor/etc/NOTICE.xml.gz`. Mesa (graphics) is missing from those: its licence is in
+[licenses/mesa](licenses/mesa).
+
+**Parts under the GPL, LGPL or MPL**, such as iptables, e2fsprogs, PulseAudio's and ALSA's libraries: their exact source is
+listed in [image/sources.txt](image/sources.txt) and published with each release as `third-party-sources.tar.xz`. One is
+changed: the name ALSA's PulseAudio plugin gives itself in the volume mixer, by `image/phone.py`.
+
+**WebView** (`webview.zip`) is LineageOS's build of Chromium 153.0.8010.36, unchanged: BSD-3-Clause, with parts under the
+LGPL and other licences. Source: [Chromium at that version](https://chromium.googlesource.com/chromium/src/+/refs/tags/153.0.8010.36)
+and [LineageOS's build of it](https://github.com/LineageOS/android_external_chromium-webview).
+
+**ICU's ARM libraries** (`icu70-arm.zip`) are from Waydroid's arm64 image of the same date, unchanged: Unicode licence,
+[licenses/icu.txt](licenses/icu.txt).
+
+**The runtime** (`waydroid-pogue-x86_64.tar.xz`) holds pasta, from [passt](https://passt.top) (GPL-2.0-or-later), whose
+source is in the same release, and Rust libraries under MIT, Apache-2.0 and similar licences, whose texts are in its
+`licenses` folder. glibc (LGPL-2.1-or-later) is linked in statically.
+
+**Not here:** the ARM translators, libhoudini and libndk_translation, are proprietary. `downloads_waydroid.txt` only
+points to where others publish them.
+
+**Google Play services** in the image is a stand-in written for this project (`agent/gms`), with no code of Google's. It works
+offline and never says that a game is licensed or an item bought.

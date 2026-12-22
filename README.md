@@ -1,10 +1,19 @@
-# waydroid-pogue
+<p align="center"><img src=".github/waydroid-pogue.svg" width="128" alt=""></p>
+
+<h1 align="center">waydroid-pogue</h1>
+
+<p align="center"><i>Android games, no Android in sight.</i></p>
 
 Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no Android in sight: no home screen,
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
-directly: one 2 MB static binary, with no LXC, Python or Waydroid install needed.
+directly: one 3 MB static binary, with no LXC, Python or Waydroid install needed.
+
+**X11 support is added, so Wayland is no longer a requirement.** Unlike in Waydroid, games run on X11 and Wayland desktops
+alike, with the same title bar, full screen, mouse, keyboard and touch.
+
+[DESIGN.md](DESIGN.md) explains how it all works and why.
 
 |                                       |                                                      |
 |---------------------------------------|------------------------------------------------------|
@@ -37,7 +46,7 @@ The game's window has wine-pogue's title bar: above the game in a window, and sl
 full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
 `WAYDROID_POGUE_BAR=0` leaves it out (on Wayland).
 
-It works on Wayland and X11 desktops alike; `check` says which it found (`display`). On X11 the game is drawn by the
+`check` says which kind of desktop it found (`display`). On X11 the game is drawn by the
 graphics card X11 uses. Where that card's memory can't be shared with X11 (NVIDIA's own driver, some older set-ups),
 Android draws with the processor, which is slower.
 
@@ -70,29 +79,11 @@ and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
 
 To play, Pogue runs `waydroid-pogue launch <package>` and waits for it to return.
 
-## Building
-
-```
-image/build.sh   <x86_64 system.img> <vendor.img> <out>      # the trimmed images
-image/addons.sh  <x86_64 system.img> <arm64 system.img> <out> # webview.zip, icu70-arm.zip
-scripts/release.sh <tag> <x86_64 system.img> <vendor.img> <arm64 system.img>
-```
-
-These take Waydroid's official LineageOS 20 images, unzipped: x86_64 VANILLA system, x86_64 MAINLINE vendor, and
-arm64 VANILLA system of the same date. `release.sh` builds everything into `dist/<tag>/` (runtime bundle with a static
-pasta, images, add-ons, pasta's source) and rewrites `downloads_waydroid.txt` with their checksums.
-
-`cargo build --release` puts the runtime in `target/x86_64-unknown-linux-gnu/release/`. It links glibc statically,
-so it runs on any x86_64 Linux. `agent/` holds the small APKs baked into the image (a blank home screen, a settings
-overlay, and an offline stand-in for Google Play services and the Play Store), and `agent/build.sh` builds them with an
-Android SDK. `tests/gms/` checks the stand-in with Google's own client libraries.
-
-[DESIGN.md](DESIGN.md) explains how it all works and why.
-
 ## Licences
 
-waydroid-pogue is GPL-3.0-or-later. The images are LineageOS's (mostly Apache-2.0). pasta, bundled with the runtime,
-is GPL-2.0-or-later, and its source is published with each release.
+waydroid-pogue is GPL-3.0-or-later. The images are LineageOS's and Waydroid's, mostly Apache-2.0, and hold their own
+licence notices (`etc/NOTICE.xml.gz`). [THIRD-PARTY.md](THIRD-PARTY.md) lists what comes from others. The source of every
+GPL and LGPL part, and of pasta (GPL-2.0-or-later, bundled with the runtime), is published with each release.
 
 One term is added under section 7(b) of the GPL 3: the attribution **"Based on waydroid-pogue by Geoff Woollams,
 https://github.com/geoffwoollams/waydroid-pogue"** must be kept in every copy, modified version and work based on it. [NOTICE](NOTICE)
@@ -102,3 +93,5 @@ The ARM translators are proprietary and are not redistributed here. Players down
 gets them:
 - libhoudini (Intel, from Google Play Games for PC);
 - libndk_translation (Google, from ChromeOS), whose licence allows AMD CPUs only.
+
+Android is a trademark of Google LLC. This project isn't connected with Google, LineageOS or Waydroid.

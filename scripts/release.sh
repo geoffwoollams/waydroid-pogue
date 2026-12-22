@@ -24,14 +24,19 @@ tar -C "$work" -xf "$work/passt-$PASST_COMMIT.tar.gz"
 make -C "$work/passt-$PASST_COMMIT" static VERSION="$PASST_COMMIT" >/dev/null
 cp "$work/passt-$PASST_COMMIT.tar.gz" "$out/"
 
-(cd "$repo" && cargo build --release --quiet)
+# (without this computer's folder names in it)
+(cd "$repo" && cargo --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
 mkdir "$work/runtime"
 cp "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/runtime/"
 cp "$work/passt-$PASST_COMMIT/passt" "$work/runtime/pasta"   # pasta mode by its name
-cp "$repo/LICENSE" "$repo/NOTICE" "$work/runtime/" 2>/dev/null || true
+cp "$repo/LICENSE" "$repo/NOTICE" "$repo/THIRD-PARTY.md" "$work/runtime/"
+cp -r "$repo/licenses" "$work/runtime/"
+cp "$work/passt-$PASST_COMMIT/LICENSES/GPL-2.0-or-later.txt" "$work/runtime/licenses/pasta-GPL-2.0-or-later.txt"
+python3 "$repo/scripts/crate-licenses.py" "$work/runtime/licenses/rust"
 printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s.tar.gz in this release\n' "$PASST_COMMIT" >> "$work/runtime/NOTICE"
 tar -C "$work/runtime" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-x86_64.tar.xz" .
 
+"$repo/scripts/sources.sh" "$out"
 "$repo/image/build.sh" "$system" "$vendor" "$work/image"
 mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
 "$repo/image/addons.sh" "$system" "$arm" "$out"
@@ -49,5 +54,5 @@ line() { echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
   grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
 } > "$work/downloads_waydroid.txt"
 mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
-(cd "$out" && sha256sum -- * > SHA256SUMS)
+(cd "$out" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
 ls -la "$out"

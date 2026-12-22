@@ -169,7 +169,6 @@ system/apex/com.android.btservices/lib64/libbluetooth_jni.so
 system/fonts/NotoColorEmojiLegacy.ttf
 system/product/lib64/libjni_latinime.so
 system/product/lib64/libjni_jpegstream.so
-system/etc/NOTICE.xml.gz
 system/etc/protolog.conf.json.gz
 # start-up jobs and daemons
 system/etc/init/profcollectd.rc
