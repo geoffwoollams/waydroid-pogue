@@ -19,6 +19,10 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     set("ro.vndk.lite", "true");
     set("debug.stagefright.ccodec", "0");
     set("ro.hardware.camera", "v4l2");
+    // Drivers are found by the name of the hardware, which is a Pixel's (image/phone.py).
+    for driver in ["audio.primary", "gatekeeper", "hwcomposer", "memtrack"] {
+        set(&format!("ro.hardware.{driver}"), "waydroid");
+    }
     set("ro.opengles.version", "196610");
     match gpu {
         Some(g) => {
@@ -35,10 +39,8 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
             set("ro.hardware.egl", "swiftshader");
         }
     }
-    set("waydroid.host.user", &session.user);
     set("waydroid.host.uid", &session.uid.to_string());
     set("waydroid.host.gid", &session.gid.to_string());
-    set("waydroid.host_data_path", &paths.data().to_string_lossy());
     set("waydroid.background_start", "true");
     set("waydroid.xdg_runtime_dir", XDG_RUNTIME_DIR);
     set("waydroid.pulse_runtime_path", &format!("{XDG_RUNTIME_DIR}/pulse"));

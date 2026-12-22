@@ -280,3 +280,11 @@ system/bin/ip6tables-restore
 # Bug reports on a key combination: to notice it, init opens everything in /dev/input for reading, where Waydroid
 # has pipes, and waits there for good.
 system/system_ext/etc/init/init.lineage-system_ext.rc
+# Features only LineageOS has, and with them the services behind them. (Not org.lineageos.hardware:
+# waydroidplatform needs it, and no window is shown without that.)
+system/product/etc/permissions/org.lineageos.android.xml
+system/product/etc/permissions/org.lineageos.globalactions.xml
+system/product/etc/permissions/org.lineageos.health.xml
+system/product/etc/permissions/org.lineageos.livedisplay.xml
+system/product/etc/permissions/org.lineageos.profiles.xml
+system/product/etc/permissions/org.lineageos.settings.xml

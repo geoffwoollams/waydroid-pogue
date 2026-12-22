@@ -28,6 +28,7 @@ REMOVE="$here/remove-vendor.txt" OVERLAY=/nonexistent "$here/trim.sh" "$vendor" 
 cd "$out"
 # The images hold plain files: xz then makes a much smaller download than from ones already
 # compressed with lz4, and Android runs from an unpacked copy anyway.
+[ "${DOWNLOADS:-1}" = 1 ] || exit 0 # (DOWNLOADS=0: for a quick try, without the slow packing)
 pids=()
 for f in system.img vendor.img; do xz -k -f --x86 --lzma2=preset=9,dict=128MiB "$f" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p"; done

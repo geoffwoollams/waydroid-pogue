@@ -464,6 +464,8 @@ enum Kind {
     Toplevel { xdg: u32 },
     DataManager,
     DataDevice,
+    /// Something offered to the game that it isn't told of.
+    Hidden,
     TabletManager,
     TabletSeat,
     TabletTool,
@@ -546,9 +548,10 @@ struct Conn {
     /// Touches on the bar, and those that came down at the top of the game: (touch, finger).
     bar_touch: HashMap<(u32, i32), (u32, Press)>,
     swipes: HashSet<(u32, i32)>,
-    /// Drags and pens over the bar.
+    /// Pens over the bar.
     elsewhere: HashSet<u32>,
     screen: (i32, i32),
+    screen_known: bool,
 }
 
 fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
@@ -569,6 +572,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
                 swipes: HashSet::new(),
                 elsewhere: HashSet::new(),
                 screen: (1280, 720),
+                screen_known: false,
             }),
         ),
         Err(e) => {
@@ -922,16 +926,28 @@ impl Conn {
                 Kind::TabletSeat if op == 1 => {
                     self.kinds.insert(a.u(0), Kind::TabletTool);
                 }
-                // Something dragged from another program, or a pen, over the bar: not the game's.
-                Kind::DataDevice | Kind::TabletTool => {
-                    let (enter, surface, leave, always): (u32, usize, u32, &[u32]) =
-                        if kind == Kind::DataDevice { (1, 1, 2, &[0, 5]) } else { (6, 2, 7, &[0, 1, 2, 3, 4, 5]) };
-                    if op == enter && a.u(surface) >= OURS && a.u(surface) < SERVER_IDS {
+                // (the number may have been a hidden offer's)
+                Kind::TabletSeat => {
+                    self.kinds.remove(&a.u(0));
+                }
+                // What the player copies or drags elsewhere is none of the game's business: it could
+                // be a password. (A game may still copy something for the player.)
+                Kind::DataDevice => {
+                    if op == 0 {
+                        self.kinds.insert(a.u(0), Kind::Hidden);
+                        put(out, a.u(0), 2, &[]);
+                    }
+                    return;
+                }
+                Kind::Hidden => return,
+                // A pen over the bar.
+                Kind::TabletTool => {
+                    if op == 6 && (OURS..SERVER_IDS).contains(&a.u(2)) {
                         self.elsewhere.insert(id);
                     }
-                    if self.elsewhere.contains(&id) && !always.contains(&op) {
-                        // A pen's leave comes with a frame, which harms nobody.
-                        if op == leave {
+                    if op >= 6 && self.elsewhere.contains(&id) {
+                        // Its leaving comes with a frame, which harms nobody.
+                        if op == 7 {
                             self.elsewhere.remove(&id);
                         }
                         return;
@@ -965,13 +981,13 @@ impl Conn {
                 let states = a.bytes(2).0;
                 let has = |s: u32| states.chunks_exact(4).any(|c| c == s.to_ne_bytes());
                 let mode = Mode { fullscreen: has(2), maximized: has(1), active: has(4) };
-                let screen = self.screen;
+                let (screen, windowed) = (self.screen, self.setup.windowed);
                 match self.bar_of(id) {
                     Some(b) => {
                         b.next = mode;
                         if !mode.fullscreen {
                             // No size: it is ours to choose.
-                            let choice = b.window.unwrap_or((screen.0.min(1280).min(screen.0 * 4 / 5), screen.1.min(720).min(screen.1 * 4 / 5)));
+                            let choice = b.window.unwrap_or(first_window(screen));
                             w = if w > 0 { w } else { choice.0 };
                             h = if h > 0 { h - b.above() } else { choice.1 };
                             (w, h) = (w.max(320), h.max(180));
@@ -983,7 +999,17 @@ impl Conn {
                             b.size = (w, h);
                         }
                     }
-                    None if w > 0 && h > 0 => self.screen = (w, h),
+                    None if w > 0 && h > 0 => {
+                        // (only the first is the screen's: later ones follow from our answer to it)
+                        if !self.screen_known || !windowed {
+                            (self.screen, self.screen_known) = ((w, h), true);
+                        }
+                        // The first window, of the hidden home screen, sets the size Android starts
+                        // with. A change just as the game starts can pass the game by.
+                        if windowed {
+                            (w, h) = first_window(self.screen);
+                        }
+                    }
                     None => {}
                 }
                 let mut changed = args.to_vec();
@@ -1352,6 +1378,11 @@ impl Conn {
         }
         put(out, surface, 6, &[]);
     }
+}
+
+/// The game's part of a window, before the player has chosen a size.
+fn first_window(screen: (i32, i32)) -> (i32, i32) {
+    (screen.0.min(1280).min(screen.0 * 4 / 5).max(320), screen.1.min(720).min(screen.1 * 4 / 5).max(180))
 }
 
 impl Bar {

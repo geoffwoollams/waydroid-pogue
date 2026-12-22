@@ -34,6 +34,7 @@ if [ -f "$work/root/system/bin/init" ]; then # the system image
     echo "a service waits for a key combination, which would stop init (see remove.txt)" >&2; exit 1
   fi
 fi
+sudo python3 -I "$here/phone.py" "$work/root"
 sudo du -sh "$work/root"
 rm -f "$out"
 # -T0: fixed timestamps, so the same input gives the same image.

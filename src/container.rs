@@ -556,6 +556,7 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     // Vendor image and the generated properties.
     mount_system(a, &a.vendor, &root.join("vendor"))?;
     sys::bind(&a.props, &root.join("vendor/waydroid.prop"), true)?;
+    allow_kernel(&root, st).context("telling Android of the kernel")?;
 
     sys::bind(&a.data, &root.join("data"), false)?;
 
@@ -605,7 +606,7 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
         // init insists on changing this file's mode, and the host's isn't its to change.
         // Nothing in the host's boot options is meant for Android.
         let cmdline = st.join("cmdline");
-        std::fs::write(&cmdline, "\n")?;
+        std::fs::write(&cmdline, "androidboot.hardware=panther\n")?;
         sys::bind_file(&cmdline, &root.join("proc/cmdline"))?;
     }
     sys::mount(Some("sysfs"), &root.join("sys"), Some("sysfs"), libc::MS_RDONLY | libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC, None)?;
@@ -619,6 +620,10 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     }
     let xdg = root.join(props::XDG_RUNTIME_DIR.trim_start_matches('/'));
     std::fs::create_dir_all(&xdg)?;
+    // The player's display and sound: for Android's display driver (the system user, 1000) and
+    // sound driver (group audio, 1005). Games go through those, so none can listen in directly.
+    std::os::unix::fs::chown(&xdg, Some(1000), Some(1005)).context("closing the display and sound to games")?;
+    std::fs::set_permissions(&xdg, std::os::unix::fs::PermissionsExt::from_mode(0o710))?;
     if let Some(w) = &a.wayland {
         sys::bind_file(w, &xdg.join(props::WAYLAND_DISPLAY))?;
     }
@@ -634,7 +639,7 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     sys::check(unsafe { libc::umount2(dot.as_ptr(), libc::MNT_DETACH) }, "detaching the old root")?;
     let slash = CString::new("/").unwrap();
     sys::check(unsafe { libc::chdir(slash.as_ptr()) }, "chdir /")?;
-    let host = b"waydroid";
+    let host = b"localhost";
     unsafe { libc::sethostname(host.as_ptr() as *const libc::c_char, host.len()) };
 
     // Output goes to the log until Android's init takes over.
@@ -709,5 +714,38 @@ pub mod log {
     }
     pub fn warn(m: &str) {
         eprintln!("waydroid-pogue: warning: {m}");
+    }
+}
+
+/// Android warns the player, over the game, if its kernel isn't one of those its makers list. The
+/// image lists none (image/phone.py), and here the one in use is added.
+fn allow_kernel(root: &Path, st: &Path) -> Result<()> {
+    // (3: the level the image's drivers are of)
+    let list = root.join("system/etc/vintf/compatibility_matrix.3.xml");
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease")?;
+    let text = with_kernel(&std::fs::read_to_string(&list)?, &release).context("unexpected list of kernels")?;
+    let ours = st.join("kernels.xml");
+    std::fs::write(&ours, text)?;
+    sys::bind_file(&ours, &list)
+}
+
+fn with_kernel(list: &str, release: &str) -> Option<String> {
+    let mut numbers = release.split(|c: char| !c.is_ascii_digit()).map(|n| n.parse::<u32>().ok());
+    let (major, minor) = (numbers.next()??, numbers.next()??);
+    let end = list.rfind("</compatibility-matrix>")?;
+    Some(format!("{}    <kernel version=\"{major}.{minor}.0\"/>\n{}", &list[..end], &list[end..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::with_kernel;
+
+    #[test]
+    fn the_kernel_in_use_is_listed() {
+        let list = "<compatibility-matrix>\n</compatibility-matrix>\n";
+        let with = "<compatibility-matrix>\n    <kernel version=\"6.11.0\"/>\n</compatibility-matrix>\n";
+        assert_eq!(with_kernel(list, "6.11.11-valve12-1-neptune-611\n").as_deref(), Some(with));
+        assert_eq!(with_kernel(list, "6.11-rc3\n").as_deref(), Some(with));
+        assert_eq!(with_kernel("", "6.11.0"), None);
     }
 }
