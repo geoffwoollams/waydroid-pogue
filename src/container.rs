@@ -26,6 +26,8 @@ pub struct State {
     pub pid: i32,
     pub start_time: u64,
     pub pasta_pid: Option<i32>,
+    /// Whether Android was started with a network.
+    pub network: bool,
     pub cgroup: PathBuf,
     pub started_at_ms: u128,
 }
@@ -64,7 +66,7 @@ pub fn running(paths: &Paths) -> Option<State> {
     State::load(paths)
 }
 
-pub fn start(session: &Session, paths: &Paths) -> Result<State> {
+pub fn start(session: &Session, paths: &Paths, network: bool) -> Result<State> {
     if let Some(s) = running(paths) {
         return Ok(s);
     }
@@ -163,12 +165,12 @@ pub fn start(session: &Session, paths: &Paths) -> Result<State> {
             userns = Some(std::fs::File::open(format!("/proc/{pid}/ns/user"))?);
             // systemd takes a moment: start the network meanwhile.
             let scope = Scope::ask(session, pid)?;
-            pasta = start_network(pid, paths, true).context("starting networking (pasta)")?;
+            pasta = if network { start_network(pid, paths, true).context("starting networking (pasta)")? } else { None };
             cgroup = scope.wait()?;
         } else {
             cgroup = PathBuf::from(ROOT_CGROUP);
             std::fs::write(cgroup.join("cgroup.procs"), pid.to_string()).context("moving Android into its cgroup")?;
-            pasta = start_network(pid, paths, false).context("starting networking (pasta)")?;
+            pasta = if network { start_network(pid, paths, false).context("starting networking (pasta)")? } else { None };
         }
         // Let the container go on.
         go_write.write_byte()?;
@@ -203,6 +205,7 @@ pub fn start(session: &Session, paths: &Paths) -> Result<State> {
         pid,
         start_time: sys::start_time(pid).unwrap_or(0),
         pasta_pid,
+        network,
         cgroup,
         started_at_ms: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis(),
     };

@@ -109,6 +109,14 @@ impl Paths {
     pub fn data(&self) -> PathBuf {
         self.root.join("data")
     }
+    /// The installed games as Pogue lists them, and their icons: kept outside Android so that
+    /// they can be read while it isn't running.
+    pub fn apps(&self) -> PathBuf {
+        self.root.join("apps.json")
+    }
+    pub fn icons(&self) -> PathBuf {
+        self.root.join("icons")
+    }
     pub fn state(&self) -> PathBuf {
         self.run.join("state.json")
     }

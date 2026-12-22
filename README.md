@@ -22,8 +22,9 @@ launch.
 ```
 waydroid-pogue check                       # what this machine supports, which ARM translator it needs
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
-waydroid-pogue list
+waydroid-pogue apps                        # the installed games, names and icons (JSON), without starting Android
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
+                                           # (--no-network: without internet access)
 waydroid-pogue uninstall com.example.game
 waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 ```
@@ -38,7 +39,8 @@ Files live in `~/.local/share/waydroid-pogue/`:
 - `images/` holds `system.img` and `vendor.img`, which can be deleted after the first start;
 - `rootfs/` holds them unpacked;
 - `addons/` holds the add-ons, each laid over the system image at start;
-- `data/` holds Android's `/data`: installed games and their saves.
+- `data/` holds Android's `/data`: installed games and their saves;
+- `apps.json` and `icons/` hold what `apps` prints.
 
 Much of this belongs to user ids only Android uses, so `rm` can't delete it: `waydroid-pogue purge` does.
 

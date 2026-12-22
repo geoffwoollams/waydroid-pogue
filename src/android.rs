@@ -11,6 +11,26 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// An installed game.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct App {
+    pub package: String,
+    pub label: String,
+    pub version: String,
+    /// When it was installed or updated (ms since 1970).
+    pub updated: u64,
+    pub icon: Option<PathBuf>,
+}
+
+/// The games as they were after the last install or uninstall. Doesn't need Android running.
+pub fn known_apps(paths: &Paths) -> Result<Vec<App>> {
+    match std::fs::read(paths.apps()) {
+        Ok(s) => serde_json::from_slice(&s).context("reading apps.json"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 pub struct Android {
     pub state: State,
     exe: PathBuf,
@@ -206,6 +226,37 @@ impl Android {
             v.push(serde_json::json!({ "package": pkg.trim(), "versionCode": ver.trim() }));
         }
         Ok(v)
+    }
+
+    /// Asks Android for the installed games with their names and icons, and keeps the answer
+    /// for `apps`.
+    pub fn refresh_apps(&self) -> Result<Vec<App>> {
+        // PogueHome's APK holds the program (agent/src/io/pogue/home/Apps.java). Android's Java
+        // stops without a word when init's variables (BOOTCLASSPATH...) are missing: zygote has them.
+        const APPS: &str = "mkdir -p /data/pogue/icons && rm -f /data/pogue/icons/* && umask 022 && \
+            for v in $(tr '\\0' '\\n' < /proc/$(pidof zygote64)/environ | grep -E '^(ANDROID_[A-Z0-9]+_ROOT|ANDROID_ROOT|ANDROID_DATA|[A-Z0-9]*CLASSPATH)='); do export $v; done; \
+            CLASSPATH=/system/app/PogueHome/PogueHome.apk app_process / io.pogue.home.Apps /data/pogue/icons";
+        let out = self.sh(APPS).context("reading the games' names")?;
+        let line = out.lines().find(|l| l.starts_with('[')).with_context(|| format!("unexpected answer: {out}"))?;
+        let mut apps: Vec<App> = serde_json::from_str(line)?;
+        let (drawn, kept) = (self.paths.data().join("pogue/icons"), self.paths.icons());
+        std::fs::create_dir_all(&kept)?;
+        for a in &mut apps {
+            check_package_name(&a.package)?;
+            // Named after the package here too, whatever Android said.
+            let name = format!("{}.png", a.package);
+            let to = kept.join(&name);
+            a.icon = a.icon.take().filter(|_| std::fs::copy(drawn.join(&name), &to).is_ok()).map(|_| to);
+        }
+        for e in std::fs::read_dir(&kept)?.flatten() {
+            if !apps.iter().any(|a| a.icon.as_deref() == Some(&e.path())) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let new = self.paths.apps().with_extension("new");
+        std::fs::write(&new, serde_json::to_vec_pretty(&apps)?)?;
+        std::fs::rename(&new, self.paths.apps())?;
+        Ok(apps)
     }
 
     // -----------------------------------------------------------------------------------
