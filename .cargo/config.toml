@@ -1,0 +1,8 @@
+# glibc linked in statically: the binary runs on any x86_64 Linux, whatever its glibc
+# (SteamOS's included). The explicit target keeps the flag off build-time crates (serde's
+# derive macros), which must stay dynamic: the binary is target/x86_64-unknown-linux-gnu/release/.
+[build]
+target = "x86_64-unknown-linux-gnu"
+
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,86 @@
+# waydroid-pogue
+
+Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no Android in sight: no home screen,
+status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
+
+It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
+directly: one 2 MB static binary, with no LXC, Python or Waydroid install needed.
+
+|                                       |                                                      |
+|---------------------------------------|------------------------------------------------------|
+| Android ready, from cold              | about 6.3 s (stock Waydroid: 14–21 s)                |
+| Game in front, Android already running | about 0.5 s                                          |
+| Stop                                  | about 0.13 s                                         |
+| Download                              | 518 MB, plus 18–75 MB for ARM translation            |
+| On disk                               | 782 MB of images, plus game data                     |
+
+Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu 9–10 s after a cold
+launch.
+
+## Using it
+
+```
+waydroid-pogue check                       # what this machine supports, which ARM translator it needs
+waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
+waydroid-pogue list
+waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
+waydroid-pogue uninstall com.example.game
+waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
+```
+
+`waydroid-pogue` with no arguments lists every command. For now it runs as root (Pogue goes through pkexec), with the
+player's Wayland and PulseAudio sessions taken from `PKEXEC_UID` or `SUDO_UID`.
+
+Files live in `~/.local/share/waydroid-pogue/`:
+- `images/` holds `system.img` and `vendor.img`;
+- `addons/` holds the add-ons, each laid over the system image at start;
+- `data/` holds Android's `/data`: installed games and their saves.
+
+While running it also uses `/run/waydroid-pogue/`.
+
+## How Pogue uses it
+
+Nothing is downloaded until the first time someone adds an Android game. Pogue then offers the download, with WebView
+as an option for games that show web pages, and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
+1. the runtime;
+2. the two images, unpacked into `images/`;
+3. the ARM translator `check` names:
+   - `ndk` on AMD CPUs;
+   - otherwise `houdini` together with `icu70-arm`.
+
+   Pogue hands the translator to `addon add`. The file uses the same format as wine-pogue's `downloads.txt`, so the
+   same reader and `make-offline.sh` handle it.
+
+To play, Pogue runs `waydroid-pogue launch <package>` and waits for it to return.
+
+## Building
+
+```
+image/build.sh   <x86_64 system.img> <vendor.img> <out>      # the trimmed images
+image/addons.sh  <x86_64 system.img> <arm64 system.img> <out> # webview.zip, icu70-arm.zip
+scripts/release.sh <tag> <x86_64 system.img> <vendor.img> <arm64 system.img>
+```
+
+These take Waydroid's official LineageOS 20 images, unzipped: x86_64 VANILLA system, x86_64 MAINLINE vendor, and
+arm64 VANILLA system of the same date. `release.sh` builds everything into `dist/<tag>/` (runtime bundle with a static
+pasta, images, add-ons, pasta's source) and rewrites `downloads_waydroid.txt` with their checksums.
+
+`cargo build --release` puts the runtime in `target/x86_64-unknown-linux-gnu/release/`. It links glibc statically,
+so it runs on any x86_64 Linux. `agent/` holds the two small APKs baked into the image, and `agent/build.sh` builds
+them with an Android SDK.
+
+[DESIGN.md](DESIGN.md) explains how it all works and why.
+
+## Licences
+
+waydroid-pogue is GPL-3.0-or-later. The images are LineageOS's (mostly Apache-2.0). pasta, bundled with the runtime,
+is GPL-2.0-or-later, and its source is published with each release.
+
+One term is added under section 7(b) of the GPL 3: the attribution **"Based on waydroid-pogue by Geoff Woollams,
+https://github.com/geoffwoollams/waydroid-pogue"** must be kept in every copy, modified version and work based on it. [NOTICE](NOTICE)
+says where.
+
+The ARM translators are proprietary and are not redistributed here. Players download them from where waydroid_script
+gets them:
+- libhoudini (Intel, from Google Play Games for PC);
+- libndk_translation (Google, from ChromeOS), whose licence allows AMD CPUs only.

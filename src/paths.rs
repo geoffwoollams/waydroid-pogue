@@ -51,6 +51,16 @@ impl Session {
 }
 
 fn passwd(uid: u32) -> Result<(String, PathBuf, u32)> {
+    // /etc/passwd first: the release binary links glibc statically, and its getpwuid_r can
+    // only reach other user databases (LDAP, systemd-homed) when the host's glibc matches.
+    if let Ok(text) = std::fs::read_to_string("/etc/passwd") {
+        for line in text.lines() {
+            let f: Vec<&str> = line.split(':').collect();
+            if f.len() >= 6 && f[2].parse() == Ok(uid) {
+                return Ok((f[0].to_owned(), PathBuf::from(f[5]), f[3].parse().unwrap_or(uid)));
+            }
+        }
+    }
     let mut buf = vec![0u8; 16384];
     let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
     let mut out: *mut libc::passwd = std::ptr::null_mut();

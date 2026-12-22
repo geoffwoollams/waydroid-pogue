@@ -1,5 +1,6 @@
 //! waydroid-pogue: runs Android apps for Pogue, on a trimmed Waydroid image that boots in seconds.
 
+mod addon;
 mod android;
 mod binder;
 mod container;
@@ -28,6 +29,10 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             then stop Android (unless it was already running or --keep-running)
   shell [command...]        a shell inside Android
   logcat [args...]          Android's log
+  addon add <name> <zip>... add (or replace) an add-on from downloaded ZIPs:
+                            houdini or ndk (ARM translation), webview
+  addon remove <name>       remove an add-on
+  addon list                installed add-ons (JSON)
 ";
 
 fn main() {
@@ -51,6 +56,25 @@ fn run(args: &[String]) -> Result<i32> {
     let paths = Paths::new(&session);
     match cmd {
         "check" => check(&session, &paths),
+        "addon" => match (args.get(1).map(String::as_str), args.get(2)) {
+            (Some("add"), Some(name)) => {
+                let files: Vec<std::path::PathBuf> = args[3..].iter().map(Into::into).collect();
+                addon::add(&paths, name, &files)?;
+                container::log::info(&format!("add-on {name} added; it is used from the next start of Android"));
+                Ok(0)
+            }
+            (Some("remove"), Some(name)) => {
+                if !addon::remove(&paths, name)? {
+                    container::log::info(&format!("add-on {name} was not there"));
+                }
+                Ok(0)
+            }
+            (Some("list"), None) => {
+                println!("{}", serde_json::to_string(&addon::list(&paths))?);
+                Ok(0)
+            }
+            _ => bail!("addon add <name> <zip>... | addon remove <name> | addon list"),
+        },
         "start" => {
             let t0 = Instant::now();
             start(&session, &paths)?;
@@ -161,6 +185,9 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
         "pasta": container::which("pasta"),
         "images": paths.images().join("system.img").exists() && paths.images().join("vendor.img").exists(),
         "data": paths.data(),
+        // The ARM translator for this CPU (ndk's licence allows AMD CPUs only).
+        "translator": addon::translator_for_cpu(),
+        "addons": addon::list(paths),
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(0)

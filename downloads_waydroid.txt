@@ -1,0 +1,32 @@
+# waydroid-pogue downloads: what Pogue downloads the first time someone adds an Android game (.apk, .xapk, .apks,
+# .apkm), never before. Same format as wine-pogue's downloads.txt, so the same reader and make-offline.sh handle it.
+#
+# One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
+#   name       runtime     waydroid-pogue and pasta (tar.xz): unpack anywhere, run waydroid-pogue (as root, for now)
+#              system      Android 13 system image (xz): unpack to ~/.local/share/waydroid-pogue/images/system.img
+#              vendor      its vendor image, likewise images/vendor.img
+#              addon/<a>   ZIPs for `waydroid-pogue addon add <a> <zip>...`; which ones (`waydroid-pogue check` says):
+#                            ARM translation, for ARM-only games (most):
+#                              AMD CPUs:   addon/ndk                  -> addon add ndk <ndk zip>
+#                              other CPUs: addon/houdini + icu70-arm  -> addon add houdini <houdini zip> <icu70-arm zip>
+#                            (ndk's licence allows AMD CPUs only; houdini's archive needs Android 13's ICU libraries
+#                            laid over its own)
+#                            addon/webview: optional, offered in the first-game popup: games that show web pages
+#   version    the release tag, or the archive's commit for addons from elsewhere
+#   sha256     what the file must hash to; nothing that doesn't is used
+#   min-pogue  the oldest Pogue release the entry is for; 0 for any
+#   source     an https:// address, tried in order
+#
+# Never change a checksum because a download changed: find the identical file elsewhere and add it as a source. The
+# translator archives are GitHub's archives of a fixed commit: should GitHub ever rebuild them differently, mirror the
+# files (identical bytes) and add the mirror as a source.
+#
+# ---- entries
+
+runtime android13-pogue1 a90f786cbdc2c43f5853734f4194963e4ffa87298cc63268c88c334134f412ab 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/waydroid-pogue-x86_64.tar.xz
+system android13-pogue1 6c3f58d1479b0c0684d543d6ecb6fccd468c79c9bfb9307769c0328662d2e416 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/system.img.xz
+vendor android13-pogue1 7e29d2d9992ad1c4016cd9141cc7d28fd3c92ea00d078d729624c5a687783167 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/vendor.img.xz
+addon/icu70-arm android13-pogue1 dc2c9b1b2bb78e927d19f994fcc97409a8198fdf9fe7f1320731819f3ac0c5aa 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/icu70-arm.zip
+addon/webview android13-pogue1 c468bd3ee17d9cf02bffb247f6236999e7ff66667b342ac0ca58686e301cdc84 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/webview.zip
+addon/houdini 2f8f088671182e17e67321e098e8411a3972a628 2e82cdc88ddc4d418f7fb861aeebb7c49c83a91b97f57da10510b5e1146a4ed5 0 https://github.com/supremegamers/vendor_intel_proprietary_houdini/archive/2f8f088671182e17e67321e098e8411a3972a628.zip
+addon/ndk 68734c52556d3d7a6db34c603dd9276915c29f2f a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0 0 https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/68734c52556d3d7a6db34c603dd9276915c29f2f.zip
