@@ -57,3 +57,10 @@ for path in sorted(root.glob("system/etc/vintf/compatibility_matrix*.xml")):
     text = path.read_text().replace('optional="false"', 'optional="true"')
     text = re.sub(r"(<kernel-sepolicy-version>)\d+", r"\g<1>0", text)
     path.write_text(re.sub(r"\n *<kernel .*?</kernel>", "", text, flags=re.S))
+
+# The name in the desktop's volume mixer.
+for path in sorted(root.glob("lib*/hw/libasound_module_???_pulse.so")):
+    data = path.read_bytes()
+    if data.count(b"\0Waydroid\0") != 1:
+        sys.exit(f"{path}: not as expected")
+    path.write_bytes(data.replace(b"\0Waydroid\0", b"\0Pogue\0\0\0\0"))
