@@ -71,6 +71,9 @@ impl Android {
             if ready.map_or(false, |v| v.trim() == "1true") {
                 return Ok(t0.elapsed());
             }
+            if crate::x11::unshared(&self.paths).exists() {
+                bail!("Android can't share the graphics card with X11");
+            }
             if container::running(&self.paths).is_none() {
                 bail!("Android stopped while starting; see {}", self.paths.log().display());
             }
@@ -359,6 +362,9 @@ impl Android {
         let t0 = Instant::now();
         loop {
             std::thread::sleep(Duration::from_millis(200));
+            if crate::x11::unshared(&self.paths).exists() {
+                bail!("the game can't share the graphics card with X11");
+            }
             if container::running(&self.paths).is_none() {
                 container::log::info("Android stopped");
                 return Ok(());

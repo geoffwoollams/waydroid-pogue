@@ -11,12 +11,13 @@
 use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
-use crate::paths::{Paths, Session};
+use crate::paths::{Display, Paths, Session};
+use crate::wire::*;
+use crate::x11;
 use anyhow::{bail, Context, Result};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const ZONE: i32 = 8; // the pointer this close to the top brings the bar down
@@ -51,7 +52,7 @@ const ICON_ROOM: usize = 1 << 20;
 /// What the bar process is told.
 pub struct Start<'a> {
     pub container: i32,
-    pub display: &'a Path,
+    pub display: &'a Display,
     pub windowed: bool,
 }
 
@@ -59,7 +60,7 @@ pub struct Start<'a> {
 pub fn spawn(listener: UnixListener, start: Start, log: std::process::Stdio) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.arg("__bar").arg(start.container.to_string()).arg(start.display).arg(if start.windowed { "windowed" } else { "fullscreen" });
+    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(if start.windowed { "windowed" } else { "fullscreen" });
     c.stdin(OwnedFd::from(listener)).stdout(std::process::Stdio::null()).stderr(log).current_dir("/");
     unsafe {
         c.pre_exec(|| {
@@ -83,7 +84,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     }
     let setup = std::sync::Arc::new(Setup {
         paths,
-        display: PathBuf::from(display),
+        display: Display::from_arg(display),
         windowed: mode == "windowed",
         dark: std::sync::OnceLock::new(),
     });
@@ -109,12 +110,20 @@ pub fn main(args: &[String]) -> Result<i32> {
 
 struct Setup {
     paths: Paths,
-    display: PathBuf,
+    display: Display,
     windowed: bool,
     dark: std::sync::OnceLock<bool>,
 }
 
 impl Setup {
+    /// The desktop. On X11, a thread of ours stands in for a Wayland one.
+    fn connect(&self) -> Result<UnixStream> {
+        match &self.display {
+            Display::Wayland(path) => UnixStream::connect(path).context("connecting to the desktop"),
+            Display::X11 => x11::connect(self.paths.clone()),
+        }
+    }
+
     /// Dark or light: as Pogue says, else as the desktop is set.
     fn dark(&self) -> bool {
         *self.dark.get_or_init(|| match std::env::var("WAYDROID_POGUE_THEME").as_deref() {
@@ -133,176 +142,8 @@ impl Setup {
     }
 }
 
-fn poll_in(fd: RawFd) -> libc::pollfd {
+pub fn poll_in(fd: RawFd) -> libc::pollfd {
     libc::pollfd { fd, events: libc::POLLIN, revents: 0 }
-}
-
-// ---------------------------------------------------------------------------------------
-// Messages
-
-/// One side's outgoing messages, with the files that go along.
-#[derive(Default)]
-struct Queue {
-    chunks: VecDeque<(Vec<u8>, usize, Vec<OwnedFd>)>,
-    size: usize,
-}
-
-impl Queue {
-    fn push(&mut self, bytes: Vec<u8>, fds: Vec<OwnedFd>) {
-        if !bytes.is_empty() {
-            self.size += bytes.len();
-            self.chunks.push_back((bytes, 0, fds));
-        }
-    }
-    /// Sends what the other side takes without waiting.
-    fn send(&mut self, to: RawFd) -> std::io::Result<()> {
-        while let Some((bytes, done, fds)) = self.chunks.front_mut() {
-            match send(to, &bytes[*done..], fds) {
-                Ok(n) => {
-                    fds.clear();
-                    *done += n;
-                    self.size -= n;
-                    if *done == bytes.len() {
-                        self.chunks.pop_front();
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(())
-    }
-}
-
-/// libwayland passes at most 28 files at once.
-const MAX_FDS: usize = 28;
-type FdRoom = [u64; 32];
-
-fn send(to: RawFd, bytes: &[u8], fds: &[OwnedFd]) -> std::io::Result<usize> {
-    let mut room: FdRoom = [0; 32];
-    let mut iov = libc::iovec { iov_base: bytes.as_ptr() as *mut _, iov_len: bytes.len() };
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
-    m.msg_iov = &mut iov;
-    m.msg_iovlen = 1;
-    if !fds.is_empty() {
-        let raw: Vec<RawFd> = fds.iter().map(|f| f.as_raw_fd()).collect();
-        let len = std::mem::size_of_val(&raw[..]);
-        m.msg_control = room.as_mut_ptr() as *mut _;
-        unsafe {
-            m.msg_controllen = libc::CMSG_SPACE(len as u32) as _;
-            let c = libc::CMSG_FIRSTHDR(&m);
-            (*c).cmsg_level = libc::SOL_SOCKET;
-            (*c).cmsg_type = libc::SCM_RIGHTS;
-            (*c).cmsg_len = libc::CMSG_LEN(len as u32) as _;
-            std::ptr::copy_nonoverlapping(raw.as_ptr() as *const u8, libc::CMSG_DATA(c), len);
-        }
-    }
-    let n = unsafe { libc::sendmsg(to, &m, libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
-    if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
-}
-
-/// What has arrived, or None when there is nothing yet. No bytes: the other side is gone.
-fn receive(from: RawFd) -> std::io::Result<Option<(Vec<u8>, Vec<OwnedFd>)>> {
-    let mut room: FdRoom = [0; 32];
-    let mut buf = vec![0u8; 16384];
-    let mut iov = libc::iovec { iov_base: buf.as_mut_ptr() as *mut _, iov_len: buf.len() };
-    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
-    m.msg_iov = &mut iov;
-    m.msg_iovlen = 1;
-    m.msg_control = room.as_mut_ptr() as *mut _;
-    m.msg_controllen = unsafe { libc::CMSG_SPACE((MAX_FDS * 4) as u32) } as _;
-    let n = unsafe { libc::recvmsg(from, &mut m, libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC) };
-    if n < 0 {
-        let e = std::io::Error::last_os_error();
-        return match e.kind() {
-            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(None),
-            std::io::ErrorKind::ConnectionReset => Ok(Some((vec![], vec![]))),
-            _ => Err(e),
-        };
-    }
-    let mut fds = Vec::new();
-    unsafe {
-        let mut c = libc::CMSG_FIRSTHDR(&m);
-        while !c.is_null() {
-            if (*c).cmsg_level == libc::SOL_SOCKET && (*c).cmsg_type == libc::SCM_RIGHTS {
-                let count = ((*c).cmsg_len as usize - libc::CMSG_LEN(0) as usize) / 4;
-                for i in 0..count {
-                    let fd = std::ptr::read_unaligned((libc::CMSG_DATA(c) as *const RawFd).add(i));
-                    fds.push(OwnedFd::from_raw_fd(fd));
-                }
-            }
-            c = libc::CMSG_NXTHDR(&m, c);
-        }
-    }
-    buf.truncate(n as usize);
-    Ok(Some((buf, fds)))
-}
-
-/// A message's arguments.
-#[derive(Clone, Copy)]
-struct Args<'a>(&'a [u8]);
-
-impl<'a> Args<'a> {
-    fn u(&self, word: usize) -> u32 {
-        self.0.get(word * 4..word * 4 + 4).map_or(0, |b| u32::from_ne_bytes(b.try_into().unwrap()))
-    }
-    fn i(&self, word: usize) -> i32 {
-        self.u(word) as i32
-    }
-    /// A position in the window, in whole pixels.
-    fn fixed(&self, word: usize) -> i32 {
-        self.i(word) >> 8
-    }
-    /// The bytes of a string or array at `word`, and the word after it.
-    fn bytes(&self, word: usize) -> (&'a [u8], usize) {
-        let len = self.u(word) as usize;
-        let from = (word + 1) * 4;
-        (self.0.get(from..from.saturating_add(len)).unwrap_or(&[]), word + 1 + len.div_ceil(4))
-    }
-    fn string(&self, word: usize) -> (String, usize) {
-        let (b, next) = self.bytes(word);
-        (String::from_utf8_lossy(b.strip_suffix(&[0]).unwrap_or(b)).into_owned(), next)
-    }
-}
-
-fn put(out: &mut Vec<u8>, id: u32, op: u32, args: &[u32]) {
-    put_bytes(out, id, op, &args.iter().flat_map(|a| a.to_ne_bytes()).collect::<Vec<_>>());
-}
-
-fn put_bytes(out: &mut Vec<u8>, id: u32, op: u32, args: &[u8]) {
-    out.extend(id.to_ne_bytes());
-    out.extend((((args.len() as u32 + 8) << 16) | op).to_ne_bytes());
-    out.extend(args);
-}
-
-fn string_arg(s: &str) -> Vec<u8> {
-    let mut v = (s.len() as u32 + 1).to_ne_bytes().to_vec();
-    v.extend(s.as_bytes());
-    v.push(0);
-    v.resize(v.len().next_multiple_of(4), 0);
-    v
-}
-
-/// Takes the whole messages off the front of `buf`.
-fn split(buf: &mut Vec<u8>) -> Result<Vec<(u32, u32, Vec<u8>)>> {
-    let mut v = Vec::new();
-    let mut at = 0;
-    while buf.len() - at >= 8 {
-        let word = |i: usize| u32::from_ne_bytes(buf[at + i..at + i + 4].try_into().unwrap());
-        let (id, second) = (word(0), word(4));
-        let size = (second >> 16) as usize;
-        if size < 8 {
-            bail!("a broken message");
-        }
-        if buf.len() - at < size {
-            break;
-        }
-        v.push((id, second & 0xffff, buf[at + 8..at + size].to_vec()));
-        at += size;
-    }
-    buf.drain(..at);
-    Ok(v)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -352,8 +193,8 @@ impl Drop for Memory {
 }
 
 /// Connects to the desktop, puts Android's ids aside and gets what the bar needs.
-fn prepare(display: &Path, memory: &Memory) -> Result<(UnixStream, Globals, u32)> {
-    let s = UnixStream::connect(display).context("connecting to the desktop")?;
+fn prepare(setup: &Setup, memory: &Memory) -> Result<(UnixStream, Globals, u32)> {
+    let s = setup.connect()?;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut buf = Vec::new();
     let mut nudges = OURS..OURS;
@@ -556,7 +397,7 @@ struct Conn {
 
 fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
     let memory = Memory::new()?;
-    let (server, mut conn) = match prepare(&setup.display, &memory) {
+    let (server, mut conn) = match prepare(&setup, &memory) {
         Ok((s, g, next_id)) => (
             s,
             Some(Conn {
@@ -578,7 +419,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         Err(e) => {
             // The game matters more than its bar.
             log::warn(&format!("no title bar: {e:#}"));
-            (UnixStream::connect(&setup.display).context("connecting to the desktop")?, None)
+            (setup.connect()?, None)
         }
     };
     let ends = [client.as_raw_fd(), server.as_raw_fd()];
@@ -1381,7 +1222,7 @@ impl Conn {
 }
 
 /// The game's part of a window, before the player has chosen a size.
-fn first_window(screen: (i32, i32)) -> (i32, i32) {
+pub fn first_window(screen: (i32, i32)) -> (i32, i32) {
     (screen.0.min(1280).min(screen.0 * 4 / 5).max(320), screen.1.min(720).min(screen.1 * 4 / 5).max(180))
 }
 

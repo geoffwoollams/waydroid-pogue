@@ -6,8 +6,8 @@
 //! Everything is mounted inside the container's own mount namespace, so nothing is left
 //! mounted on the host, and the loop devices detach by themselves when Android stops.
 
-use crate::paths::{ensure_dir, Paths, Session};
-use crate::{bar, binder, gpu, loopdev, props, sandbox, setup, sys, userns, watcher};
+use crate::paths::{ensure_dir, Display, Paths, Session};
+use crate::{bar, binder, gpu, loopdev, props, sandbox, setup, sys, userns, watcher, x11};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
@@ -70,7 +70,11 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     if let Some(s) = running(paths) {
         return Ok(s);
     }
+    let display = session.display().context("there is no desktop to show games on (neither Wayland nor X11)")?;
     let ids = if sys::is_root() {
+        if display == Display::X11 {
+            bail!("on an X11 desktop this can't be run as root");
+        }
         None
     } else {
         let missing = setup::missing(session);
@@ -116,7 +120,16 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     std::fs::write(&events, b"")?;
     std::fs::set_permissions(&events, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
 
-    let gpu = gpu::detect();
+    let gpu = match display {
+        Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => match x11::card(paths)? {
+            x11::Card::Node(node) => gpu::usable(node),
+            x11::Card::None => None,
+        },
+        _ => gpu::detect(),
+    };
+    if gpu.is_none() {
+        log::info("no graphics card Android can use: drawing with the processor");
+    }
     let props_path = paths.run.join("waydroid.prop");
     std::fs::write(&props_path, props::generate(session, paths, gpu.as_ref())?)?;
     // (init ignores it if others could write to it)
@@ -138,14 +151,17 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let (err_read, err_write) = pipe()?;
     let (watcher_read, watcher_write) = std::os::unix::net::UnixStream::pair()?;
     // Android's window goes by way of the title bar. Not in Steam's game mode, where there are no
-    // windows, nor as root.
+    // windows, nor as root. On X11 there is no other way.
     let gamescope = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d == "gamescope") || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some();
-    let bar = session.wayland_socket().filter(|_| ids.is_some() && !gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0")).and_then(|_| {
+    let wanted = display == Display::X11 || (ids.is_some() && !gamescope && std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0"));
+    let bar = wanted.then(|| {
         let socket = paths.run.join("window");
         let _ = std::fs::remove_file(&socket);
         let l = std::os::unix::net::UnixListener::bind(&socket).map_err(|e| log::warn(&format!("no title bar: {e}"))).ok()?;
         Some((l, socket))
     });
+    let bar = bar.flatten();
+    let _ = std::fs::remove_file(x11::unshared(paths));
     let args = ChildArgs {
         system: if ids.is_some() { paths.rootfs().join("system") } else { system_img },
         vendor: if ids.is_some() { paths.rootfs().join("vendor") } else { vendor_img },
@@ -168,7 +184,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
-    if let (Some((listener, _)), Some(display)) = (bar, session.wayland_socket()) {
+    if let Some((listener, _)) = bar {
         bar::spawn(listener, bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
     }
 

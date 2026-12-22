@@ -35,7 +35,11 @@ computers need one thing set up first, once: when `check` lists anything under `
 
 The game's window has wine-pogue's title bar: above the game in a window, and sliding down from the top of the screen in
 full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
-`WAYDROID_POGUE_BAR=0` leaves it out.
+`WAYDROID_POGUE_BAR=0` leaves it out (on Wayland).
+
+It works on Wayland and X11 desktops alike; `check` says which it found (`display`). On X11 the game is drawn by the
+graphics card X11 uses. Where that card's memory can't be shared with X11 (NVIDIA's own driver, some older set-ups),
+Android draws with the processor, which is slower.
 
 It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
 

@@ -16,6 +16,9 @@ mod setup;
 mod sys;
 mod userns;
 mod watcher;
+mod wire;
+mod x11;
+mod x11_input;
 
 use anyhow::{bail, Context, Result};
 use paths::{Paths, Session};
@@ -173,7 +176,7 @@ fn run(args: &[String]) -> Result<i32> {
             let keep = args.iter().any(|a| a == "--keep-running");
             let was_running = container::running(&paths).is_some();
             let t0 = Instant::now();
-            let r = (|| -> Result<()> {
+            let play = || -> Result<()> {
                 let a = start(&session, &paths, Some(network), windowed)?;
                 let since = a.launch(pkg)?;
                 container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
@@ -188,7 +191,13 @@ fn run(args: &[String]) -> Result<i32> {
                     let _ = a.force_stop(pkg);
                 }
                 r
-            })();
+            };
+            let mut r = play();
+            if x11::unshared(&paths).exists() {
+                container::log::info("starting again, drawing with the processor");
+                container::stop(&paths)?;
+                r = play();
+            }
             if !was_running && !keep {
                 container::stop(&paths)?;
             }
@@ -227,10 +236,20 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
         }
     }
     let was = was.is_some();
-    container::start(session, paths, network.unwrap_or(true), windowed)?;
-    let a = android::Android::attach(paths)?;
+    let boot = || {
+        container::start(session, paths, network.unwrap_or(true), windowed)?;
+        let a = android::Android::attach(paths)?;
+        let t = if was { Duration::ZERO } else { a.wait_boot(Duration::from_secs(90))? };
+        Ok::<_, anyhow::Error>((a, t))
+    };
+    let mut booted = boot();
+    if booted.is_err() && x11::unshared(paths).exists() {
+        container::log::info("starting again, drawing with the processor");
+        container::stop(paths)?;
+        booted = boot();
+    }
+    let (a, t) = booted?;
     if !was {
-        let t = a.wait_boot(Duration::from_secs(90))?;
         container::log::info(&format!("Android booted in {} ms", t.as_millis()));
     }
     Ok(a)
@@ -247,6 +266,8 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
         "setup": if sys::is_root() { Vec::new() } else { setup::missing(session) },
         "binderfs": binder::available(),
         "gpu": gpu.as_ref().map(|g| serde_json::json!({ "node": g.render_node, "driver": g.kernel_driver })),
+        // Where games would show: "wayland", "x11" or nowhere.
+        "display": session.display().map(|d| if d == paths::Display::X11 { "x11" } else { "wayland" }),
         "wayland": session.wayland_socket(),
         "pulse": session.pulse_socket(),
         "pasta": container::which("pasta"),

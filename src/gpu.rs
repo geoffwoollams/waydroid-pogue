@@ -30,7 +30,12 @@ pub fn detect() -> Option<Gpu> {
         .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("renderD")))
         .collect();
     nodes.sort();
-    nodes.into_iter().filter_map(describe).find(|g| !UNSUPPORTED.contains(&g.kernel_driver.as_str()))
+    nodes.into_iter().find_map(usable)
+}
+
+/// The card with this node, if Android has a driver for it.
+pub fn usable(node: PathBuf) -> Option<Gpu> {
+    describe(node).filter(|g| !UNSUPPORTED.contains(&g.kernel_driver.as_str()))
 }
 
 fn describe(node: PathBuf) -> Option<Gpu> {

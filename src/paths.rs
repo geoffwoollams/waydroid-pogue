@@ -16,6 +16,27 @@ pub struct Session {
     pub wayland_display: Option<String>,
 }
 
+/// Where the player's desktop shows windows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Display {
+    Wayland(PathBuf),
+    /// As $DISPLAY says.
+    X11,
+}
+
+impl Display {
+    /// For the title bar's process, which is told of it on its command line.
+    pub fn to_arg(&self) -> &std::ffi::OsStr {
+        match self {
+            Display::Wayland(p) => p.as_os_str(),
+            Display::X11 => "x11".as_ref(),
+        }
+    }
+    pub fn from_arg(arg: &str) -> Display {
+        if arg == "x11" { Display::X11 } else { Display::Wayland(arg.into()) }
+    }
+}
+
 impl Session {
     pub fn detect() -> Result<Session> {
         let uid = ["PKEXEC_UID", "SUDO_UID"]
@@ -26,15 +47,14 @@ impl Session {
         let runtime_dir = std::env::var_os("WAYDROID_POGUE_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+        // On an X11 desktop, a Wayland one found would be another login's. (WAYDROID_POGUE_X11 is for
+        // testing X11 from a Wayland desktop.)
+        let force_x11 = std::env::var_os("WAYDROID_POGUE_X11").is_some();
+        let x11 = force_x11 || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t == "x11");
         let wayland_display = std::env::var("WAYLAND_DISPLAY")
             .ok()
-            .filter(|d| !d.is_empty())
-            .or_else(|| {
-                runtime_dir
-                    .join("wayland-0")
-                    .exists()
-                    .then(|| "wayland-0".to_string())
-            });
+            .filter(|d| !d.is_empty() && !force_x11)
+            .or_else(|| (!x11 && runtime_dir.join("wayland-0").exists()).then(|| "wayland-0".to_string()));
         Ok(Session { uid, gid, user, home, runtime_dir, wayland_display })
     }
 
@@ -42,6 +62,12 @@ impl Session {
         let d = self.wayland_display.as_ref()?;
         let p = if d.starts_with('/') { PathBuf::from(d) } else { self.runtime_dir.join(d) };
         p.exists().then_some(p)
+    }
+
+    /// The desktop: Wayland where there is a choice.
+    pub fn display(&self) -> Option<Display> {
+        let x11 = || std::env::var_os("DISPLAY").filter(|d| !d.is_empty()).map(|_| Display::X11);
+        self.wayland_socket().map(Display::Wayland).or_else(x11)
     }
 
     pub fn pulse_socket(&self) -> Option<PathBuf> {
