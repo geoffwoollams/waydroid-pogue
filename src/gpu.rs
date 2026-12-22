@@ -1,0 +1,47 @@
+//! Which GPU Android renders on.
+
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct Gpu {
+    /// /dev/dri/renderD128 ...
+    pub render_node: PathBuf,
+    pub kernel_driver: String,
+    /// Android's ro.hardware.vulkan
+    pub vulkan: Option<&'static str>,
+}
+
+/// NVIDIA's own driver has no Mesa driver Android could use.
+const UNSUPPORTED: [&str; 1] = ["nvidia"];
+
+pub fn detect() -> Option<Gpu> {
+    if let Ok(node) = std::env::var("WAYDROID_POGUE_DRM") {
+        return describe(PathBuf::from(node));
+    }
+    let mut nodes: Vec<PathBuf> = std::fs::read_dir("/dev/dri")
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.file_name().map_or(false, |n| n.to_string_lossy().starts_with("renderD")))
+        .collect();
+    nodes.sort();
+    nodes.into_iter().filter_map(describe).find(|g| !UNSUPPORTED.contains(&g.kernel_driver.as_str()))
+}
+
+fn describe(node: PathBuf) -> Option<Gpu> {
+    let name = node.file_name()?.to_string_lossy().into_owned();
+    let driver = std::fs::read_link(format!("/sys/class/drm/{name}/device/driver"))
+        .ok()?
+        .file_name()?
+        .to_string_lossy()
+        .into_owned();
+    let vulkan = match driver.as_str() {
+        "i915" | "xe" => Some("intel"),
+        "amdgpu" => Some("radeon"),
+        "panfrost" => Some("panfrost"),
+        "msm" | "msm_dpu" => Some("freedreno"),
+        "vc4" => Some("broadcom"),
+        "nouveau" => Some("nouveau"),
+        _ => None,
+    };
+    Some(Gpu { render_node: node, kernel_driver: driver, vulkan })
+}

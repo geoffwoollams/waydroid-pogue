@@ -2,6 +2,7 @@
 <!-- Framework settings for a headless game runner (a static overlay in /product/overlay). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="io.pogue.overlay.framework">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="33" />
     <application android:hasCode="false" />
     <overlay android:targetPackage="android" android:isStatic="true" android:priority="999" />
 </manifest>

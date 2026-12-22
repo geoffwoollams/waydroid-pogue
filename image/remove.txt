@@ -60,7 +60,7 @@ system/priv-app/CalendarProvider
 system/priv-app/DynamicSystemInstallationService
 
 # WebView is an optional download (installed into /data when chosen)
-#system/product/app/webview  (needs a stand-in first: system_server will not start without a WebView provider)
+system/product/app/webview
 
 # Media and fonts
 system/product/media/wallpaper
@@ -74,3 +74,58 @@ system/product/overlay/ApertureFrameworksBaseOverlay.apk
 system/product/overlay/GlimpseFrameworksBaseOverlay.apk
 system/product/overlay/Launcher3Overlay.apk
 system/product/overlay/DocumentsUIOverlay.apk
+
+# Android 13 (LineageOS 20) names
+system/system_ext/priv-app/TrebuchetQuickStep
+system/system_ext/priv-app/Provision
+system/product/priv-app/OneTimeInitializer
+system/product/priv-app/Eleven
+system/product/app/LocalContactsBackup
+system/product/overlay/TrebuchetOverlay.apk
+system/product/media/bootanimation.zip
+system/product/media/bootanimation-dark.zip
+system/app/CtsShimPrebuilt
+system/priv-app/CtsShimPrivPrebuilt
+
+# Look-and-feel overlays for the removed launcher, settings and SystemUI
+system/product/overlay/FontLato
+system/product/overlay/FontNotoSerifSource
+system/product/overlay/FontRubik
+system/product/overlay/IconPackCircularAndroid
+system/product/overlay/IconPackCircularLauncher
+system/product/overlay/IconPackCircularSettings
+system/product/overlay/IconPackCircularSystemUI
+system/product/overlay/IconPackFilledAndroid
+system/product/overlay/IconPackFilledLauncher
+system/product/overlay/IconPackFilledSettings
+system/product/overlay/IconPackFilledSystemUI
+system/product/overlay/IconPackKaiAndroid
+system/product/overlay/IconPackKaiLauncher
+system/product/overlay/IconPackKaiSettings
+system/product/overlay/IconPackKaiSystemUI
+system/product/overlay/IconPackRoundedAndroid
+system/product/overlay/IconPackRoundedLauncher
+system/product/overlay/IconPackRoundedSettings
+system/product/overlay/IconPackRoundedSystemUI
+system/product/overlay/IconPackSamAndroid
+system/product/overlay/IconPackSamLauncher
+system/product/overlay/IconPackSamSettings
+system/product/overlay/IconPackSamSystemUI
+system/product/overlay/IconPackVictorAndroid
+system/product/overlay/IconPackVictorLauncher
+system/product/overlay/IconPackVictorSettings
+system/product/overlay/IconPackVictorSystemUI
+system/product/overlay/IconShapePebble
+system/product/overlay/IconShapeRoundedRect
+system/product/overlay/IconShapeSquare
+system/product/overlay/IconShapeSquircle
+system/product/overlay/IconShapeTaperedRect
+system/product/overlay/IconShapeTeardrop
+system/product/overlay/IconShapeVessel
+system/product/overlay/LineageNavigationBarNoHint
+system/product/overlay/NavigationBarMode2Button
+system/product/overlay/NavigationBarMode3Button
+system/product/overlay/NavigationBarModeGestural
+system/product/overlay/NavigationBarModeGesturalExtraWideBack
+system/product/overlay/NavigationBarModeGesturalNarrowBack
+system/product/overlay/NavigationBarModeGesturalWideBack

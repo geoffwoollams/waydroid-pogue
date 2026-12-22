@@ -1,0 +1,107 @@
+//! Where things live, and which desktop user the runtime is working for.
+
+use anyhow::{Context, Result};
+use std::ffi::CStr;
+use std::path::PathBuf;
+
+/// The desktop user whose Wayland and sound sockets Android draws and plays through.
+/// When run through sudo or pkexec, the user who asked, not root.
+#[derive(Debug, Clone)]
+pub struct Session {
+    pub uid: u32,
+    pub gid: u32,
+    pub user: String,
+    pub home: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub wayland_display: Option<String>,
+}
+
+impl Session {
+    pub fn detect() -> Result<Session> {
+        let uid = ["PKEXEC_UID", "SUDO_UID"]
+            .iter()
+            .find_map(|v| std::env::var(v).ok()?.parse::<u32>().ok())
+            .unwrap_or_else(|| unsafe { libc::getuid() });
+        let (user, home, gid) = passwd(uid)?;
+        let runtime_dir = std::env::var_os("WAYDROID_POGUE_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("/run/user/{uid}")));
+        let wayland_display = std::env::var("WAYLAND_DISPLAY")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| {
+                runtime_dir
+                    .join("wayland-0")
+                    .exists()
+                    .then(|| "wayland-0".to_string())
+            });
+        Ok(Session { uid, gid, user, home, runtime_dir, wayland_display })
+    }
+
+    pub fn wayland_socket(&self) -> Option<PathBuf> {
+        let d = self.wayland_display.as_ref()?;
+        let p = if d.starts_with('/') { PathBuf::from(d) } else { self.runtime_dir.join(d) };
+        p.exists().then_some(p)
+    }
+
+    pub fn pulse_socket(&self) -> Option<PathBuf> {
+        let p = self.runtime_dir.join("pulse/native");
+        p.exists().then_some(p)
+    }
+}
+
+fn passwd(uid: u32) -> Result<(String, PathBuf, u32)> {
+    let mut buf = vec![0u8; 16384];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut out: *mut libc::passwd = std::ptr::null_mut();
+    let rc = unsafe {
+        libc::getpwuid_r(uid, &mut pw, buf.as_mut_ptr() as *mut libc::c_char, buf.len(), &mut out)
+    };
+    if rc != 0 || out.is_null() {
+        anyhow::bail!("no user with uid {uid}");
+    }
+    let name = unsafe { CStr::from_ptr(pw.pw_name) }.to_string_lossy().into_owned();
+    let home = unsafe { CStr::from_ptr(pw.pw_dir) }.to_string_lossy().into_owned();
+    Ok((name, PathBuf::from(home), pw.pw_gid))
+}
+
+/// Files of the runtime.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    /// ~/.local/share/waydroid-pogue
+    pub root: PathBuf,
+    /// /run/waydroid-pogue: state, binder devices, generated props
+    pub run: PathBuf,
+}
+
+impl Paths {
+    pub fn new(session: &Session) -> Paths {
+        let root = std::env::var_os("WAYDROID_POGUE_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| session.home.join(".local/share/waydroid-pogue"));
+        Paths { root, run: PathBuf::from("/run/waydroid-pogue") }
+    }
+    /// system.img and vendor.img
+    pub fn images(&self) -> PathBuf {
+        std::env::var_os("WAYDROID_POGUE_IMAGES").map(PathBuf::from).unwrap_or_else(|| self.root.join("images"))
+    }
+    /// Add-ons laid over the system image, one folder each (houdini/, ndk/, webview/ ...),
+    /// each holding root/ (laid over Android's root: root/system/lib64/...) and an optional addon.prop.
+    pub fn addons(&self) -> PathBuf {
+        self.root.join("addons")
+    }
+    /// Android's /data
+    pub fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+    pub fn state(&self) -> PathBuf {
+        self.run.join("state.json")
+    }
+    pub fn log(&self) -> PathBuf {
+        self.run.join("container.log")
+    }
+}
+
+pub fn ensure_dir(p: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))
+}

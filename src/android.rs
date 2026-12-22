@@ -1,0 +1,399 @@
+//! Talking to the running Android: commands are run inside its namespaces with Android's own
+//! tools (`cmd package`, `cmd activity`), so nothing has to run inside Android for us.
+
+use crate::container::{self, State};
+use crate::paths::Paths;
+use crate::sandbox;
+use anyhow::{bail, Context, Result};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub struct Android {
+    pub state: State,
+    exe: PathBuf,
+    paths: Paths,
+}
+
+impl Android {
+    pub fn attach(paths: &Paths) -> Result<Android> {
+        let state = container::running(paths).context("Android is not running")?;
+        Ok(Android { state, exe: std::env::current_exe()?, paths: paths.clone() })
+    }
+
+    /// A command run inside Android, as Android's root.
+    pub fn command<S: AsRef<std::ffi::OsStr>>(&self, argv: &[S]) -> Command {
+        let mut c = Command::new(&self.exe);
+        c.arg("__nsexec").arg(self.state.pid.to_string()).args(argv);
+        c
+    }
+
+    pub fn sh(&self, script: &str) -> Result<String> {
+        let out = self.command(&["/system/bin/sh", "-c", script]).stdin(Stdio::null()).output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !out.status.success() {
+            bail!("`{script}` failed: {}{}", stdout.trim(), String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(stdout)
+    }
+
+    pub fn getprop(&self, name: &str) -> Result<String> {
+        Ok(self.sh(&format!("getprop {name}"))?.trim().to_string())
+    }
+
+    pub fn wait_boot(&self, timeout: Duration) -> Result<Duration> {
+        let t0 = Instant::now();
+        while t0.elapsed() < timeout {
+            // Booted, and user 0's storage unlocked: only then can ordinary apps start.
+            let ready = self.sh("echo $(getprop sys.boot_completed)$(getprop sys.user.0.ce_available)");
+            if ready.map_or(false, |v| v.trim() == "1true") {
+                return Ok(t0.elapsed());
+            }
+            if container::running(&self.paths).is_none() {
+                bail!("Android stopped while starting; see {}", self.paths.log().display());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        bail!("Android did not finish starting within {} s", timeout.as_secs())
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Packages
+
+    /// Installs an .apk, or the split APKs and OBB files of an .xapk / .apks / .apkm bundle.
+    /// Returns the package name when it could be read.
+    pub fn install(&self, file: &Path) -> Result<Option<String>> {
+        let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "apk" => {
+                let size = std::fs::metadata(file)?.len();
+                let name = file.file_name().unwrap().to_string_lossy().into_owned();
+                self.install_session(vec![Part { name, size, open: Box::new({
+                    let f = file.to_path_buf();
+                    move || Ok(Box::new(File::open(&f)?) as Box<dyn Read>)
+                }) }])?;
+                Ok(None)
+            }
+            "xapk" | "apks" | "apkm" => self.install_bundle(file),
+            _ => bail!("{} is not an APK or an APK bundle", file.display()),
+        }
+    }
+
+    fn install_bundle(&self, file: &Path) -> Result<Option<String>> {
+        let mut zip = zip::ZipArchive::new(File::open(file)?).context("reading the bundle")?;
+        let mut package = None;
+        if let Ok(mut m) = zip.by_name("manifest.json") {
+            let mut s = String::new();
+            m.read_to_string(&mut s)?;
+            package = serde_json::from_str::<serde_json::Value>(&s)
+                .ok()
+                .and_then(|v| v.get("package_name").and_then(|p| p.as_str()).map(String::from));
+        }
+        if zip.by_name("info.json").is_err() && file.extension().map_or(false, |e| e == "apkm") {
+            // Older APKMirror bundles are encrypted.
+            log_check_encrypted(&mut zip)?;
+        }
+        let mut parts = Vec::new();
+        let mut obbs = Vec::new();
+        for i in 0..zip.len() {
+            let e = zip.by_index(i)?;
+            let name = e.name().to_string();
+            if name.ends_with(".apk") && !name.contains('/') {
+                parts.push((i, name, e.size()));
+            } else if name.starts_with("Android/obb/") && !e.is_dir() {
+                obbs.push((i, name, e.size()));
+            }
+        }
+        if parts.is_empty() {
+            bail!("no APKs in {}", file.display());
+        }
+        let path = file.to_path_buf();
+        self.install_session(
+            parts
+                .into_iter()
+                .map(|(i, name, size)| {
+                    let path = path.clone();
+                    Part {
+                        name,
+                        size,
+                        open: Box::new(move || {
+                            let mut z = zip::ZipArchive::new(File::open(&path)?)?;
+                            let mut buf = Vec::new();
+                            z.by_index(i)?.read_to_end(&mut buf)?;
+                            Ok(Box::new(std::io::Cursor::new(buf)) as Box<dyn Read>)
+                        }),
+                    }
+                })
+                .collect(),
+        )?;
+        // OBB files go through Android's shared storage, so they get its owners and permissions.
+        for (i, name, _) in obbs {
+            let dest = format!("/storage/emulated/0/{name}");
+            let dir = dest.rsplit_once('/').map(|d| d.0).unwrap_or("/storage/emulated/0");
+            let mut child = self
+                .command(&["/system/bin/sh", "-c", &format!("mkdir -p '{dir}' && cat > '{dest}'")])
+                .stdin(Stdio::piped())
+                .spawn()?;
+            std::io::copy(&mut zip.by_index(i)?, child.stdin.as_mut().unwrap())?;
+            drop(child.stdin.take());
+            if !child.wait()?.success() {
+                bail!("copying {name} failed");
+            }
+        }
+        Ok(package)
+    }
+
+    fn install_session(&self, parts: Vec<Part>) -> Result<()> {
+        let total: u64 = parts.iter().map(|p| p.size).sum();
+        // -r replace, -d allow downgrade, -t test packages, -g grant all permissions
+        // (there is no one to ask: no permission dialogs).
+        let out = self.sh(&format!("cmd package install-create -r -d -t -g -S {total}"))?;
+        let session = out
+            .split(['[', ']'])
+            .nth(1)
+            .and_then(|s| s.parse::<u64>().ok())
+            .with_context(|| format!("unexpected answer: {out}"))?;
+        let result = (|| -> Result<()> {
+            for (n, p) in parts.into_iter().enumerate() {
+                let name = format!("{n}_{}", p.name.replace(['/', ' ', '\''], "_"));
+                let mut child = self
+                    .command(&["cmd", "package", "install-write", "-S", &p.size.to_string(), &session.to_string(), &name, "-"])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()?;
+                let mut input = (p.open)()?;
+                std::io::copy(&mut input, child.stdin.as_mut().unwrap())?;
+                drop(child.stdin.take());
+                let out = child.wait_with_output()?;
+                if !out.status.success() {
+                    bail!("writing {}: {}", p.name, String::from_utf8_lossy(&out.stdout));
+                }
+            }
+            let out = self.sh(&format!("cmd package install-commit {session}"))?;
+            if !out.contains("Success") {
+                bail!("install failed: {}", out.trim());
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = self.sh(&format!("cmd package install-abandon {session}"));
+        }
+        result
+    }
+
+    pub fn uninstall(&self, package: &str) -> Result<()> {
+        check_package_name(package)?;
+        let out = self.sh(&format!("cmd package uninstall {package}"))?;
+        if !out.contains("Success") {
+            bail!("{}", out.trim());
+        }
+        Ok(())
+    }
+
+    /// Third-party packages with their versions and launchable activity.
+    pub fn list(&self) -> Result<Vec<serde_json::Value>> {
+        let out = self.sh("cmd package list packages -3 --show-versioncode")?;
+        let mut v = Vec::new();
+        for line in out.lines() {
+            let Some(rest) = line.strip_prefix("package:") else { continue };
+            let (pkg, ver) = rest.split_once(" versionCode:").unwrap_or((rest, ""));
+            v.push(serde_json::json!({ "package": pkg.trim(), "versionCode": ver.trim() }));
+        }
+        Ok(v)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Running a game
+
+    pub fn launch_activity(&self, package: &str) -> Result<String> {
+        check_package_name(package)?;
+        let out = self.sh(&format!("cmd package resolve-activity --brief -c android.intent.category.LAUNCHER {package}"))?;
+        let component = out.lines().map(str::trim).filter(|l| l.contains('/')).last().map(String::from);
+        component.with_context(|| format!("{package} has nothing to launch (is it installed?)"))
+    }
+
+    /// Starts the app and makes sure it is in front. Returns when it was last asked to start
+    /// (uptime_ms), for wait_game_end.
+    pub fn launch(&self, package: &str) -> Result<u64> {
+        let component = self.launch_activity(package)?;
+        // Home already behind something (the game, left running): nothing to wait for.
+        let home_behind = matches!(self.home_events().last(), Some(('P', _)));
+        let mut since = Self::uptime_ms();
+        for attempt in 0..4 {
+            since = Self::uptime_ms();
+            // The display driver opens a window only for the apps named here (Waydroid's
+            // "single window" mode: the app fills one window; nothing else is ever shown).
+            let out = self.sh(&format!("setprop waydroid.active_apps {package} && cmd activity start-activity -n {component}"))?;
+            if out.contains("Error") {
+                bail!("{}", out.trim());
+            }
+            if home_behind {
+                return Ok(since);
+            }
+            // Just after Android starts, it can bring home back to the front a moment
+            // later, leaving the game behind it; ask again until the game stays in front:
+            // home paused after our request and has not come back within 300 ms.
+            let deadline = Instant::now() + Duration::from_millis(2000);
+            let mut paused_at: Option<Instant> = None;
+            while Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(40));
+                match self.home_events().iter().rev().find(|(_, t)| *t >= since) {
+                    Some(('P', _)) => {
+                        let at = *paused_at.get_or_insert_with(Instant::now);
+                        if at.elapsed() >= Duration::from_millis(300) {
+                            return Ok(since);
+                        }
+                    }
+                    Some(_) => break, // home came back: ask again
+                    None => {}
+                }
+            }
+            if attempt < 3 {
+                container::log::info("the game is not in front yet; asking again");
+            }
+        }
+        Ok(since)
+    }
+
+    /// Closes the game's window (when Android keeps running).
+    pub fn hide(&self) -> Result<()> {
+        self.sh("setprop waydroid.active_apps none").map(|_| ())
+    }
+
+    pub fn force_stop(&self, package: &str) -> Result<()> {
+        check_package_name(package)?;
+        self.sh(&format!("cmd activity force-stop {package}")).map(|_| ())
+    }
+
+    /// Now, on Android's uptime clock (the host's CLOCK_MONOTONIC), in ms.
+    pub fn uptime_ms() -> u64 {
+        let mut ts: libc::timespec = unsafe { std::mem::zeroed() };
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        ts.tv_sec as u64 * 1000 + ts.tv_nsec as u64 / 1_000_000
+    }
+
+    /// PogueHome's notes: ('P', t) when it went behind something, ('R', t) when it came back.
+    fn home_events(&self) -> Vec<(char, u64)> {
+        std::fs::read_to_string(self.paths.data().join("pogue/home"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| {
+                let (k, t) = l.split_once(' ')?;
+                Some((k.chars().next()?, t.trim().parse().ok()?))
+            })
+            .collect()
+    }
+
+    /// Waits until the game is over: its processes are gone, or the (blank) home screen came
+    /// back to the front after the game had taken it, which is what Android does when the
+    /// game's last activity ends. `since` is when the launch was asked for (uptime_ms).
+    pub fn wait_game_end(&self, package: &str, since: u64) -> Result<()> {
+        let mut seen = false;
+        let t0 = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(200));
+            if container::running(&self.paths).is_none() {
+                container::log::info("Android stopped");
+                return Ok(());
+            }
+            let alive = !self.game_pids(package).is_empty();
+            seen |= alive;
+            if seen && !alive {
+                container::log::info(&format!("{package} is no longer running"));
+                return Ok(());
+            }
+            if !seen && t0.elapsed() > Duration::from_secs(30) {
+                bail!("{package} did not start");
+            }
+            if seen {
+                let ev = self.home_events();
+                // Home went behind the game after the launch, then came back at least
+                // half a second later (Android settles home twice as it finishes starting).
+                if let Some(&(_, paused)) = ev.iter().find(|(k, t)| *k == 'P' && *t >= since) {
+                    if ev.iter().any(|(k, t)| *k == 'R' && *t > paused + 500) {
+                        container::log::info(&format!("{package} closed (home screen in front)"));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Host PIDs of the package's processes inside this Android.
+    pub fn game_pids(&self, package: &str) -> Vec<i32> {
+        let Ok(ns) = std::fs::read_link(format!("/proc/{}/ns/pid", self.state.pid)) else { return vec![] };
+        let mut pids = Vec::new();
+        let Ok(dir) = std::fs::read_dir("/proc") else { return pids };
+        for e in dir.filter_map(|e| e.ok()) {
+            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
+            let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
+            let name = cmd.split(|&b| b == 0).next().unwrap_or(&[]);
+            let name = String::from_utf8_lossy(name);
+            if (name == package || name.starts_with(&format!("{package}:")))
+                && std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok().as_ref() == Some(&ns)
+            {
+                pids.push(pid);
+            }
+        }
+        pids
+    }
+}
+
+struct Part {
+    name: String,
+    size: u64,
+    open: Box<dyn Fn() -> Result<Box<dyn Read>>>,
+}
+
+fn log_check_encrypted(zip: &mut zip::ZipArchive<File>) -> Result<()> {
+    if zip.file_names().any(|n| n.ends_with(".apk")) {
+        return Ok(());
+    }
+    bail!("this .apkm bundle is encrypted; export it as an .apks or .xapk instead")
+}
+
+pub fn check_package_name(p: &str) -> Result<()> {
+    if p.is_empty() || !p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_') {
+        bail!("not a package name: {p}");
+    }
+    Ok(())
+}
+
+/// `waydroid-pogue __nsexec PID ARGV...`: enter Android's namespaces and cgroup,
+/// then run ARGV there with Android's environment and limits.
+pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
+    use std::os::fd::AsRawFd;
+    if argv.is_empty() {
+        bail!("nothing to run");
+    }
+    let env: Vec<(String, String)> = std::fs::read(format!("/proc/{pid}/environ"))
+        .unwrap_or_default()
+        .split(|&b| b == 0)
+        .filter_map(|kv| {
+            let s = String::from_utf8_lossy(kv);
+            let (k, v) = s.split_once('=')?;
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect();
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .open("/sys/fs/cgroup/waydroid-pogue/cgroup.procs")
+        .and_then(|mut f| f.write_all(std::process::id().to_string().as_bytes()));
+    let mut fds = Vec::new();
+    for ns in ["cgroup", "ipc", "uts", "net", "pid", "mnt"] {
+        fds.push((ns, File::open(format!("/proc/{pid}/ns/{ns}")).with_context(|| format!("opening {ns} namespace"))?));
+    }
+    for (ns, f) in &fds {
+        crate::sys::check(unsafe { libc::setns(f.as_raw_fd(), 0) }, &format!("entering {ns} namespace"))?;
+    }
+    sandbox::apply()?;
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).env_clear().envs(env);
+    if !cmd.get_envs().any(|(k, _)| k == "PATH") {
+        cmd.env("PATH", "/product/bin:/apex/com.android.runtime/bin:/apex/com.android.art/bin:/system_ext/bin:/system/bin:/system/xbin:/odm/bin:/vendor/bin:/vendor/xbin");
+    }
+    let status = cmd.status().with_context(|| format!("running {}", argv[0]))?;
+    Ok(status.code().unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)))
+}

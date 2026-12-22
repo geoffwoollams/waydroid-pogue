@@ -1,0 +1,61 @@
+//! /vendor/waydroid.prop: what Waydroid's Android side reads about the host.
+
+use crate::gpu::Gpu;
+use crate::paths::{Paths, Session};
+use anyhow::Result;
+use std::fmt::Write;
+
+pub const XDG_RUNTIME_DIR: &str = "/run/xdg";
+pub const WAYLAND_DISPLAY: &str = "wayland-0";
+
+pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<String> {
+    let mut p = String::new();
+    let mut set = |k: &str, v: &str| {
+        let _ = writeln!(p, "{k}={v}");
+    };
+    set("sys.use_memfd", "true");
+    set("ro.adb.secure", "1");
+    set("ro.debuggable", "0");
+    set("ro.vndk.lite", "true");
+    set("debug.stagefright.ccodec", "0");
+    set("ro.hardware.camera", "v4l2");
+    set("ro.opengles.version", "196610");
+    match gpu {
+        Some(g) => {
+            set("ro.hardware.gralloc", "gbm");
+            set("ro.hardware.egl", "mesa");
+            set("gralloc.gbm.device", &g.render_node.to_string_lossy());
+            if let Some(v) = g.vulkan {
+                set("ro.hardware.vulkan", v);
+            }
+        }
+        None => {
+            // Software rendering (slow): no usable GPU
+            set("ro.hardware.gralloc", "default");
+            set("ro.hardware.egl", "swiftshader");
+        }
+    }
+    set("waydroid.host.user", &session.user);
+    set("waydroid.host.uid", &session.uid.to_string());
+    set("waydroid.host.gid", &session.gid.to_string());
+    set("waydroid.host_data_path", &paths.data().to_string_lossy());
+    set("waydroid.background_start", "true");
+    set("waydroid.xdg_runtime_dir", XDG_RUNTIME_DIR);
+    set("waydroid.pulse_runtime_path", &format!("{XDG_RUNTIME_DIR}/pulse"));
+    set("waydroid.wayland_display", WAYLAND_DISPLAY);
+    set("waydroid.stub_sensors_hal", "1");
+
+    // Add-ons (an ARM translator, WebView ...) bring their own properties.
+    if let Ok(dir) = std::fs::read_dir(paths.addons()) {
+        let mut addons: Vec<_> = dir.filter_map(|e| e.ok()).collect();
+        addons.sort_by_key(|e| e.file_name());
+        for a in addons {
+            if let Ok(s) = std::fs::read_to_string(a.path().join("addon.prop")) {
+                for line in s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+                    let _ = writeln!(p, "{line}");
+                }
+            }
+        }
+    }
+    Ok(p)
+}
