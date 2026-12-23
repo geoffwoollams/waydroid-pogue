@@ -11,7 +11,7 @@ wine-pogue's, by controller, keyboard, mouse and touch, in 15 languages.
   the picture in a window, and slides down in full screen when the pointer is at the top or on a swipe down from there. In
   Steam's game mode it is left out.
 
-It draws into plain pixels, so it works with any graphics API. [DESIGN.md](DESIGN.md) says how and why.
+It draws into plain pixels, so it works with any graphics API.
 
 ## Try it
 

@@ -16,8 +16,6 @@ alike, with the same title bar, full screen, mouse, keyboard and touch.
 **It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
 and what time it is. Only the games use the network.
 
-[DESIGN.md](DESIGN.md) explains how it all works and why.
-
 |                                       |                                                      |
 |---------------------------------------|------------------------------------------------------|
 | Android ready, from cold              | about 1.4 s (stock Waydroid: 14–21 s)                |
@@ -43,7 +41,8 @@ waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 
 `waydroid-pogue` with no arguments lists every command. It runs as the player, without root. Some
 computers need one thing set up first, once: when `check` lists anything under `setup`, run
-`sudo waydroid-pogue setup` (or through pkexec). [DESIGN.md](DESIGN.md#without-root) says what that changes.
+`sudo waydroid-pogue setup` (or through pkexec). It adds only what is missing: loading the `binder` module
+at start, a range of user ids in `/etc/subuid` and `/etc/subgid`, an AppArmor profile for this program, and a udev rule for the graphics card.
 
 The game's window has wine-pogue's title bar: above the game in a window, and sliding down from the top of the screen in
 full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
@@ -96,6 +95,18 @@ and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
 ARM64 computers have downloads of their own: the names that end in `/arm64`.
 
 To play, Pogue runs `waydroid-pogue launch <package>` and waits for it to return.
+
+## Building it
+
+```
+image/build.sh   <system.img> <vendor.img> <out>              # the trimmed images, for either kind of computer
+image/addons.sh  <x86_64 system.img> <arm64 system.img> <out> # webview.zip, webview-arm64.zip, icu70-arm.zip
+scripts/build-arm64.sh <out>                                  # the ARM64 runtime and pasta, in a container
+scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> <arm64 vendor.img>
+```
+
+These take Waydroid's official LineageOS 20 images, unzipped: VANILLA system and MAINLINE vendor, for x86_64 and arm64, all of the same date.
+`cargo build --release` builds the runtime alone.
 
 ## Licences
 

@@ -1,4 +1,4 @@
-//! An in-game menu and a title bar for programs that show one game. See DESIGN.md.
+//! An in-game menu and a title bar for programs that show one game.
 
 pub mod bar;
 mod capi;
