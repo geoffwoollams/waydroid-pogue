@@ -23,7 +23,7 @@ and what time it is. Only the games use the network.
 | Android ready, from cold              | about 1.4 s (stock Waydroid: 14–21 s)                |
 | Game in front, Android already running | about 0.5 s                                          |
 | Stop                                  | about 0.03 s                                         |
-| Download                              | 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation |
+| Download                              | 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation (ARM64: 366 MB, plus 133 MB for WebView) |
 | On disk                               | 1.3 GB unpacked, plus game data                      |
 
 Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu about 4 s after a cold
@@ -61,7 +61,8 @@ Android draws with the processor, which is slower.
 
 On ARM64 computers ARM games run as they are, with no translator. Two kinds can't run Android 13: those whose Linux kernel
 has memory pages larger than 4 KiB (Apple's, and the Raspberry Pi 5's usual kernel), and those that only run 64-bit programs.
-`check` says so under `unsupported`: `page-size` or `no-32-bit`. The ARM64 version hasn't been tried on a real ARM computer yet.
+`check` says so under `unsupported`: `page-size` or `no-32-bit`. The kernel needs binderfs
+too, which Debian's own doesn't have. The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
 
 It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
 
