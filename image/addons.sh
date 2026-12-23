@@ -6,6 +6,7 @@
 # Writes:
 #   webview.zip     the WebView taken out of our image (Pogue always adds it: some games
 #                   show web pages, e.g. sign-in or news screens)
+#   webview-arm64.zip  the same, for ARM64 computers
 #   icu70-arm.zip   ARM builds of Android 13's ICU libraries. libhoudini's archive carries
 #                   newer ones (ICU 72) that crash on Android 13; added after it:
 #                   `addon add houdini houdini.zip icu70-arm.zip`
@@ -15,16 +16,19 @@ mkdir -p "$out"
 work=$(mktemp -d)
 cleanup() { sudo umount "$work/x86" "$work/arm" 2>/dev/null || true; rm -rf "$work"; }
 trap cleanup EXIT
-mkdir "$work/x86" "$work/arm" "$work/webview" "$work/icu"
+mkdir "$work/x86" "$work/arm" "$work/icu"
 sudo mount -o loop,ro "$x86" "$work/x86"
 sudo mount -o loop,ro "$arm" "$work/arm"
 
-w="$work/webview/root/system/product/app/webview"
-mkdir -p "$w"
-cp "$work/x86/system/product/app/webview/webview.apk" "$w/"
-# zip -X: no extra file attributes; fixed times so the same input gives the same file.
-find "$work/webview" -exec touch -h -d @0 {} +
-(cd "$work/webview" && rm -f "$out/webview.zip" && zip -qrX9 "$out/webview.zip" root)
+for v in x86:webview arm:webview-arm64; do
+  name=${v#*:}
+  w="$work/$name/root/system/product/app/webview"
+  mkdir -p "$w"
+  cp "$work/${v%:*}/system/product/app/webview/webview.apk" "$w/"
+  # zip -X: no extra file attributes; fixed times so the same input gives the same file.
+  find "$work/$name" -exec touch -h -d @0 {} +
+  (cd "$work/$name" && rm -f "$out/$name.zip" && zip -qrX9 "$out/$name.zip" root)
+done
 
 for lib in lib lib64; do
   arch=arm; [ $lib = lib64 ] && arch=arm64

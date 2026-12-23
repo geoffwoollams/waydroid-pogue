@@ -1,14 +1,14 @@
 #!/bin/bash
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
-# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, zip, xz, gcc, cargo.
-# usage: scripts/release.sh <tag> <x86_64 system.img> <vendor.img> <arm64 system.img>
-#   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: x86_64 VANILLA
-#   system, x86_64 MAINLINE vendor, and arm64 VANILLA system of the same build date (only
-#   its ICU libraries are used).
+# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, zip, xz, gcc, cargo,
+# and docker for the ARM64 runtime.
+# usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> <arm64 vendor.img>
+#   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
+#   kinds of computer, all of the same build date.
 # Then publish dist/<tag>/* as the GitHub release <tag> and commit downloads_waydroid.txt.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-tag=$1 system=$2 vendor=$3 arm=$4
+tag=$1 system=$2 vendor=$3 arm_system=$4 arm_vendor=$5
 out="$repo/dist/$tag"
 mkdir -p "$out"
 work=$(mktemp -d)
@@ -25,22 +25,31 @@ make -C "$work/passt" static VERSION="$passt" >/dev/null
 
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
-mkdir "$work/runtime"
-cp "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/runtime/"
-cp "$work/passt/passt" "$work/runtime/pasta"   # pasta mode by its name
-cp "$repo/LICENSE" "$repo/NOTICE" "$repo/THIRD-PARTY.md" "$work/runtime/"
-cp -r "$repo/licenses" "$work/runtime/"
-cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$work/runtime/licenses/pasta-GPL-2.0-or-later.txt"
-python3 "$repo/scripts/crate-licenses.py" "$work/runtime/licenses/rust"
-mkdir "$work/runtime/licenses/pogue-overlay"
-cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$work/runtime/licenses/pogue-overlay/"
-printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$work/runtime/NOTICE"
-tar -C "$work/runtime" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-x86_64.tar.xz" .
+"$repo/scripts/build-arm64.sh" "$work/arm64"
+
+bundle() { # ARCHITECTURE RUNTIME PASTA
+  local d="$work/runtime-$1"
+  mkdir "$d"
+  cp "$2" "$d/waydroid-pogue"
+  cp "$3" "$d/pasta"   # pasta mode by its name
+  cp "$repo/LICENSE" "$repo/NOTICE" "$repo/THIRD-PARTY.md" "$d/"
+  cp -r "$repo/licenses" "$d/"
+  cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$d/licenses/pasta-GPL-2.0-or-later.txt"
+  python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
+  mkdir "$d/licenses/pogue-overlay"
+  cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
+  printf 'pasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" > "$d/NOTICE"
+  tar -C "$d" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-$1.tar.xz" .
+}
+bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt"
+bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta"
 
 "$repo/scripts/sources.sh" "$out"
 "$repo/image/build.sh" "$system" "$vendor" "$work/image"
 mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
-"$repo/image/addons.sh" "$system" "$arm" "$out"
+"$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
+for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
+"$repo/image/addons.sh" "$system" "$arm_system" "$out"
 
 base="https://github.com/geoffwoollams/waydroid-pogue/releases/download/$tag"
 line() { echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
@@ -50,6 +59,10 @@ line() { echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
   line runtime "$tag" waydroid-pogue-x86_64.tar.xz
   line system "$tag" system.img.xz
   line vendor "$tag" vendor.img.xz
+  line runtime/arm64 "$tag" waydroid-pogue-aarch64.tar.xz
+  line system/arm64 "$tag" system-arm64.img.xz
+  line vendor/arm64 "$tag" vendor-arm64.img.xz
+  line addon/webview/arm64 "$tag" webview-arm64.zip
   line addon/icu70-arm "$tag" icu70-arm.zip
   line addon/webview "$tag" webview.zip
   grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"

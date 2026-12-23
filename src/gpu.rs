@@ -19,6 +19,7 @@ impl Gpu {
 
 /// NVIDIA's own driver has no Mesa driver Android could use.
 const UNSUPPORTED: [&str; 1] = ["nvidia"];
+const ARM: bool = cfg!(target_arch = "aarch64");
 
 pub fn detect() -> Option<Gpu> {
     if let Ok(node) = std::env::var("WAYDROID_POGUE_DRM") {
@@ -48,6 +49,10 @@ fn describe(node: PathBuf) -> Option<Gpu> {
     let vulkan = match driver.as_str() {
         "i915" | "xe" => Some("intel"),
         "amdgpu" => Some("radeon"),
+        // ARM computers' own (only the ARM64 image has these drivers)
+        "v3d" if ARM => Some("broadcom"),
+        "panfrost" | "panthor" if ARM => Some("panfrost"),
+        d if ARM && d.starts_with("msm") => Some("freedreno"),
         _ => None,
     };
     Some(Gpu { render_node: node, kernel_driver: driver, vulkan })

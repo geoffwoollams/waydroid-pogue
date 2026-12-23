@@ -197,3 +197,14 @@ pub fn unpack(image: &Path, dest: &Path) -> Result<()> {
     let root = img.inode(img.u16(1024 + 14)? as u64)?;
     img.unpack(&root, dest, 0)
 }
+
+#[cfg(test)]
+mod tests {
+    /// As root: IMAGE=system.img DEST=folder <test program> --ignored a_whole_image
+    #[test]
+    #[ignore = "needs an image, and root for its owners"]
+    fn a_whole_image() {
+        let from = |name| std::path::PathBuf::from(std::env::var_os(name).expect(name));
+        super::unpack(&from("IMAGE"), &from("DEST")).unwrap();
+    }
+}

@@ -50,13 +50,16 @@ fn known_props(name: &str) -> Option<String> {
     }
 }
 
-/// Which translator suits this CPU: "ndk" on AMD, "houdini" otherwise.
-pub fn translator_for_cpu() -> &'static str {
+/// Which translator suits this CPU: "ndk" on AMD, "houdini" on others, none on ARM, which runs the games as they are.
+pub fn translator_for_cpu() -> Option<&'static str> {
+    if cfg!(target_arch = "aarch64") {
+        return None;
+    }
     let info = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
     if info.lines().any(|l| l.starts_with("vendor_id") && l.contains("AuthenticAMD")) {
-        "ndk"
+        Some("ndk")
     } else {
-        "houdini"
+        Some("houdini")
     }
 }
 
@@ -130,6 +133,9 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
 /// next start of Android.
 pub fn add(paths: &Paths, name: &str, zips: &[PathBuf]) -> Result<()> {
     check_name(name)?;
+    if cfg!(target_arch = "aarch64") && known_props(name).is_some() {
+        bail!("add-on {name}: ARM computers run ARM games without a translator");
+    }
     if zips.is_empty() {
         bail!("add-on {name}: no files given");
     }

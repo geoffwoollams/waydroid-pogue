@@ -32,7 +32,7 @@ launch.
 ## Using it
 
 ```
-waydroid-pogue check                       # what this machine supports, which ARM translator it needs
+waydroid-pogue check                       # what this machine supports, which ARM translator it needs (if any)
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
 waydroid-pogue apps                        # the installed games, names and icons (JSON), without starting Android
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
@@ -59,6 +59,10 @@ Controllers only work in the menu: they don't reach the games yet.
 graphics card X11 uses. Where that card's memory can't be shared with X11 (NVIDIA's own driver, some older set-ups),
 Android draws with the processor, which is slower.
 
+On ARM64 computers ARM games run as they are, with no translator. Two kinds can't run Android 13: those whose Linux kernel
+has memory pages larger than 4 KiB (Apple's, and the Raspberry Pi 5's usual kernel), and those that only run 64-bit programs.
+`check` says so under `unsupported`: `page-size` or `no-32-bit`. The ARM64 version hasn't been tried on a real ARM computer yet.
+
 It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
 
 Files live in `~/.local/share/waydroid-pogue/`:
@@ -80,13 +84,15 @@ Nothing is downloaded until the first time someone adds an Android game. Pogue t
 and fetches what [`downloads_waydroid.txt`](downloads_waydroid.txt) lists:
 1. the runtime;
 2. the two images, unpacked into `images/`;
-3. the ARM translator `check` names:
+3. the ARM translator `check` names (none on ARM64):
    - `ndk` on AMD CPUs;
    - otherwise `houdini` together with `icu70-arm`;
 4. WebView, Android's web browser part: many games crash without it, above all those with ads.
 
    Pogue hands the translator and WebView to `addon add`. The file uses the same format as wine-pogue's `downloads.txt`, so the
    same reader and `make-offline.sh` handle it.
+
+ARM64 computers have downloads of their own: the names that end in `/arm64`.
 
 To play, Pogue runs `waydroid-pogue launch <package>` and waits for it to return.
 

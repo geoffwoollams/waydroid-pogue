@@ -5,6 +5,8 @@
 #   name       runtime     waydroid-pogue and pasta (tar.xz): unpack anywhere, run waydroid-pogue
 #              system      Android 13 system image (xz): unpack to ~/.local/share/waydroid-pogue/images/system.img
 #              vendor      its vendor image, likewise images/vendor.img
+#              <name>/arm64  the same for ARM64 computers (runtime, system, vendor and addon/webview; they need no
+#                            translator). The names without it are for x86_64.
 #              addon/<a>   ZIPs for `waydroid-pogue addon add <a> <zip>...`; which ones (`waydroid-pogue check` says):
 #                            ARM translation, for ARM-only games (most):
 #                              AMD CPUs:   addon/ndk                  -> addon add ndk <ndk zip>

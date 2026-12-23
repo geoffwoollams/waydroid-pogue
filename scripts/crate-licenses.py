@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Copy the licence texts of the Rust libraries in the runtime into <out dir>/<name>-<version>/."""
+"""Copy the licence texts of the Rust libraries in the runtime into <out dir>/<name>-<version>/.
+usage: crate-licenses.py <out dir> [target]"""
 import json, pathlib, shutil, subprocess, sys
 
 repo = pathlib.Path(__file__).resolve().parent.parent
 out = pathlib.Path(sys.argv[1])
-target = "x86_64-unknown-linux-gnu"
+target = sys.argv[2] if len(sys.argv) > 2 else "x86_64-unknown-linux-gnu"
 tree = subprocess.run(["cargo", "tree", "-e", "normal", "--target", target, "--prefix", "none", "--format", "{p}"],
                       cwd=repo, check=True, capture_output=True, text=True).stdout
 used = {tuple(line.split()[:2]) for line in tree.splitlines() if line}

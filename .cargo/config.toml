@@ -7,6 +7,10 @@ target = "x86_64-unknown-linux-gnu"
 [target.x86_64-unknown-linux-gnu]
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# (with --target aarch64-unknown-linux-gnu)
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+crt-static"]
+
 # The libraries are in the repository (upstream.txt), so nothing is downloaded
 [source.crates-io]
 replace-with = "upstream"

@@ -282,7 +282,9 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
         "pasta": container::which("pasta"),
         "images": images,
         "data": paths.data(),
-        // The ARM translator for this CPU (ndk's licence allows AMD CPUs only).
+        // Why Android can't run on this computer at all, if so: "page-size" or "no-32-bit" (both only on ARM).
+        "unsupported": setup::unsupported().map(|(code, _)| code),
+        // The ARM translator for this CPU (ndk's licence allows AMD CPUs only); none on ARM.
         "translator": addon::translator_for_cpu(),
         "addons": addon::list(paths),
     });

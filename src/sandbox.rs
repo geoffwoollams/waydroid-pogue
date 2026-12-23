@@ -35,6 +35,14 @@ const KEEP: [u32; 24] = [
 
 const AUDIT_ARCH_X86_64: u32 = 0xC000_003E;
 const AUDIT_ARCH_I386: u32 = 0x4000_0003;
+const AUDIT_ARCH_AARCH64: u32 = 0xC000_00B7;
+const AUDIT_ARCH_ARM: u32 = 0x4000_0028;
+/// The kinds of programs that run in Android here: 64-bit and 32-bit ones.
+const ARCHES: [u32; 2] = if cfg!(target_arch = "aarch64") {
+    [AUDIT_ARCH_AARCH64, AUDIT_ARCH_ARM]
+} else {
+    [AUDIT_ARCH_X86_64, AUDIT_ARCH_I386]
+};
 const RET_ALLOW: u32 = 0x7FFF_0000;
 const RET_ERRNO: u32 = 0x0005_0000;
 const X32_BIT: u32 = 0x4000_0000;
@@ -60,6 +68,23 @@ fn rules(arch: u32) -> &'static [(u32, u32)] {
             (124, 0), (343, 0), (405, 0),             // adjtimex, clock_adjtime, clock_adjtime64
             (264, 0), (404, 0), (79, 0), (25, 0),     // clock_settime(64), settimeofday, stime
             (286, 0), (287, 0), (288, 0),             // add_key, request_key, keyctl
+            (87, 0), (115, 0),                        // swapon, swapoff
+        ],
+        AUDIT_ARCH_AARCH64 => &[
+            (105, EPERM), (106, EPERM), (273, EPERM), // init_module, delete_module, finit_module
+            (104, EPERM), (294, EPERM),               // kexec_load, kexec_file_load
+            (265, ENOSYS),                            // open_by_handle_at
+            (171, 0), (266, 0), (112, 0), (170, 0),   // adjtimex, clock_adjtime, clock_settime, settimeofday
+            (217, 0), (218, 0), (219, 0),             // add_key, request_key, keyctl
+            (224, 0), (225, 0),                       // swapon, swapoff
+        ],
+        AUDIT_ARCH_ARM => &[
+            (128, EPERM), (129, EPERM), (379, EPERM), // init_module, delete_module, finit_module
+            (347, EPERM), (401, EPERM), (149, EPERM), // kexec_load, kexec_file_load, _sysctl
+            (371, ENOSYS),                            // open_by_handle_at
+            (124, 0), (372, 0), (405, 0),             // adjtimex, clock_adjtime, clock_adjtime64
+            (262, 0), (404, 0), (79, 0),              // clock_settime(64), settimeofday
+            (309, 0), (310, 0), (311, 0),             // add_key, request_key, keyctl
             (87, 0), (115, 0),                        // swapon, swapoff
         ],
         _ => &[],
@@ -118,6 +143,29 @@ fn rootless_rules(arch: u32) -> &'static [Rule] {
             (14, &[(1, libc::S_IFMT, DEVICE)], DONE),  // mknod
             (297, &[(2, libc::S_IFMT, DEVICE)], DONE), // mknodat
         ],
+        AUDIT_ARCH_AARCH64 => &[
+            (280, BPF_OPEN, WATCHER),
+            (280, BPF_READ, NO_ENTRY),
+            (280, BPF_WRITE, DONE),
+            (280, &[], REFUSED),
+            (140, &[], DONE),                                      // setpriority
+            (164, &[(0, !0, PRIORITY_LIMITS)], DONE),              // setrlimit
+            (261, &[(1, !0, PRIORITY_LIMITS)], DONE),              // prlimit64
+            (33, &[(2, libc::S_IFMT, DEVICE)], DONE),              // mknodat
+            (208, &[(1, !0, SOCKET), (2, !0, FORCE_BUFFER)], DONE), // setsockopt
+        ],
+        AUDIT_ARCH_ARM => &[
+            (386, BPF_OPEN, WATCHER),
+            (386, BPF_READ, NO_ENTRY),
+            (386, BPF_WRITE, DONE),
+            (386, &[], REFUSED),
+            (97, &[], DONE),                                       // setpriority
+            (75, &[(0, !0, PRIORITY_LIMITS)], DONE),               // setrlimit
+            (369, &[(1, !0, PRIORITY_LIMITS)], DONE),              // prlimit64
+            (14, &[(1, libc::S_IFMT, DEVICE)], DONE),              // mknod
+            (324, &[(2, libc::S_IFMT, DEVICE)], DONE),             // mknodat
+            (294, &[(1, !0, SOCKET), (2, !0, FORCE_BUFFER)], DONE), // setsockopt
+        ],
         _ => &[],
     }
 }
@@ -129,10 +177,10 @@ fn jump(code: u16, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
 }
 
-/// A seccomp program that checks the architecture (64- and 32-bit x86 processes both
+/// A seccomp program that checks the architecture (64- and 32-bit processes both
 /// run in Android), then applies that architecture's rules. Anything else is allowed.
 /// `watched`: Android itself, with a watcher; otherwise a command run inside it.
-fn program(watched: bool) -> Vec<libc::sock_filter> {
+fn program(watched: bool, arches: [u32; 2]) -> Vec<libc::sock_filter> {
     const LD_W_ABS: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
     const JEQ: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
     const JGE: u16 = (libc::BPF_JMP | libc::BPF_JGE | libc::BPF_K) as u16;
@@ -142,7 +190,7 @@ fn program(watched: bool) -> Vec<libc::sock_filter> {
     const FAIL: u8 = 255; // filled in below
 
     let mut blocks: Vec<(u32, Vec<libc::sock_filter>)> = Vec::new();
-    for arch in [AUDIT_ARCH_X86_64, AUDIT_ARCH_I386] {
+    for arch in arches {
         let mut b = vec![stmt(LD_W_ABS, 0)]; // seccomp_data.nr
         if arch == AUDIT_ARCH_X86_64 {
             // x32 system calls: refuse them all rather than check each again
@@ -210,7 +258,7 @@ pub fn apply(watched: bool) -> Result<Option<OwnedFd>> {
         }
     }
     crate::sys::check(unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) }, "no_new_privs")?;
-    let prog = program(watched);
+    let prog = program(watched, ARCHES);
     let fprog = libc::sock_fprog { len: prog.len() as u16, filter: prog.as_ptr() as *mut libc::sock_filter };
     let flags = if watched { libc::SECCOMP_FILTER_FLAG_NEW_LISTENER } else { 0 };
     let fd = unsafe { libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, flags, &fprog) } as libc::c_int;
@@ -224,7 +272,8 @@ mod tests {
 
     /// Runs the filter as the kernel would.
     fn answer(watched: bool, arch: u32, nr: u32, args: [u32; 6]) -> u32 {
-        let prog = program(watched);
+        let arm = [AUDIT_ARCH_AARCH64, AUDIT_ARCH_ARM];
+        let prog = program(watched, if arm.contains(&arch) { arm } else { [AUDIT_ARCH_X86_64, AUDIT_ARCH_I386] });
         let (mut a, mut pc) = (0, 0);
         loop {
             let i = prog[pc];
@@ -261,5 +310,23 @@ mod tests {
         assert_eq!(answer(true, AUDIT_ARCH_I386, 357, [7, 0, 0, 0, 0, 0]), WATCHER);
         assert_eq!(answer(true, AUDIT_ARCH_I386, 128, [0; 6]), REFUSED);
         assert_eq!(answer(false, AUDIT_ARCH_X86_64, 321, [7, 0, 0, 0, 0, 0]), REFUSED);
+    }
+    #[test]
+    fn filter_arm() {
+        let a = |nr, args| answer(true, AUDIT_ARCH_AARCH64, nr, args);
+        assert_eq!(a(33, [0, 0, libc::S_IFCHR | 0o600, 0, 0, 0]), DONE);
+        assert_eq!(a(33, [0, 0, libc::S_IFIFO | 0o600, 0, 0, 0]), RET_ALLOW);
+        assert_eq!(a(208, [5, 1, 33, 0, 0, 0]), DONE);
+        assert_eq!(a(208, [5, 1, 8, 0, 0, 0]), RET_ALLOW);
+        assert_eq!(a(261, [0, libc::RLIMIT_NICE as u32, 0, 0, 0, 0]), DONE);
+        assert_eq!(a(261, [0, libc::RLIMIT_NOFILE as u32, 0, 0, 0, 0]), RET_ALLOW);
+        assert_eq!(a(280, [7, 0, 0, 0, 0, 0]), WATCHER);
+        assert_eq!(a(280, [4, 0, 0, 0, 0, 0]), NO_ENTRY);
+        assert_eq!(a(280, [5, 0, 0, 0, 0, 0]), REFUSED);
+        assert_eq!(a(105, [0; 6]), REFUSED); // init_module
+        assert_eq!(a(63, [0; 6]), RET_ALLOW); // read
+        assert_eq!(answer(true, AUDIT_ARCH_ARM, 386, [15, 0, 0, 0, 0, 0]), WATCHER);
+        assert_eq!(answer(true, AUDIT_ARCH_ARM, 379, [0; 6]), REFUSED);
+        assert_eq!(answer(false, AUDIT_ARCH_AARCH64, 280, [7, 0, 0, 0, 0, 0]), REFUSED);
     }
 }

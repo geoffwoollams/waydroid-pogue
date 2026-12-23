@@ -24,6 +24,54 @@ import sys
 from pathlib import Path
 
 NOP5 = b"\x0f\x1f\x44\0\0"
+NOP_ARM = b"\x1f\x20\x03\xd5"
+
+
+def is_arm(data):
+    return data[18] in (0x28, 0xB7)  # e_machine: 32- and 64-bit ARM
+
+
+def word(data, at):
+    return int.from_bytes(data[at:at + 4], "little")
+
+
+def arm_plt(data, path):
+    """The same as plt() for a 64-bit ARM program, whose stubs objdump has no names for: name -> address."""
+    def number(at, size):
+        return int.from_bytes(data[at:at + size], "little")
+    table, size, count, names = number(40, 8), *(number(o, 2) for o in (58, 60, 62))
+    sections = {}
+    for i in range(count):
+        h = table + size * i
+        sections[i] = [number(h, 4), *(number(h + o, 8) for o in (16, 24, 32))]  # name, address, offset, size
+    def text(at):
+        return data[at:data.index(b"\0", at)].decode()
+    where = {text(sections[names][2] + n): rest for n, *rest in sections.values()}
+    # the slots the stubs jump through, by the relocations that fill them
+    _, rela, length = where[".rela.plt"]
+    slots = {}
+    for r in range(rela, rela + length, 24):
+        symbol = where[".dynsym"][1] + 24 * (number(r + 8, 8) >> 32)
+        slots[number(r, 8)] = text(where[".dynstr"][1] + number(symbol, 4))
+    address, offset, length = where[".plt"]
+    found = {}
+    for i in range(0, length - 4, 4):
+        adrp, ldr = word(data, offset + i), word(data, offset + i + 4)
+        if adrp & 0x9F00001F == 0x90000010 and ldr & 0xFFC003FF == 0xF9400211:  # adrp x16; ldr x17, [x16, #n]
+            pages = (adrp >> 5 & 0x7FFFF) << 2 | adrp >> 29 & 3
+            slot = ((address + i) & ~0xFFF) + ((pages ^ 0x100000) - 0x100000) * 0x1000 + (ldr >> 10 & 0xFFF) * 8
+            if slot in slots:
+                found[slots[slot]] = address + i
+    return found
+
+
+def arm_call(data, at, to=None):
+    """The address a bl at this place in the file calls, or with `to`, the bl that calls that address."""
+    here = at + segment(data, at)
+    if to is not None:
+        return (0x94000000 | (to - here) // 4 & 0x3FFFFFF).to_bytes(4, "little")
+    code = word(data, at)
+    return here + (((code & 0x3FFFFFF) ^ 0x2000000) - 0x2000000) * 4 if code >> 26 == 0x25 else None
 
 
 def plt(path):
@@ -38,6 +86,8 @@ def rel32(data, at):
 
 def hidl(data, path):
     """test sm; je clear; <drop the old one>  ->  test sm; jne have; jmp clear"""
+    if is_arm(data):
+        return hidl_arm(data, path)
     code = {
         # load sm; test; je +0x13; drop the old one; clear: ... access(); test; je have; return null
         2: rb"\x48\x8b\x2b\x48\x85\xed(\x74\x13\x48\x8b|\x75.\xeb\x11)\x45\x00\x48\x8b\x78\xe8\x48\x01\xef\x48\x89\xde\xe8.{4}"
@@ -55,6 +105,8 @@ def hidl(data, path):
 
 def binder(data, path):
     """__android_log_print(...); ~String8(); sleep(1)  ->  usleep(2000)"""
+    if is_arm(data):
+        return binder_arm(data, path)
     m = once(rb"\x31\xc0\xe8.{4}\x4c\x89\xe7\xe8.{4}(\xbf(?:\x01\0\0\0|\xd0\x07\0\0)\xe8.{4})", data, path)
     at, f = m.start(1), plt(path)
     if data[at + 1] == 0xD0:
@@ -65,6 +117,8 @@ def binder(data, path):
 
 def init(data, path):
     """The two fsync() calls of WritePersistentPropertyFile()  ->  nothing"""
+    if is_arm(data):
+        return init_arm(data, path)
     file = once(rb"\x84\xc0\x0f\x84.{4}\x8b\x7c\x24\x18(\xe8.{4}|\x0f\x1f\x44\0\0)\xe8.{4}\x49\x89\xc6", data, path)
     folder = once(rb"\x8b\x7c\x24\x10\x85\xff\x78\x21(\xe8.{4}|\x0f\x1f\x44\0\0)\x0f\x57\xc0", data, path)
     a, b = file.start(1), folder.start(1)
@@ -75,6 +129,50 @@ def init(data, path):
     if first != b + 5 + rel32(data, b + 1) or first + segment(data, a) != plt(path)["fsync"]:
         sys.exit(f"{path}: those are not calls to fsync")
     return {a: NOP5, b: NOP5}
+
+
+def hidl_arm(data, path):
+    """cbz sm, clear; <drop the old one>  ->  cbnz sm, have; b clear"""
+    if data[4] == 2:
+        # ldr x19, [x22]; cbz x19, clear; ldr x8, [x19]; mov x1, x22; ldur; add; bl decStrong; clear: ldr x8, [x22];
+        # cmp x19, x8; b.eq; bl; ... str xzr, [x22]; bl access; cbz w0, have; mov x0, x21; str xzr, [x24]
+        m = once(rb"\xd3\x02\x40\xf9(\xd3\0\0\xb4\x68\x02\x40\xf9|.{3}\xb5\x05\0\0\x14)\xe1\x03\x16\xaa.{12}"
+                 rb"\xc8\x02\x40\xf9\x7f\x02\x08\xeb.{36}\xdf\x02\0\xf9.{4}(.{3}\x34)\xe0\x03\x15\xaa\x1f\x03\0\xf9", data, path)
+        drop, checked = m.start(1), m.start(2)
+        words = checked + (word(data, checked) >> 5 & 0x7FFFF) * 4 - drop >> 2
+        if not 0 < words < 0x40000:
+            sys.exit(f"{path}: the jump is too far")
+        return {drop: (0xB5000013 | words << 5).to_bytes(4, "little") + b"\x05\0\0\x14"}
+    # The same in Thumb code: ldr r5, [r4]; cbz r5, clear; ldr r0, [r5]; mov r1, r4; ldr; add; blx decStrong;
+    # clear: ldr r0, [r4]; cmp r5, r0; beq; blx; ... movs r1, #6; blx access; cbz r0, have; mov r0, r6; str r5, [r8]
+    m = once(rb"\x25\x68(\x35\xb1\x28\x68|.\xb9\x05\xe0)\x21\x46.{10}\x20\x68\x85\x42.{24}\x06\x21.{4}(.\xb1)\x30\x46"
+             rb"\xc8\xf8\0\x50", data, path)
+    drop, checked = m.start(1), m.start(2)
+    halves = (checked + 4 + (data[checked] >> 3) * 2 - (drop + 4)) // 2
+    if not 0 < halves < 32 or data[checked] & 7:
+        sys.exit(f"{path}: the jump is too far")
+    return {drop: bytes([halves << 3 | 5, 0xB9, 0x05, 0xE0])}
+
+
+def binder_arm(data, path):
+    # mov w0, #1; bl sleep; ldur x8, [x29, #-16]; cbnz x8
+    m = once(rb"(\x20\0\x80\x52|\0\xfa\x80\x52).{3}[\x94-\x97]\xa8\x03\x5f\xf8.{3}\xb5", data, path)
+    at, f = m.start(1), arm_plt(data, path)
+    if arm_call(data, at + 4) != f["sleep" if data[at] == 0x20 else "usleep"]:
+        sys.exit(f"{path}: that is not a call to sleep")
+    return {at: b"\0\xfa\x80\x52" + arm_call(data, at + 4, f["usleep"])}
+
+
+def init_arm(data, path):
+    # tbz w0, #0; ldr w0, [sp, #24]; bl fsync; bl __errno; ldr w21, [sp, #24]
+    file = once(rb"[\0\x20\x40\x60\x80\xa0\xc0\xe0]..\x36\xe0\x1b\x40\xb9(.{4}).{3}[\x94-\x97]\xf5\x1b\x40\xb9", data, path)
+    # ldr w0, [sp, #16]; tbnz w0, #31; bl fsync; movi v0.2d, #0; str xzr, [x19, #32]
+    folder = once(rb"\xe0\x13\x40\xb9..\xf8\x37(.{4})\0\xe4\0\x6f\x7f\x12\0\xf9", data, path)
+    f = arm_plt(data, path)["fsync"]
+    for at in (file.start(1), folder.start(1)):
+        if data[at:at + 4] != NOP_ARM and arm_call(data, at) != f:
+            sys.exit(f"{path}: those are not calls to fsync")
+    return {file.start(1): NOP_ARM, folder.start(1): NOP_ARM}
 
 
 def segment(data, at):

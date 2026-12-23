@@ -96,6 +96,9 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
             bail!("{} is missing", img.display());
         }
     }
+    if let Some((_, why)) = crate::setup::unsupported() {
+        bail!("{why}");
+    }
     // What is inside belongs to Android's users; no one else on this computer may get
     // at it (its files can be setuid, and one of those users is the player).
     std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;

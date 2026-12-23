@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build waydroid-pogue's Android image from Waydroid's official LineageOS 20 (Android 13) one.
 # usage: image/build.sh <system.img> <vendor.img> <out dir>
-#   (the official images unzipped: Waydroid's x86_64 VANILLA system and MAINLINE vendor)
+#   (the official images unzipped: Waydroid's VANILLA system and MAINLINE vendor, both x86_64 or both arm64)
 # Writes <out>/system.img and vendor.img (EROFS), their .xz downloads and SHA256SUMS.
 # Needs root (mounts, and keeping file owners), erofs-utils, e2fsprogs, openssl and python3.
 set -euo pipefail
@@ -29,8 +29,16 @@ cd "$out"
 # The images hold plain files: xz then makes a much smaller download than from ones already
 # compressed with lz4, and Android runs from an unpacked copy anyway.
 [ "${DOWNLOADS:-1}" = 1 ] || exit 0 # (DOWNLOADS=0: for a quick try, without the slow packing)
+# x86 programs pack smaller with xz's filter for them. The one for ARM64 needs xz 5.4 (Ubuntu 22.04 has 5.2) and
+# saves only 4%, so it isn't used.
+debugfs -R "dump /system/bin/init $work/init" "$system" 2>/dev/null
+case $(od -An -tx1 -j18 -N1 "$work/init") in
+  " 3e") filter=--x86 ;;
+  " b7") filter= ;;
+  *) echo "$system: neither x86_64 nor ARM64" >&2; exit 1 ;;
+esac
 pids=()
-for f in system.img vendor.img; do xz -k -f --x86 --lzma2=preset=9,dict=128MiB "$f" & pids+=($!); done
+for f in system.img vendor.img; do xz -k -f $filter --lzma2=preset=9,dict=128MiB "$f" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p"; done
 sha256sum system.img vendor.img system.img.xz vendor.img.xz > SHA256SUMS
 ls -la

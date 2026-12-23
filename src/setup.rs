@@ -46,6 +46,30 @@ pub fn missing(session: &Session) -> Vec<Need> {
     v
 }
 
+/// What about this computer rules Android out, whatever is set up: a code for `check`, and the reason. Only ARM
+/// computers differ in these: all x86_64 ones have 4 KiB pages and run 32-bit programs.
+pub fn unsupported() -> Option<(&'static str, &'static str)> {
+    if unsafe { libc::sysconf(libc::_SC_PAGESIZE) } != 4096 {
+        return Some(("page-size", "Android 13 needs a Linux kernel with 4 KiB memory pages, and this one has larger ones"));
+    }
+    if cfg!(target_arch = "aarch64") && !runs_32_bit() {
+        return Some(("no-32-bit", "part of Android 13 is 32-bit, and this processor or its kernel only runs 64-bit programs"));
+    }
+    None
+}
+
+/// Linux on ARM refuses the 32-bit personality where it can't run 32-bit programs.
+fn runs_32_bit() -> bool {
+    const ASK: libc::c_ulong = 0xffff_ffff;
+    const PER_LINUX32: libc::c_ulong = 8;
+    unsafe {
+        let now = libc::personality(ASK);
+        let can = libc::personality(PER_LINUX32) != -1;
+        libc::personality(now as libc::c_ulong);
+        can
+    }
+}
+
 /// Whether a group with no other claim to a device may read and write it.
 fn group_can_use(node: &Path, gid: u32) -> bool {
     let Ok(m) = std::fs::metadata(node) else { return false };
