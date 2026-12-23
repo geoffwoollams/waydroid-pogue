@@ -47,9 +47,9 @@ fn describe(node: PathBuf) -> Option<Gpu> {
         .to_string_lossy()
         .into_owned();
     let vulkan = match driver.as_str() {
-        "i915" | "xe" => Some("intel"),
+        "i915" | "xe" if !ARM => Some("intel"),
         "amdgpu" => Some("radeon"),
-        // ARM computers' own (only the ARM64 image has these drivers)
+        // ARM computers' own (only the ARM64 image has these drivers, and it has none of Intel's)
         "v3d" if ARM => Some("broadcom"),
         "panfrost" | "panthor" if ARM => Some("panfrost"),
         d if ARM && d.starts_with("msm") => Some("freedreno"),
