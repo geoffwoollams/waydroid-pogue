@@ -38,7 +38,7 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
   mkdir "$d/licenses/pogue-overlay"
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
-  printf 'pasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" > "$d/NOTICE"
+  printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"
   tar -C "$d" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-$1.tar.xz" .
 }
 bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt"
