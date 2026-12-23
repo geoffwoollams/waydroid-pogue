@@ -12,6 +12,15 @@ mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+# x86 programs pack smaller with xz's filter for them. The one for ARM64 needs xz 5.4 (Ubuntu 22.04 has 5.2) and
+# saves only 4%, so it isn't used.
+debugfs -R "dump /system/bin/init $work/init" "$system" 2>/dev/null
+case $(od -An -tx1 -j18 -N1 "$work/init") in
+  " 3e") filter=--x86 ;;
+  " b7") filter= ;;
+  *) echo "$system: neither x86_64 nor ARM64" >&2; exit 1 ;;
+esac
+
 "$repo/agent/build.sh" "$work/overlay" >/dev/null
 
 # services.jar, trusting our stand-in Play services as LineageOS's trusts microG.
@@ -29,14 +38,6 @@ cd "$out"
 # The images hold plain files: xz then makes a much smaller download than from ones already
 # compressed with lz4, and Android runs from an unpacked copy anyway.
 [ "${DOWNLOADS:-1}" = 1 ] || exit 0 # (DOWNLOADS=0: for a quick try, without the slow packing)
-# x86 programs pack smaller with xz's filter for them. The one for ARM64 needs xz 5.4 (Ubuntu 22.04 has 5.2) and
-# saves only 4%, so it isn't used.
-debugfs -R "dump /system/bin/init $work/init" "$system" 2>/dev/null
-case $(od -An -tx1 -j18 -N1 "$work/init") in
-  " 3e") filter=--x86 ;;
-  " b7") filter= ;;
-  *) echo "$system: neither x86_64 nor ARM64" >&2; exit 1 ;;
-esac
 pids=()
 for f in system.img vendor.img; do xz -k -f $filter --lzma2=preset=9,dict=128MiB "$f" & pids+=($!); done
 for p in "${pids[@]}"; do wait "$p"; done
