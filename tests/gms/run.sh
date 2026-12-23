@@ -6,10 +6,7 @@
 #   WAYDROID_POGUE_HOME  use another folder than ~/.local/share/waydroid-pogue
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
-case "${WAYLAND_DISPLAY:-}" in
-  pogue-hidden-*) ;;
-  *) exec "$repo/scripts/hidden-display.sh" "$0" "$@" ;;
-esac
+[ -n "${HIDDEN_DISPLAY:-}" ] || exec "$repo/scripts/hidden-display.sh" "$0" "$@"
 apks=$1 bin=${2:-$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue}
 wp() { "$bin" "$@"; }
 trap 'wp stop' EXIT
