@@ -15,3 +15,5 @@ pogue-overlay ../pogue-overlay sha256:b16403ffc9e202946e894a328a07fe2f393d3f1c56
     __pycache__/
 # The crates Cargo.lock names, as cargo vendor writes them. Each has its licence with it
 crates https://crates.io Cargo.lock
+    # only its own tests read it
+    /zlib-rs-*/src/deflate/test-data/paper-100k.pdf
