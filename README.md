@@ -16,66 +16,31 @@ alike, with the same title bar, full screen, mouse, keyboard and touch.
 **It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
 and what time it is. Only the games use the network.
 
-|                                       |                                                      |
-|---------------------------------------|------------------------------------------------------|
-| Android ready, from cold              | about 1.4 s (stock Waydroid: 14–21 s)                |
-| Game in front, Android already running | about 0.5 s                                          |
-| Stop                                  | about 0.03 s                                         |
-| Download                              | 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation (ARM64: 366 MB, plus 133 MB for WebView) |
-| On disk                               | 1.3 GB unpacked, plus game data                      |
-
-Measured on an Intel laptop busy with other work. Kye, an ARM-only Unity game, reaches its menu about 4 s after a cold
-launch.
+It needs systemd, a Linux kernel with binderfs, `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch), and 1.3 GB of
+disk space plus the games. The download is about 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation.
 
 ## Using it
 
 ```
 waydroid-pogue check                       # what this machine supports, which ARM translator it needs (if any)
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
-waydroid-pogue apps                        # the installed games, names and icons (JSON), without starting Android
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
-                                           # (--no-network: without internet access; --windowed: not in full screen)
-waydroid-pogue uninstall com.example.game
-waydroid-pogue addon add houdini houdini.zip icu70-arm.zip
 ```
 
-`waydroid-pogue` with no arguments lists every command. It runs as the player, without root. Some
-computers need one thing set up first, once: when `check` lists anything under `setup`, run
-`sudo waydroid-pogue setup` (or through pkexec). It adds only what is missing: loading the `binder` module
-at start, a range of user ids in `/etc/subuid` and `/etc/subgid`, an AppArmor profile for this program, and a udev rule for the graphics card.
+It runs as the player, without root. Some computers need one thing set up first, once: when `check` lists anything under `setup`, run
+`sudo waydroid-pogue setup`.
 
-The game's window has wine-pogue's title bar: above the game in a window, and sliding down from the top of the screen in
-full screen. It is light or dark as the desktop is, or as `WAYDROID_POGUE_THEME` (`light`, `dark`) says;
-`WAYDROID_POGUE_BAR=0` leaves it out, and the menu with it (on Wayland).
+The menu (pause, volume, screenshot, quit) opens with View+B on a controller, Shift+Esc or the title bar's menu button. Controllers only work
+in the menu: they don't reach the games yet.
 
-It has the same in-game menu as Pogue's other runners: pause, volume, screenshot and quit. View+B on a controller,
-Shift+Esc or the title bar's menu button opens it. `POGUE_OVERLAY=0` leaves it out.
+With NVIDIA's own driver Android draws with the processor, which is slower. The ARM64 version works in emulation, but hasn't been tried on a real
+ARM computer yet.
 
-Controllers only work in the menu: they don't reach the games yet.
-
-`check` says which kind of desktop it found (`display`). On X11 the game is drawn by the
-graphics card X11 uses. Where that card's memory can't be shared with X11 (NVIDIA's own driver, some older set-ups),
-Android draws with the processor, which is slower.
-
-On ARM64 computers ARM games run as they are, with no translator. Two kinds can't run Android 13: those whose Linux kernel
-has memory pages larger than 4 KiB (Apple's, and the Raspberry Pi 5's usual kernel), and those that only run 64-bit programs.
-`check` says so under `unsupported`: `page-size` or `no-32-bit`. The kernel needs binderfs
-too, which Debian's own doesn't have. The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
-
-It needs `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch) and systemd.
-
-Files live in `~/.local/share/waydroid-pogue/`:
-- `images/` holds `system.img` and `vendor.img`, which can be deleted after the first start;
-- `rootfs/` holds them unpacked;
-- `addons/` holds the add-ons, each laid over the system image at start;
-- `data/` holds Android's `/data`: installed games and their saves;
-- `apps.json` and `icons/` hold what `apps` prints.
-- `settled` says that Android's first start is over;
-- `screenshots/` holds the menu's screenshots, where there is no Pictures folder.
-
-Much of this belongs to user ids only Android uses, so `rm` can't delete it: `waydroid-pogue purge` does.
-
-While running it also uses `$XDG_RUNTIME_DIR/waydroid-pogue/`.
+The wiki has the rest:
+- [Using it without Pogue](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders
+- [ARM games](https://github.com/geoffwoollams/waydroid-pogue/wiki/ARM-games): which translator fits, and ARM64 computers
+- [Settings](https://github.com/geoffwoollams/waydroid-pogue/wiki/Settings): the title bar, the window, the menu
+- [Troubleshooting](https://github.com/geoffwoollams/waydroid-pogue/wiki/Troubleshooting)
 
 ## Licences
 
