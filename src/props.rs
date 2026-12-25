@@ -56,7 +56,11 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
         let mut addons: Vec<_> = dir.filter_map(|e| e.ok()).collect();
         addons.sort_by_key(|e| e.file_name());
         for a in addons {
-            if let Ok(s) = std::fs::read_to_string(a.path().join("addon.prop")) {
+            let file = a.path().join("addon.prop");
+            if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            if let Ok(s) = std::fs::read_to_string(file) {
                 for line in s.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
                     let _ = writeln!(p, "{line}");
                 }
