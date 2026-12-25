@@ -305,6 +305,17 @@ fn prepare(setup: &Setup, memory: &Memory) -> Result<(UnixStream, Globals, u32)>
 // ---------------------------------------------------------------------------------------
 // The connection
 
+/// What a desktop may offer that has no place in showing a game: the clipboard behind the player's back, pictures of other
+/// windows, typing and clicking in them, and covering the whole desktop. Android isn't told of these.
+fn withheld(interface: &str) -> bool {
+    const PARTS: [&str; 17] = [
+        "data_control", "primary_selection", "screencopy", "image_copy_capture", "image_capture_source", "export_dmabuf", "screencast", "virtual_keyboard",
+        "virtual_pointer", "fake_input", "input_method", "layer_shell", "session_lock", "foreign_toplevel", "window_management", "output_management",
+        "security_context",
+    ];
+    PARTS.iter().any(|p| interface.contains(p))
+}
+
 /// Android's objects that matter here.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Kind {
@@ -605,6 +616,10 @@ impl Conn {
         match (kind, op) {
             (Some(Kind::Registry), 0) => {
                 let (name, next) = a.string(1);
+                if withheld(&name) {
+                    log::warn(&format!("Android asked for {name}, which it isn't offered"));
+                    return;
+                }
                 let kind = match name.as_str() {
                     "wl_compositor" => Kind::Compositor,
                     "wl_subcompositor" => Kind::Subcompositor,
@@ -855,6 +870,7 @@ impl Conn {
             return self.own_event(id, op, a, out);
         } else if let Some(kind) = self.kinds.get(&id).copied() {
             match kind {
+                Kind::Registry if op == 0 && withheld(&a.string(1).0) => return,
                 Kind::Toplevel { .. } => return self.toplevel_event(id, op, args, client),
                 Kind::Pointer { seat } => {
                     if !self.pointer_event(id, seat, op, a, client, out) {
@@ -1639,5 +1655,31 @@ impl Bar {
         }
         let left = self.left.filter(|_| self.open)?;
         Some((left + LINGER).saturating_duration_since(Instant::now()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_game_is_offered_what_it_needs_and_no_more() {
+        for name in [
+            "wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output", "wl_data_device_manager", "xdg_wm_base", "wl_shell", "gtk_shell1",
+            "wp_viewporter", "wp_presentation", "wp_fractional_scale_manager_v1", "wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1",
+            "zwp_linux_explicit_synchronization_v1", "zwp_pointer_constraints_v1", "zwp_relative_pointer_manager_v1", "zwp_pointer_gestures_v1",
+            "zwp_tablet_manager_v2", "zxdg_decoration_manager_v1", "zwp_idle_inhibit_manager_v1", "wp_cursor_shape_manager_v1",
+        ] {
+            assert!(!withheld(name), "{name}");
+        }
+        for name in [
+            "zwlr_data_control_manager_v1", "ext_data_control_manager_v1", "zwp_primary_selection_device_manager_v1", "zwlr_screencopy_manager_v1",
+            "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1", "zwlr_export_dmabuf_manager_v1",
+            "zkde_screencast_unstable_v1", "zwp_virtual_keyboard_manager_v1", "zwlr_virtual_pointer_manager_v1", "org_kde_kwin_fake_input",
+            "zwp_input_method_manager_v2", "zwlr_layer_shell_v1", "ext_session_lock_manager_v1", "zwlr_foreign_toplevel_manager_v1",
+            "ext_foreign_toplevel_list_v1", "org_kde_plasma_window_management", "zwlr_output_management_v1", "wp_security_context_manager_v1",
+        ] {
+            assert!(withheld(name), "{name}");
+        }
     }
 }
