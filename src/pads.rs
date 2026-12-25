@@ -78,6 +78,29 @@ struct Device {
     state: State,
 }
 
+impl Device {
+    fn change(&self) -> Change {
+        (self.id, Some((self.state.buttons, self.state.x, self.state.y)))
+    }
+
+    /// Whether Linux had room for all that happened: if not, what is left of it is no use.
+    fn events(&mut self, bytes: &[u8], changes: &mut Vec<Change>) -> bool {
+        for e in bytes.chunks_exact(24) {
+            let half = |at: usize| u16::from_ne_bytes([e[at], e[at + 1]]);
+            let (kind, code) = (half(16), half(18));
+            if (kind, code) == (EV_SYN, SYN_DROPPED) {
+                return false;
+            }
+            self.state.event(kind, code, i32::from_ne_bytes(e[20..24].try_into().unwrap()));
+            // One by one, so that a short press isn't lost.
+            if kind == EV_SYN {
+                changes.push(self.change());
+            }
+        }
+        true
+    }
+}
+
 pub struct Pads {
     /// Where the devices are: /dev/input
     folder: PathBuf,
@@ -126,26 +149,14 @@ impl Pads {
             self.looked = Some(Instant::now());
             self.look(&mut changes);
         }
+        let before = self.devices.len();
         self.devices.retain(|_, d| {
             let mut buf = [0u8; 24 * 64];
+            let mut lost = false;
             loop {
                 match d.file.read(&mut buf) {
                     Ok(0) => break,
-                    Ok(n) => {
-                        for e in buf[..n].chunks_exact(24) {
-                            let half = |at: usize| u16::from_ne_bytes([e[at], e[at + 1]]);
-                            let (kind, code) = (half(16), half(18));
-                            if (kind, code) == (EV_SYN, SYN_DROPPED) {
-                                // Linux had no room for all of them: as it is now, then.
-                                d.state = now(&d.file);
-                            }
-                            d.state.event(kind, code, i32::from_ne_bytes(e[20..24].try_into().unwrap()));
-                            // One by one, so that a short press isn't lost.
-                            if kind == EV_SYN {
-                                changes.push((d.id, Some((d.state.buttons, d.state.x, d.state.y))));
-                            }
-                        }
-                    }
+                    Ok(n) => lost = lost || !d.events(&buf[..n], &mut changes),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => {
@@ -154,8 +165,17 @@ impl Pads {
                     }
                 }
             }
+            if lost {
+                // (the rest of them is older than this)
+                d.state = now(&d.file);
+                changes.push(d.change());
+            }
             true
         });
+        if self.devices.len() < before {
+            // Another may have its name already, and have been told of before this one was gone.
+            self.look(&mut changes);
+        }
         changes
     }
 
@@ -211,11 +231,13 @@ fn now(file: &File) -> State {
     let mut held = [0u8; 0x300 / 8];
     unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x18, held.len()), held.as_mut_ptr()) }; // EVIOCGKEY
     let mut state = State::default();
-    for axis in [ABS_X, ABS_Y] {
+    for axis in [ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y] {
         // struct input_absinfo: value, minimum, maximum, fuzz, flat, resolution
         let mut info = [0i32; 6];
         if unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x40 + axis as libc::c_ulong, 24), info.as_mut_ptr()) } >= 0 {
-            state.range[axis as usize] = (info[1], info[2]);
+            if let Some(range) = state.range.get_mut(axis as usize) {
+                *range = (info[1], info[2]);
+            }
             state.event(EV_ABS, axis, info[0]);
         }
     }
@@ -252,6 +274,33 @@ mod tests {
         assert!(told(&pads));
         pads.read(true);
         assert!(!told(&pads) && pads.others.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn after_events_were_lost_the_rest_is_not_used() {
+        let event = |kind: u16, code: u16, value: i32| [&[0; 16][..], &kind.to_ne_bytes(), &code.to_ne_bytes(), &value.to_ne_bytes()].concat();
+        let press = [event(EV_KEY, BTN_SOUTH, 1), event(EV_SYN, 0, 0)].concat();
+        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default() };
+        let mut changes = vec![];
+        assert!(d.events(&press, &mut changes));
+        assert_eq!(changes, [(3, Some((pad::A, 0, 0)))]);
+        let release = event(EV_KEY, BTN_SOUTH, 0);
+        assert!(!d.events(&[release, event(EV_SYN, SYN_DROPPED, 0), press].concat(), &mut changes));
+        assert_eq!((changes.len(), d.state.buttons), (1, 0));
+    }
+
+    #[test]
+    fn a_new_one_under_the_name_of_one_that_went_is_found() {
+        let dir = crate::sys::test_dir("again");
+        std::fs::write(dir.join("event7"), "").unwrap();
+        let mut pads = Pads::new(&dir);
+        pads.read(false);
+        // One that can no longer be read (a folder can't), and nothing more to be told of.
+        pads.others.clear();
+        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default() });
+        assert_eq!(pads.read(true), [(1, None)]);
+        assert!(pads.devices.is_empty() && pads.others.len() == 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
