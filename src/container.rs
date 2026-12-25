@@ -101,6 +101,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     }
     // What is inside belongs to Android's users; no one else on this computer may get
     // at it (its files can be setuid, and one of those users is the player).
+    ensure_dir(&paths.root)?;
     std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
     let t0 = Instant::now();
