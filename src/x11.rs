@@ -1592,7 +1592,7 @@ impl Server {
 
     /// How long until something is to be done without being asked.
     fn wait(&self) -> Option<Duration> {
-        let states = self.wins.iter().filter_map(|w| w.asked_at).map(|t| (t + STATE_WAIT).saturating_duration_since(Instant::now()));
+        let states = self.wins.iter().filter(|w| w.closed.is_none()).filter_map(|w| w.asked_at).map(|t| (t + STATE_WAIT).saturating_duration_since(Instant::now()));
         let closed = self.wins.iter().filter_map(|w| w.closed).map(|t| (t + LINGER).saturating_duration_since(Instant::now()));
         states.chain(closed).min()
     }
