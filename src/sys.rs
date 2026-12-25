@@ -77,6 +77,22 @@ pub fn local_time() -> String {
     String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 
+/// Replaces a file in one step: whoever reads it meanwhile finds the old or the new, never half of one.
+pub fn replace(path: &Path, text: &[u8]) -> Result<()> {
+    let new = path.with_extension("new");
+    std::fs::write(&new, text).with_context(|| format!("writing {}", new.display()))?;
+    std::fs::rename(&new, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// An empty folder for one test.
+#[cfg(test)]
+pub fn test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("waydroid-pogue-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }

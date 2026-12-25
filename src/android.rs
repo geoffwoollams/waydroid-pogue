@@ -248,9 +248,7 @@ impl Android {
                 let _ = std::fs::remove_file(e.path());
             }
         }
-        let new = self.paths.apps().with_extension("new");
-        std::fs::write(&new, serde_json::to_vec_pretty(&apps)?)?;
-        std::fs::rename(&new, self.paths.apps())?;
+        crate::sys::replace(&self.paths.apps(), &serde_json::to_vec_pretty(&apps)?)?;
         Ok(apps)
     }
 

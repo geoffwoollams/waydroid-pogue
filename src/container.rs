@@ -222,7 +222,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         network,
         cgroup,
     };
-    std::fs::write(paths.state(), serde_json::to_vec(&state)?)?;
+    sys::replace(&paths.state(), &serde_json::to_vec(&state)?)?;
     log::info(&format!("container started in {} ms (pid {pid})", t0.elapsed().as_millis()));
     Ok(state)
 }
