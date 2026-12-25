@@ -562,8 +562,8 @@ mod tests {
     fn a_games_processes_are_its_own() {
         let dir = crate::sys::test_dir("pids");
         let a = pretend(&dir);
-        // (its own, should this run twice at once)
-        let name = format!("org.p{}.game", std::process::id());
+        // (its own: other tests have games too)
+        let name = format!("org.b.p{}.game", std::process::id());
         let mut all = ["", ":ads", "2"].map(|end| game(&format!("{name}{end}")));
         // (a child has its name a moment after it is made)
         std::thread::sleep(Duration::from_millis(100));
@@ -585,8 +585,8 @@ mod tests {
     fn a_game_ends_with_its_last_process_or_when_home_comes_back() {
         let dir = crate::sys::test_dir("end");
         let a = pretend(&dir);
-        // (its own, should this run twice at once)
-        let name = format!("org.p{}.game", std::process::id());
+        // (its own: other tests have games too)
+        let name = format!("org.c.p{}.game", std::process::id());
         std::thread::scope(|s| {
             let mut both = [game(&name), game(&format!("{name}:service"))];
             let waiting = s.spawn(|| a.wait_game_end(&name, 1000));
