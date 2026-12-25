@@ -1,0 +1,47 @@
+diff --git a/hwcomposer/modes/single-window.cpp b/hwcomposer/modes/single-window.cpp
+index f3027a6..0c22e9a 100644
+--- a/hwcomposer/modes/single-window.cpp
++++ b/hwcomposer/modes/single-window.cpp
+@@ -49,6 +49,21 @@ int single_window_mode_base::setup_set(waydroid_hwc_composer_device_1* pdev, hwc
+     return 0;
+ }
+ 
++bool single_window_mode_base::window_of_covering_layer(waydroid_hwc_composer_device_1 *pdev) {
++    for (const auto &info : layer_infos.container()) {
++        if (info.type != LayerSplitType::RawName)
++            continue;
++        for (auto const& [tid, window] : pdev->display->windows) {
++            if (window->appID.empty() || info.aid.find(window->appID + "/") == std::string::npos)
++                continue;
++            target_layer_tid = tid;
++            target_layer_aid = window->appID;
++            return true;
++        }
++    }
++    return false;
++}
++
+ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_1* pdev,
+                                                    hwc_display_contents_1_t*) {
+     /* Pick the first TID layer that is not blacklisted. The launcher layer
+@@ -89,6 +104,8 @@ int single_window_mode_base::cleanup_stale_windows(waydroid_hwc_composer_device_
+         ALOGI("single-window: all TID layers blacklisted -> no window");
+         clear_open_windows(pdev);
+         return 0;
++    } else if (window_of_covering_layer(pdev)) {
++        /* a full-screen SurfaceView hides the task's own layer, the only one named after it */
+     } else {
+         static int no_tid_count = 0;
+         if ((no_tid_count++ % 500) == 0) {
+diff --git a/hwcomposer/modes/single-window.h b/hwcomposer/modes/single-window.h
+index c326ec1..85aeff8 100644
+--- a/hwcomposer/modes/single-window.h
++++ b/hwcomposer/modes/single-window.h
+@@ -35,6 +35,7 @@ class single_window_mode_base : public virtual waydroid_mode {
+     std::string target_layer_aid;
+ 
+     bool should_show() const;
++    bool window_of_covering_layer(waydroid_hwc_composer_device_1 *pdev);
+     window *get_window(waydroid_hwc_composer_device_1 *pdev) const;
+ 
+     int setup_set(waydroid_hwc_composer_device_1 *pdev, hwc_display_contents_1_t *contents) override;

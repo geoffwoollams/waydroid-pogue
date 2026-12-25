@@ -1,0 +1,99 @@
+# Workspace for the Rust driver components. Policy: RUST.md.
+# Every member uses `[lints] workspace = true` and `edition.workspace = true`.
+[workspace]
+resolver = "3"
+members = ["codec2", "codec2-logic", "codec2-sys", "framegen", "framegen-logic", "framegen-sys", "gralloc", "gralloc-logic", "gralloc-sys", "gralloc/tests-rs", "hal", "hal-logic", "hal-sys", "hal/tests-rs", "media/tests-rs", "nv-ffi", "nvkmd-harness", "nvkmd-rm", "nvkmd-rm-logic", "nvkmd-sys", "nvpresent-daemon", "nvrm-gallium", "nvrm-logic", "nvrm-sys", "rm", "rm-abi", "rm-core", "rm-sys", "tests/vulkan", "tests/vulkan/vk-test-sys", "video"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+# Byte views of wire structs (RUST.md §2): FromBytes/IntoBytes/KnownLayout/Immutable derives.
+zerocopy = { version = "=0.8.62", features = ["derive"] }
+# Error enums with Display and source chains (RUST.md §7).
+thiserror = "=2.0.18"
+# Logging facade (RUST.md §7): logic crates log through it; the boundary crate installs the sink.
+log = "=0.4.34"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_must_use = "deny"
+let_underscore_drop = "warn"
+unused_qualifications = "warn"
+unexpected_cfgs = "deny"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that fight the project's style more than they help.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+
+# Unsafe discipline (RUST.md §2).
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+missing_safety_doc = "deny"
+unnecessary_safety_comment = "warn"
+unnecessary_safety_doc = "warn"
+transmute_ptr_to_ptr = "deny"
+transmute_undefined_repr = "deny"
+ptr_as_ptr = "warn"
+ptr_cast_constness = "warn"
+borrow_as_ptr = "warn"
+mem_forget = "deny"
+
+# Integers (RUST.md §6).
+as_conversions = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"
+cast_lossless = "warn"
+cast_ptr_alignment = "warn"
+
+# Errors, panics, output (RUST.md §7).
+unwrap_used = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+print_stdout = "warn"
+print_stderr = "warn"
+let_underscore_must_use = "deny"
+let_underscore_untyped = "warn"
+map_err_ignore = "warn"
+
+# Exhaustive matching on our own enums (RUST.md §5).
+wildcard_enum_match_arm = "warn"
+
+# Lint suppression must carry a reason (RUST.md §10).
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+
+[profile.dev]
+overflow-checks = true
+
+[profile.release]
+# The FFI panic guard needs unwinding (RUST.md §4).
+panic = "unwind"
+# A silent wrap in a size computation is a GPU address-space bug (RUST.md §6). Kept on
+# measurement: CPU time per frame with and without, idle GPU; see §6 for the alternative.
+overflow-checks = true
+debug = 1
+lto = "thin"
+codegen-units = 1
+
+# The nvkmd backend's static library, linked into libvulkan_nouveau next to Mesa's NAK and NIL
+# static libraries, which carry the standard library's objects as rustc ships them. Without LTO
+# the backend's archive carries the same objects and the linker takes each once; LTO would
+# rewrite its copies, and lld then sees two different definitions of each std symbol. Mesa's
+# Rust and this profile must use the same rustc (rust-toolchain.toml) for the same reason.
+[profile.release-staticlib]
+inherits = "release"
+lto = false
+
+[profile.test]
+overflow-checks = true

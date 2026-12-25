@@ -47,8 +47,8 @@ while read -r name url commit; do
     [ -z "$wanted" ] || commit=$wanted
     echo "== $name $commit"
     work=$(mktemp -d "$all/XXXXXX"); mkdir "$work/new"; : > "$work/out"
-    case $name in
-        crates)
+    case "$name $commit" in
+        crates' '*)
             # (pogue-overlay's are among them: it has to be there first. .cargo/config.toml points at the ones to replace.)
             mkdir -p "$work/src/src"; touch "$work/src/src/main.rs"
             cp Cargo.toml "$commit" "$work/src/"; ln -s "$PWD/upstream" "$work/src/upstream"
@@ -65,13 +65,22 @@ for path in pathlib.Path(sys.argv[1]).glob("*/.cargo-checksum.json"):
     if there != crate["files"]:
         path.write_text(json.dumps({**crate, "files": there}, separators=(",", ":")))
 END
-        pogue-overlay)
+        pogue-overlay' '*)
             [ -d "$url" ] || { echo "$url isn't there" >&2; exit 1; }
             left_out "$name" > "$work/exclude"
             rsync -rlE --exclude-from="$work/exclude" "$url/" "$work/new/"
             is=sha256:$(sum "$work/new")
             if [ -n "$check" ] && [ "$is" != "$commit" ]; then echo "  $url isn't the one upstream.txt has"; differs=1; fi
             record "$name" "$is" ;;
+        *' sha256:'*)
+            curl -fsSL -o "$work/archive" "$url"
+            sha256sum "$work/archive" | grep -q "^${commit#sha256:} " || { echo "$url isn't the one upstream.txt has" >&2; exit 1; }
+            tar -xf "$work/archive" -C "$work/new" --strip-components=1
+            { echo '.git*'; left_out "$name"; } > "$work/exclude"
+            git init -q "$work/new"
+            git -C "$work/new" ls-files -o -i -X "$work/exclude" > "$work/out"
+            (cd "$work/new" && xargs -r -d '\n' rm -f < "$work/out" && rm -rf .git)
+            find "$work/new" -mindepth 1 -type d -empty -delete ;;
         *)
             git init -q --bare "$work/git"
             # the files as they are in the commit, whatever attributes they or this computer have

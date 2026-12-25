@@ -34,8 +34,10 @@ It runs as the player, without root. Some computers need one thing set up first,
 The menu (pause, volume, screenshot, quit) opens with View+B on a controller, Shift+Esc or the title bar's menu button. Controllers only work
 in the menu: they don't reach the games yet.
 
-With NVIDIA's own driver Android draws with the processor, which is slower. The ARM64 version works in emulation, but hasn't been tried on a real
-ARM computer yet.
+**NVIDIA's own driver works too**, with the `nvidia` add-on: `waydroid-pogue addon add nvidia nvidia.zip`. It is for GeForce GTX 900 and newer, with
+driver version 535 or later. Without it, or with a driver newer than it knows, Android draws with the processor, which is slower.
+
+The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
 
 The wiki has the rest:
 - [Using it without Pogue](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders

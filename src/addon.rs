@@ -5,7 +5,10 @@
 //! - supremegamers' translator archives (GitHub's <repo>-<commit>/prebuilts/...): prebuilts/
 //!   goes to root/system/, as waydroid_script does, and the add-on's properties are written
 //!   here (houdini, ndk);
-//! - our own add-ons (icu, webview): entries under root/ and an addon.prop, as they are.
+//! - our own add-ons (icu, webview, nvidia): entries under root/ and an addon.prop, as they are.
+//!
+//! nvidia is only used on a card of NVIDIA's with a driver it lists in `drivers` (gpu.rs). Its vendor/ is laid over
+//! Android's vendor image.
 //! Later files win, so `add houdini houdini.zip icu70-arm.zip` lays the ICU libraries Android
 //! 13 needs over the ones in houdini's archive.
 
@@ -80,7 +83,7 @@ fn place(entry: &str) -> Option<PathBuf> {
             return None;
         }
         Path::new("root/system").join(rest)
-    } else if entry.starts_with("root/") || entry == "addon.prop" {
+    } else if ["root/", "vendor/", "licenses/"].iter().any(|d| entry.starts_with(d)) || matches!(entry, "addon.prop" | "drivers") {
         PathBuf::from(entry)
     } else {
         return None;
@@ -219,6 +222,8 @@ mod tests {
         assert_eq!(place("repo-abc/prebuilts/etc/init/houdini.rc"), None);
         assert_eq!(place("root/system/product/app/webview/webview.apk"), Some("root/system/product/app/webview/webview.apk".into()));
         assert_eq!(place("addon.prop"), Some("addon.prop".into()));
+        assert_eq!(place("drivers"), Some("drivers".into()));
+        assert_eq!(place("vendor/lib64/a.so"), Some("vendor/lib64/a.so".into()));
         assert_eq!(place("root/../../etc/passwd"), None);
         assert_eq!(place("repo-abc/README.md"), None);
     }

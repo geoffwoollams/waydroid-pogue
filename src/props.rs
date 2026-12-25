@@ -28,8 +28,15 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     set("ro.opengles.version", "196610");
     match gpu {
         Some(g) => {
-            set("ro.hardware.gralloc", "gbm");
-            set("ro.hardware.egl", "mesa");
+            if g.is_nvidia() {
+                // OpenGL ES by way of Vulkan
+                set("ro.hardware.gralloc", "minigbm_gbm_mesa");
+                set("ro.hardware.egl", "angle");
+                set("ro.zygote.disable_gl_preload", "true");
+            } else {
+                set("ro.hardware.gralloc", "gbm");
+                set("ro.hardware.egl", "mesa");
+            }
             set("gralloc.gbm.device", &format!("/dev/dri/{}", g.node_name()));
             if let Some(v) = g.vulkan {
                 set("ro.hardware.vulkan", v);

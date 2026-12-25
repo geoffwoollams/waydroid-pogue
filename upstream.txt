@@ -17,3 +17,79 @@ pogue-overlay ../pogue-overlay sha256:b16403ffc9e202946e894a328a07fe2f393d3f1c56
 crates https://crates.io Cargo.lock
     # only its own tests read it
     /zlib-rs-*/src/deflate/test-data/paper-100k.pdf
+# The nvidia add-on (image/nvidia/): Android's side of NVIDIA's own driver, and the display driver that goes with it.
+# Android's headers and libraries, which these are built against, and the compilers are downloaded when it is built.
+nvidia/prolapse https://github.com/Shiro836/nvidia-prolapse 4225eec515b5cc8da97c6a15e56c2fc1af1000d0
+    /docs/
+    *.ivf
+    *.hevc
+    *.h264
+    /video/tests/fuzz-regressions/
+    /vendor/unicode-ident-*/tests/
+    /vendor/zerocopy-*/AGENTS.md
+# mesa-26.2.5. Only what NVK needs is here.
+nvidia/mesa https://gitlab.freedesktop.org/mesa/mesa.git ddaf85e353442d9d7f192fdcf1823e652e3f2ee3
+    /docs/
+    /.pick_status.json
+    /src/amd/
+    /src/asahi/
+    /src/broadcom/
+    /src/egl/
+    /src/etnaviv/
+    /src/freedreno/
+    /src/gallium/*
+    !/src/gallium/include/
+    /src/gallium/include/*
+    !/src/gallium/include/mesa_interface.h
+    /src/gfxstream/
+    /src/glx/
+    /src/imagination/
+    /src/imgui/
+    /src/intel/
+    /src/kosmickrisp/
+    /src/mesa/*
+    !/src/mesa/main/
+    /src/mesa/main/*
+    !/src/mesa/main/extensions_table.c
+    !/src/mesa/program/
+    /src/mesa/program/*
+    !/src/mesa/program/prog_parameter.c
+    !/src/mesa/program/symbol_table.c
+    !/src/mesa/program/dummy_errors.c
+    /src/microsoft/
+    /src/nouveau/ci/
+    /src/panfrost/
+    /src/virtio/
+# libdrm-2.4.134
+nvidia/libdrm https://gitlab.freedesktop.org/mesa/drm.git e984d448b8b17aab853369e6c203e53719f46de1
+    /intel/tests/
+nvidia/minigbm https://github.com/waydroid/android_external_minigbm.git 16844babfbd83d7c206ca22256257cbf26ca7de1
+nvidia/hwcomposer https://github.com/waydroid/android_hardware_waydroid a3e42399afbd23613f123a28bda658a4c6c1faec
+# how to build the display driver, and changes to it
+nvidia/recipes https://github.com/Shiro836/waydroid-nvidia 658f3158bd75c1167a63d85c1be62bd1f196d79c
+    /*
+    !/LICENSE
+    !/hwcomposer/
+    !/tools/
+    /tools/*
+    !/tools/fetch.py
+# Libraries that go into those
+nvidia/libelf https://fossies.org/linux/misc/old/libelf-0.8.13.tar.gz sha256:591a9b4ec81c1f2042a97aa60564e0cb79d041c52faa7416acb38bc95bd2c76d
+nvidia/libffi https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz sha256:b0dea9df23c863a7a50e825440f3ebffabd65df1497108e5d437747843895a4e
+    /doc/libffi.pdf
+    /doc/libffi.info
+nvidia/wayland https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.25.0/downloads/wayland-1.25.0.tar.xz sha256:c065f040afdff3177680600f249727e41a1afc22fccf27222f15f5306faa1f03
+    /doc/book/
+    /doc/publican/
+    /cursor/cursor.pcf
+nvidia/xkbcommon https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz sha256:65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247
+    /test/data/
+nvidia/wayland-protocols https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/wayland-protocols-1.49.tar.xz sha256:ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14
+# The crates Mesa's compiler uses
+nvidia/crates/paste-1.0.14 https://static.crates.io/crates/paste/1.0.14/download sha256:de3145af08024dea9fa9914f381a17b8fc6034dfb00f3a84013f7ff43f29ed4c
+nvidia/crates/proc-macro2-1.0.86 https://static.crates.io/crates/proc-macro2/1.0.86/download sha256:5e719e8df665df0d1c8fbfd238015744736151d4445ec0836b8e628aae103b77
+nvidia/crates/quote-1.0.35 https://static.crates.io/crates/quote/1.0.35/download sha256:291ec9ab5efd934aaf503a6466c5d5251535d108ee747472c3977cc5acc868ef
+nvidia/crates/rustc-hash-2.1.1 https://static.crates.io/crates/rustc-hash/2.1.1/download sha256:357703d41365b4b27c590e3ed91eabb1b663f07c4c084095e60cbed4362dff0d
+nvidia/crates/syn-2.0.87 https://static.crates.io/crates/syn/2.0.87/download sha256:25aa4ce346d03a6dcd68dd8b4010bcb74e54e62c90c573f394c46eae99aba32d
+nvidia/crates/unicode-ident-1.0.12 https://static.crates.io/crates/unicode-ident/1.0.12/download sha256:3354b9ac3fae1ff6755cb6db53683adb661634f67557942dea4facebec0fee4b
+    /tests/
