@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Android's group that every app is in ("everybody").
-const EVERYBODY: u32 = 9997;
+pub const EVERYBODY: u32 = 9997;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]

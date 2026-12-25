@@ -486,6 +486,8 @@ pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
         crate::sys::check(unsafe { libc::setns(f.as_raw_fd(), 0) }, &format!("entering {ns} namespace"))?;
     }
     crate::userns::become_root()?;
+    // The group that may use the graphics card, as Android's apps have it: for pictures of a game (menu.rs).
+    crate::sys::check(unsafe { libc::setgroups(1, &crate::setup::EVERYBODY) }, "joining Android's group for everybody")?;
     sandbox::apply(false)?;
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]).env_clear().envs(env);
