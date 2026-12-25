@@ -61,6 +61,8 @@ pub struct Input {
     touches: HashMap<u32, (u32, u32)>,
     /// The window that holds the pointer, and where the pointer was.
     locked: Option<(Window, (i16, i16))>,
+    /// It has moved since it was last put back in the middle.
+    off_centre: bool,
 }
 
 fn number(v: Fp3232) -> f64 {
@@ -127,6 +129,7 @@ impl Input {
             keymap_old: false,
             touches: HashMap::new(),
             locked: None,
+            off_centre: false,
         };
         input.devices(x, (v.major_version, v.minor_version) >= (2, 2))?;
         Ok(input)
@@ -443,9 +446,17 @@ impl Server {
 
     /// Away from the screen's edges, which would stop some devices.
     fn centre(&self, window: Window) -> Result<()> {
-        let g = self.x.get_geometry(window)?.reply()?;
-        self.x.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, (g.width / 2) as i16, (g.height / 2) as i16)?;
+        let (width, height) = self.wins.iter().find(|w| w.id == window).map_or((0, 0), |w| w.size());
+        self.x.warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, (width / 2) as i16, (height / 2) as i16)?;
         Ok(())
+    }
+
+    /// Once for all the movements that came together: a mouse can tell of a thousand in a second.
+    pub fn recentre(&mut self) -> Result<()> {
+        match self.input.locked {
+            Some((window, _)) if std::mem::take(&mut self.input.off_centre) => self.centre(window),
+            _ => Ok(()),
+        }
     }
 
     fn raw_motion(&mut self, e: xinput::RawButtonPressEvent) {
@@ -465,9 +476,7 @@ impl Server {
         let args = [(us >> 32) as u32, us as u32, fixed(moved[0] / self.scale), fixed(moved[1] / self.scale), fixed(unaccelerated[0]), fixed(unaccelerated[1])];
         self.all(Kind::Relative).into_iter().for_each(|r| self.say(r, 0, &args));
         self.all(Kind::Pointer).into_iter().for_each(|p| self.say(p, 5, &[]));
-        if let Some((window, _)) = self.input.locked {
-            let _ = self.centre(window);
-        }
+        self.input.off_centre = true;
     }
 
     /// The window manager takes over what the player holds down.

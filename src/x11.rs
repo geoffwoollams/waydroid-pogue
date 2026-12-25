@@ -236,6 +236,10 @@ impl Win {
     pub fn closed(&self) -> Option<Instant> {
         self.closed
     }
+    /// In X11's pixels.
+    pub fn size(&self) -> (u16, u16) {
+        self.size
+    }
 }
 
 struct Frame {
@@ -1566,6 +1570,7 @@ impl Server {
 
     fn after_events(&mut self) -> Result<()> {
         self.refresh_keymap()?;
+        self.recentre()?;
         for i in 0..self.wins.len() {
             let w = &mut self.wins[i];
             if !w.mapped || w.closed.is_some() {
