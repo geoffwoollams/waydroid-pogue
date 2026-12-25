@@ -3,7 +3,8 @@
 **The images** (`system.img.xz`, `vendor.img.xz`, and the same with `-arm64`) are Waydroid's official LineageOS 20 (Android 13) images of 27 September
 2026, with parts removed and a few changed (`image/`). They are mostly Apache-2.0. Their licence notices are inside them, in
 `/system/etc/NOTICE.xml.gz` and `/vendor/etc/NOTICE.xml.gz`. Mesa (graphics) is missing from those: its licence is in
-[licenses/mesa](licenses/mesa).
+[licenses/mesa](licenses/mesa). In `vendor.img.xz`, Waydroid's display driver is the one of the nvidia add-on (below); the texts of its licences are in
+the runtime's `licenses/display-driver`.
 
 **Parts under the GPL, LGPL or MPL**, such as iptables, e2fsprogs, PulseAudio's and ALSA's libraries: their exact source is
 listed in [image/sources.txt](image/sources.txt) and published with each release as `third-party-sources.tar.xz`. One is
