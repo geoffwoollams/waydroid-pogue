@@ -662,7 +662,12 @@ impl Server {
             }
             (Kind::Pool, 1) => {
                 // (its buffers keep it)
-                self.pools.remove(&id);
+                if let Some(pool) = self.pools.remove(&id).filter(|p| std::rc::Rc::strong_count(p) == 1) {
+                    let seg = pool.borrow().seg;
+                    if seg != 0 {
+                        self.x.shm_detach(seg)?;
+                    }
+                }
                 self.gone(id);
             }
             (Kind::Pool, 2) => {
