@@ -177,22 +177,45 @@ fn tell_info(calls: i32, call: &Call) -> Option<()> {
     let fd = u32::from_le_bytes(attr[0..4].try_into().ok()?);
     let len = u32::from_le_bytes(attr[4..8].try_into().ok()?) as usize;
     let to = u64::from_le_bytes(attr[8..16].try_into().ok()?);
-    // Only one of ours will do: opening anything else could do something.
-    let link = format!("/proc/{}/fd/{fd}", call.pid);
-    if !std::fs::read_link(&link).ok()?.to_str()?.starts_with("/memfd:bpf-map") {
-        return None;
-    }
-    let mut info = [0; INFO];
-    File::open(&link).ok()?.read_exact_at(&mut info, 0).ok()?;
+    let info = description(&format!("/proc/{}/fd/{fd}", call.pid))?;
     let mut out = vec![0; len.min(256)];
     let n = out.len().min(INFO);
     out[..n].copy_from_slice(&info[..n]);
     mem.write_all_at(&out, to).ok()
 }
 
+/// What `open_map` put in the file this link leads to. Only one of ours will do: opening anything else
+/// could do something. So the file is first held without opening it (O_PATH), as the caller could
+/// have another there by the time it is opened.
+fn description(link: &str) -> Option<[u8; INFO]> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let held = File::options().read(true).custom_flags(libc::O_PATH).open(link).ok()?;
+    let held = format!("/proc/self/fd/{}", held.as_raw_fd());
+    if !std::fs::read_link(&held).ok()?.to_str()?.starts_with("/memfd:bpf-map") {
+        return None;
+    }
+    let mut info = [0; INFO];
+    File::open(&held).ok()?.read_exact_at(&mut info, 0).ok()?;
+    Some(info)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_map_of_ours_is_read() {
+        let memory = |name: &CStr| {
+            let f = unsafe { File::from_raw_fd(libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC)) };
+            f.write_all_at(&[7; INFO], 0).unwrap();
+            f
+        };
+        let link = |f: &File| format!("/proc/self/fd/{}", f.as_raw_fd());
+        let (ours, other) = (memory(c"bpf-map"), memory(c"other"));
+        assert_eq!(description(&link(&ours)), Some([7; INFO]));
+        assert_eq!(description(&link(&other)), None);
+        assert_eq!(description("/proc/self/exe"), None);
+    }
 
     #[test]
     fn maps() {
