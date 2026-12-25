@@ -305,15 +305,16 @@ fn prepare(setup: &Setup, memory: &Memory) -> Result<(UnixStream, Globals, u32)>
 // ---------------------------------------------------------------------------------------
 // The connection
 
-/// What a desktop may offer that has no place in showing a game: the clipboard behind the player's back, pictures of other
-/// windows, typing and clicking in them, and covering the whole desktop. Android isn't told of these.
+/// The parts of a desktop that Android is told of: those its hwcomposer has a use for (all that are in it, so a new
+/// one may need more), and no others. Desktops have many that are not for a game's window.
+const OFFERED: [&str; 19] = [
+    "wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output", "wl_data_device_manager", "wl_shell", "xdg_wm_base", "gtk_shell1",
+    "mir_shell_v1", "android_wlegl", "wp_viewporter", "wp_presentation", "wp_fractional_scale_manager_v1", "zwp_linux_dmabuf_v1",
+    "zwp_pointer_constraints_v1", "zwp_relative_pointer_manager_v1", "zwp_tablet_manager_v2", "zwp_idle_inhibit_manager_v1",
+];
+
 fn withheld(interface: &str) -> bool {
-    const PARTS: [&str; 17] = [
-        "data_control", "primary_selection", "screencopy", "image_copy_capture", "image_capture_source", "export_dmabuf", "screencast", "virtual_keyboard",
-        "virtual_pointer", "fake_input", "input_method", "layer_shell", "session_lock", "foreign_toplevel", "window_management", "output_management",
-        "security_context",
-    ];
-    PARTS.iter().any(|p| interface.contains(p))
+    !OFFERED.contains(&interface)
 }
 
 /// Android's objects that matter here.
@@ -1664,21 +1665,12 @@ mod tests {
 
     #[test]
     fn a_game_is_offered_what_it_needs_and_no_more() {
-        for name in [
-            "wl_compositor", "wl_subcompositor", "wl_shm", "wl_seat", "wl_output", "wl_data_device_manager", "xdg_wm_base", "wl_shell", "gtk_shell1",
-            "wp_viewporter", "wp_presentation", "wp_fractional_scale_manager_v1", "wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1",
-            "zwp_linux_explicit_synchronization_v1", "zwp_pointer_constraints_v1", "zwp_relative_pointer_manager_v1", "zwp_pointer_gestures_v1",
-            "zwp_tablet_manager_v2", "zxdg_decoration_manager_v1", "zwp_idle_inhibit_manager_v1", "wp_cursor_shape_manager_v1",
-        ] {
+        assert!(OFFERED.iter().all(|name| !withheld(name)));
+        // (each has to be written as it is told of)
+        for name in ["wl_compositor", "xdg_wm_base", "zwp_linux_dmabuf_v1", "wp_presentation", "zwp_pointer_constraints_v1"] {
             assert!(!withheld(name), "{name}");
         }
-        for name in [
-            "zwlr_data_control_manager_v1", "ext_data_control_manager_v1", "zwp_primary_selection_device_manager_v1", "zwlr_screencopy_manager_v1",
-            "ext_image_copy_capture_manager_v1", "ext_output_image_capture_source_manager_v1", "zwlr_export_dmabuf_manager_v1",
-            "zkde_screencast_unstable_v1", "zwp_virtual_keyboard_manager_v1", "zwlr_virtual_pointer_manager_v1", "org_kde_kwin_fake_input",
-            "zwp_input_method_manager_v2", "zwlr_layer_shell_v1", "ext_session_lock_manager_v1", "zwlr_foreign_toplevel_manager_v1",
-            "ext_foreign_toplevel_list_v1", "org_kde_plasma_window_management", "zwlr_output_management_v1", "wp_security_context_manager_v1",
-        ] {
+        for name in ["", "wl_compositor2", "zwlr_output_manager_v1", "zwlr_screencopy_manager_v1", "ext_data_control_manager_v1", "org_kde_plasma_shell"] {
             assert!(withheld(name), "{name}");
         }
     }
