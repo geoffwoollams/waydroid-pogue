@@ -9,7 +9,7 @@
 use anyhow::{bail, ensure, Context, Result};
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
@@ -171,9 +171,8 @@ impl Image {
                 std::os::unix::fs::symlink(OsStr::from_bytes(&target), dest)?;
             }
             libc::S_IFREG => {
-                let mut w = BufWriter::with_capacity(1 << 20, File::create_new(dest)?);
-                self.read(i, &mut w)?;
-                w.flush()?;
+                // (one or two large pieces: nothing to gather)
+                self.read(i, &mut File::create_new(dest)?)?;
             }
             _ => bail!("inode {} is a device or pipe, which Android's images don't have", i.nid),
         }
