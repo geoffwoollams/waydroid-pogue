@@ -44,6 +44,12 @@ pub fn missing(session: &Session, paths: &Paths) -> Vec<Need> {
     v
 }
 
+/// Whether Android's apps may use a card's node.
+pub fn apps_can_use(session: &Session, node: &Path) -> bool {
+    let gid = userns::Map::new(session).ok().and_then(|m| m.gid(EVERYBODY));
+    gid.map_or(true, |gid| group_can_use(node, gid))
+}
+
 /// What about this computer rules Android out, whatever is set up: a code for `check`, and the reason. Only ARM
 /// computers differ in these: all x86_64 ones have 4 KiB pages and run 32-bit programs.
 pub fn unsupported() -> Option<(&'static str, &'static str)> {

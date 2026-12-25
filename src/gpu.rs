@@ -27,20 +27,20 @@ impl Gpu {
 pub const NVIDIA: &str = "nvidia";
 const ARM: bool = cfg!(target_arch = "aarch64");
 
-/// The card Android renders on. Where there is a choice: one that needs no add-on, unless the player's desktop was told to
-/// start this on NVIDIA's.
+/// The card Android renders on. Where there is a choice: NVIDIA's, unless the player's desktop was told not to
+/// (__NV_PRIME_RENDER_OFFLOAD=0).
 pub fn detect(paths: &Paths) -> Option<Gpu> {
     all(paths).into_iter().next()
 }
 
-/// Every card Android has a driver for, or the one asked for.
-fn all(paths: &Paths) -> Vec<Gpu> {
+/// Every card Android has a driver for, the best first, or the one asked for.
+pub fn all(paths: &Paths) -> Vec<Gpu> {
     if let Ok(node) = std::env::var("WAYDROID_POGUE_DRM") {
         return usable(paths, PathBuf::from(node)).into_iter().collect();
     }
     let mut cards: Vec<Gpu> = nodes().into_iter().filter_map(|n| usable(paths, n)).collect();
-    let offload = std::env::var("__NV_PRIME_RENDER_OFFLOAD").is_ok_and(|v| v == "1");
-    cards.sort_by_key(|g| g.is_nvidia() != offload);
+    let last = std::env::var("__NV_PRIME_RENDER_OFFLOAD").is_ok_and(|v| v == "0");
+    cards.sort_by_key(|g| g.is_nvidia() == last);
     cards
 }
 
@@ -60,8 +60,7 @@ pub fn nodes() -> Vec<PathBuf> {
 pub fn usable(paths: &Paths, node: PathBuf) -> Option<Gpu> {
     let mut g = describe(node)?;
     if g.is_nvidia() {
-        let known = std::fs::read_to_string(paths.addons().join(NVIDIA).join("drivers")).ok()?;
-        if ARM || !drives(&known, &driver_version()?) {
+        if ARM || !paths.addons().join(NVIDIA).exists() || unknown_driver(paths).is_some() {
             return None;
         }
         g.devices = vec!["/dev/nvidiactl".into(), nvidia_device(&g.render_node)?];
@@ -69,10 +68,17 @@ pub fn usable(paths: &Paths, node: PathBuf) -> Option<Gpu> {
     Some(g)
 }
 
-/// The add-on that would let Android use a card of this computer, where it can use none as it is.
+/// The add-on that would let Android use a card of this computer.
 pub fn wanted_addon(paths: &Paths) -> Option<&'static str> {
     let nvidia = || nodes().into_iter().filter_map(describe).any(|g| g.is_nvidia());
-    (!ARM && !paths.addons().join(NVIDIA).exists() && all(paths).is_empty() && nvidia()).then_some(NVIDIA)
+    (!ARM && !paths.addons().join(NVIDIA).exists() && nvidia()).then_some(NVIDIA)
+}
+
+/// The version of NVIDIA's driver here, if the add-on is there but doesn't know it.
+pub fn unknown_driver(paths: &Paths) -> Option<String> {
+    let addon = paths.addons().join(NVIDIA);
+    let known = std::fs::read_to_string(addon.join("drivers")).unwrap_or_default();
+    driver_version().filter(|v| addon.exists() && !drives(&known, v))
 }
 
 /// The version of NVIDIA's driver in use: 580.65.06

@@ -135,10 +135,7 @@ impl Android {
         if parts.is_empty() {
             bail!("no APKs in {}", file.display());
         }
-        let numbers: Vec<usize> = parts.iter().map(|p| p.0).collect();
-        self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), |n, to| {
-            Ok(std::io::copy(&mut zip.by_index(numbers[n])?, to)?)
-        })?;
+        self.install_parts(&mut zip, parts)?;
         // OBB files go through Android's shared storage, so they get its owners and permissions.
         for (i, name) in obbs {
             let dest = format!("/storage/emulated/0/{name}");
@@ -154,6 +151,27 @@ impl Android {
             }
         }
         Ok(())
+    }
+
+    /// Installs APKs of a ZIP, given as (number in it, name, size).
+    fn install_parts(&self, zip: &mut zip::ZipArchive<File>, parts: Vec<(usize, String, u64)>) -> Result<()> {
+        let numbers: Vec<usize> = parts.iter().map(|p| p.0).collect();
+        self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), |n, to| {
+            Ok(std::io::copy(&mut zip.by_index(numbers[n])?, to)?)
+        })
+    }
+
+    /// Installs the APKs of a backup (backup.rs).
+    pub fn install_backup(&self, file: &Path) -> Result<()> {
+        let mut zip = zip::ZipArchive::new(File::open(file)?)?;
+        let mut parts = Vec::new();
+        for i in 0..zip.len() {
+            let e = zip.by_index(i)?;
+            if let Some(name) = e.name().strip_prefix("apk/") {
+                parts.push((i, name.to_string(), e.size()));
+            }
+        }
+        self.install_parts(&mut zip, parts)
     }
 
     /// Installs APKs, given as (name, size). `copy` writes one, by its number.

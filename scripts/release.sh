@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
-# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, zip, xz, gcc, cargo,
+# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, zip, unzip, xz, gcc, cargo,
 # and docker for the ARM64 runtime and the nvidia add-on.
 # usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> <arm64 vendor.img>
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
@@ -23,6 +23,39 @@ pack pogue-overlay pogue-overlay-source.tar.xz
 cp -r "$repo/upstream/passt" "$work/passt"
 make -C "$work/passt" static VERSION="$passt" >/dev/null
 
+"$repo/scripts/sources.sh" "$out"
+"$repo/image/nvidia/build.sh" "$system" "$vendor" "$out"
+"$repo/image/build.sh" "$system" "$vendor" "$work/image" "$out/nvidia.zip"
+mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
+"$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
+for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
+"$repo/image/addons.sh" "$system" "$arm_system" "$out"
+pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the nvidia add-on)
+
+base="https://github.com/geoffwoollams/waydroid-pogue/releases/download/$tag"
+line() { [ ! -e "$out/$3" ] || echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
+list() {
+  {
+    sed -n '1,/^# ---- entries/p' "$repo/downloads_waydroid.txt"
+    echo
+    line runtime "$tag" waydroid-pogue-x86_64.tar.xz
+    line system "$tag" system.img.xz
+    line vendor "$tag" vendor.img.xz
+    line runtime/arm64 "$tag" waydroid-pogue-aarch64.tar.xz
+    line system/arm64 "$tag" system-arm64.img.xz
+    line vendor/arm64 "$tag" vendor-arm64.img.xz
+    line addon/webview/arm64 "$tag" webview-arm64.zip
+    line addon/icu70-arm "$tag" icu70-arm.zip
+    line addon/webview "$tag" webview.zip
+    line addon/nvidia "$tag" nvidia.zip
+    grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
+  } > "$work/downloads_waydroid.txt"
+  mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
+}
+# The runtime holds the list, for its own `download`; its own lines, which can't be in there yet, come after.
+rm -f "$out"/waydroid-pogue-*.tar.xz
+list
+
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
 "$repo/scripts/build-arm64.sh" "$work/arm64"
@@ -36,6 +69,7 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   cp -r "$repo/licenses" "$d/"
   cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$d/licenses/pasta-GPL-2.0-or-later.txt"
   python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
+  "$repo/image/nvidia/licenses.sh" "$d/licenses/display-driver"
   mkdir "$d/licenses/pogue-overlay"
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"
@@ -43,33 +77,6 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
 }
 bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt"
 bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta"
-
-"$repo/scripts/sources.sh" "$out"
-"$repo/image/build.sh" "$system" "$vendor" "$work/image"
-mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
-"$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
-for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
-"$repo/image/addons.sh" "$system" "$arm_system" "$out"
-"$repo/image/nvidia/build.sh" "$system" "$vendor" "$out"
-pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the nvidia add-on)
-
-base="https://github.com/geoffwoollams/waydroid-pogue/releases/download/$tag"
-line() { echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
-{
-  sed -n '1,/^# ---- entries/p' "$repo/downloads_waydroid.txt"
-  echo
-  line runtime "$tag" waydroid-pogue-x86_64.tar.xz
-  line system "$tag" system.img.xz
-  line vendor "$tag" vendor.img.xz
-  line runtime/arm64 "$tag" waydroid-pogue-aarch64.tar.xz
-  line system/arm64 "$tag" system-arm64.img.xz
-  line vendor/arm64 "$tag" vendor-arm64.img.xz
-  line addon/webview/arm64 "$tag" webview-arm64.zip
-  line addon/icu70-arm "$tag" icu70-arm.zip
-  line addon/webview "$tag" webview.zip
-  line addon/nvidia "$tag" nvidia.zip
-  grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
-} > "$work/downloads_waydroid.txt"
-mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
+list
 (cd "$out" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
 ls -la "$out"

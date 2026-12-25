@@ -11,16 +11,7 @@ const OURS: &str = "X-Waydroid-Pogue=true";
 
 /// Writes the game's shortcuts and returns where they are. `options` go to `launch`.
 pub fn create(session: &Session, app: &App, options: &[&str]) -> Result<Vec<PathBuf>> {
-    let exe = std::env::current_exe()?;
-    // (the folders this was told to use are for the shortcut too)
-    let folders = ["WAYDROID_POGUE_HOME", "WAYDROID_POGUE_IMAGES"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok().map(|to| format!("{v}={to}")));
-    let mut command: Vec<String> = folders.collect();
-    if !command.is_empty() {
-        command.insert(0, "env".into());
-    }
-    command.push(exe.to_str().context("the program's path is not text")?.into());
+    let mut command = this_program()?;
     command.extend(["launch".into(), app.package.clone()]);
     command.extend(options.iter().map(|o| o.to_string()));
     let text = entry(app, &command);
@@ -41,6 +32,20 @@ pub fn create(session: &Session, app: &App, options: &[&str]) -> Result<Vec<Path
     Ok(places)
 }
 
+/// The command that starts this program again, with the folders it was told to use.
+pub fn this_program() -> Result<Vec<String>> {
+    let exe = std::env::current_exe()?;
+    let folders = ["WAYDROID_POGUE_HOME", "WAYDROID_POGUE_IMAGES"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok().map(|to| format!("{v}={to}")));
+    let mut command: Vec<String> = folders.collect();
+    if !command.is_empty() {
+        command.insert(0, "env".into());
+    }
+    command.push(exe.to_str().context("the program's path is not text")?.into());
+    Ok(command)
+}
+
 /// Removes the game's shortcuts. Returns those that were there.
 pub fn remove(session: &Session, package: &str) -> Vec<PathBuf> {
     files(session, package).into_iter().filter(|p| ours(p) && std::fs::remove_file(p).is_ok()).collect()
@@ -52,10 +57,14 @@ fn ours(file: &Path) -> bool {
 
 fn files(session: &Session, package: &str) -> Vec<PathBuf> {
     let name = format!("waydroid-pogue-{package}.desktop");
-    let data = folder("XDG_DATA_HOME").unwrap_or_else(|| session.home.join(".local/share"));
-    let mut v = vec![data.join("applications").join(&name)];
+    let mut v = vec![data(session).join("applications").join(&name)];
     v.extend(desktop(session).map(|d| d.join(&name)));
     v
+}
+
+/// Where desktops look for the player's own programs, types and icons.
+pub fn data(session: &Session) -> PathBuf {
+    folder("XDG_DATA_HOME").unwrap_or_else(|| session.home.join(".local/share"))
 }
 
 fn folder(variable: &str) -> Option<PathBuf> {
@@ -93,13 +102,13 @@ fn entry(app: &App, command: &[String]) -> String {
 }
 
 /// A text as desktop entries have it, on one line.
-fn value(text: &str) -> String {
+pub fn value(text: &str) -> String {
     let text: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
     text.trim().replace('\\', "\\\\")
 }
 
 /// One word of a command.
-fn argument(word: &str) -> String {
+pub fn argument(word: &str) -> String {
     let word = word.replace('%', "%%");
     if !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || "/._-=%+:,@".contains(c)) {
         return word;

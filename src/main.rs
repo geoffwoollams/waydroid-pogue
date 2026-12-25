@@ -2,16 +2,20 @@
 
 mod addon;
 mod android;
+mod backup;
 mod bar;
 mod bar_draw;
 mod binder;
 mod container;
+mod download;
 mod erofs;
 mod gpu;
 mod menu;
+mod open;
 mod pads;
 mod paths;
 mod props;
+mod report;
 mod sandbox;
 mod setup;
 mod shortcut;
@@ -29,6 +33,8 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: waydroid-pogue <command>
 
   check                     what this machine supports
+  download [arm]            download Android and what this computer needs for it (about 500 MB), or newer
+                            versions; with arm also what runs ARM-only games
   setup                     (as root, once) add what `check` lists under setup
   start [--no-network] [--windowed]
                             start Android and wait until it is ready
@@ -47,6 +53,11 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             put the game, with its icon, on the desktop and in its menu
   shortcut --remove <package>
                             take it away again (uninstall does too)
+  open <file>               install an .apk / .xapk / .apks / .apkm file and start the game
+  open --register           have a double click on such files do that (--unregister: no longer)
+  backup <package> [file]   the game and its saves in one ZIP file
+  restore <file>            install the game from such a file, with the saves in it in place of those here
+  report [file]             a text file about this computer and the last start, for asking for help
   shell [command...]        a shell inside Android
   logcat [args...]          Android's log
   purge                     delete all games, their saves and the unpacked images
@@ -93,7 +104,10 @@ fn run(args: &[String]) -> Result<i32> {
     let session = Session::detect()?;
     let paths = Paths::new(&session);
     match cmd {
-        "check" => check(&session, &paths),
+        "check" => {
+            println!("{}", serde_json::to_string_pretty(&check(&session, &paths))?);
+            Ok(0)
+        }
         "setup" => {
             setup::run(&session)?;
             Ok(0)
@@ -144,23 +158,70 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "install" => {
-            if args.len() < 2 {
-                bail!("install what?");
+            println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..])?)?);
+            Ok(0)
+        }
+        "download" => {
+            download::run(&paths, &args[1..])?;
+            let missing = setup::missing(&session, &paths);
+            if !missing.is_empty() {
+                container::log::info("one thing left, once: sudo waydroid-pogue setup");
             }
+            Ok(0)
+        }
+        "open" => match args.get(1).map(String::as_str) {
+            Some("--register") => {
+                open::register(&session)?;
+                Ok(0)
+            }
+            Some("--unregister") => {
+                open::unregister(&session);
+                Ok(0)
+            }
+            Some(file) if !file.starts_with("--") => {
+                let path = std::path::Path::new(file);
+                open::tell(path, "");
+                let was_running = container::running(&paths).is_some();
+                let r = install(&session, &paths, &args[1..2]).and_then(|apps| launch(&session, &paths, &apps[0].package, true, false, was_running));
+                if let Err(e) = &r {
+                    open::tell(path, &format!("{e:#}"));
+                    if !was_running {
+                        let _ = container::stop(&paths);
+                    }
+                }
+                r.map(|_| 0)
+            }
+            _ => bail!("open which file?"),
+        },
+        "backup" => {
+            let package = args.get(1).context("back up which package? `apps` lists them")?;
+            let apps = android::known_apps(&paths)?;
+            let app = apps.iter().find(|a| a.package == *package).with_context(|| format!("{package} is not installed: `apps` lists what is"))?;
+            if android::Android::attach(&paths).is_ok_and(|a| !a.game_pids(package).is_empty()) {
+                bail!("{} is running: quit it first", app.label);
+            }
+            let file = args.get(2).cloned().unwrap_or_else(|| format!("{package} {}.zip", sys::local_time()));
+            backup::create(&session, &paths, app, file.as_ref())?;
+            println!("{file}");
+            Ok(0)
+        }
+        "restore" => {
+            let file = std::path::Path::new(args.get(1).context("restore which file?")?);
+            let package = backup::package(file)?;
             let a = start(&session, &paths, None, false)?;
-            // The clock is the computer's, so this tells which games are the new ones.
-            let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
-            for f in &args[1..] {
-                let t0 = Instant::now();
-                a.install(std::path::Path::new(f)).with_context(|| format!("installing {f}"))?;
-                container::log::info(&format!("installed {f} in {} ms", t0.elapsed().as_millis()));
-            }
+            a.install_backup(file)?;
+            a.force_stop(&package)?;
+            backup::put_back(&session, &paths, &package, file)?;
             let mut apps = a.refresh_apps()?;
-            apps.retain(|a| a.updated >= since);
-            if apps.is_empty() {
-                bail!("installed, but there is nothing in it to play");
-            }
+            apps.retain(|a| a.package == package);
             println!("{}", serde_json::to_string_pretty(&apps)?);
+            Ok(0)
+        }
+        "report" => {
+            let file = args.get(1).cloned().unwrap_or_else(|| "waydroid-pogue-report.txt".into());
+            std::fs::write(&file, report::text(&session, &paths, &check(&session, &paths))?).with_context(|| format!("writing {file}"))?;
+            println!("{file}");
+            container::log::info("it names games you have started: look through it before you give it to others");
             Ok(0)
         }
         "apps" => {
@@ -209,34 +270,7 @@ fn run(args: &[String]) -> Result<i32> {
             let windowed = args.iter().any(|a| a == "--windowed");
             let network = !args.iter().any(|a| a == "--no-network");
             let keep = args.iter().any(|a| a == "--keep-running");
-            let was_running = container::running(&paths).is_some();
-            let t0 = Instant::now();
-            let play = || -> Result<()> {
-                let a = start(&session, &paths, Some(network), windowed)?;
-                let since = a.launch(pkg)?;
-                container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
-                let r = a.wait_game_end(pkg, since);
-                if !(was_running || keep) && !a.game_pids(pkg).is_empty() {
-                    // Closed, but still there: a moment to finish saving.
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));
-                if was_running || keep {
-                    let _ = a.hide();
-                    let _ = a.force_stop(pkg);
-                }
-                r
-            };
-            let mut r = play();
-            if x11::unshared(&paths).exists() {
-                container::log::info("starting again, drawing with the processor");
-                container::stop(&paths)?;
-                r = play();
-            }
-            if !was_running && !keep {
-                container::stop(&paths)?;
-            }
-            r?;
+            launch(&session, &paths, pkg, network, windowed, keep)?;
             Ok(0)
         }
         "shell" => {
@@ -261,6 +295,59 @@ fn run(args: &[String]) -> Result<i32> {
     }
 }
 
+/// Installs the files and returns the games that were in them.
+fn install(session: &Session, paths: &Paths, files: &[String]) -> Result<Vec<android::App>> {
+    if files.is_empty() {
+        bail!("install what?");
+    }
+    let a = start(session, paths, None, false)?;
+    // The clock is the computer's, so this tells which games are the new ones.
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
+    for f in files {
+        let t0 = Instant::now();
+        a.install(std::path::Path::new(f)).with_context(|| format!("installing {f}"))?;
+        container::log::info(&format!("installed {f} in {} ms", t0.elapsed().as_millis()));
+    }
+    let mut apps = a.refresh_apps()?;
+    apps.retain(|a| a.updated >= since);
+    if apps.is_empty() {
+        bail!("installed, but there is nothing in it to play");
+    }
+    Ok(apps)
+}
+
+/// Runs a game until it ends. Android stops then, unless it was running before or is to be kept.
+fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, windowed: bool, keep: bool) -> Result<()> {
+    let was_running = container::running(paths).is_some();
+    let t0 = Instant::now();
+    let play = || -> Result<()> {
+        let a = start(session, paths, Some(network), windowed)?;
+        let since = a.launch(pkg)?;
+        container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
+        let r = a.wait_game_end(pkg, since);
+        if !(was_running || keep) && !a.game_pids(pkg).is_empty() {
+            // Closed, but still there: a moment to finish saving.
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));
+        if was_running || keep {
+            let _ = a.hide();
+            let _ = a.force_stop(pkg);
+        }
+        r
+    };
+    let mut r = play();
+    while x11::unshared(paths).exists() {
+        container::log::info("starting again, drawing another way");
+        container::stop(paths)?;
+        r = play();
+    }
+    if !was_running && !keep {
+        container::stop(paths)?;
+    }
+    r
+}
+
 /// Starts Android if it is not running, and waits until it is ready. `network`: whether it must
 /// have one, or None when that doesn't matter.
 fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool) -> Result<android::Android> {
@@ -282,8 +369,8 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
         Ok::<_, anyhow::Error>((a, t))
     };
     let mut booted = boot();
-    if booted.is_err() && x11::unshared(paths).exists() {
-        container::log::info("starting again, drawing with the processor");
+    while booted.is_err() && x11::unshared(paths).exists() {
+        container::log::info("starting again, drawing another way");
         container::stop(paths)?;
         booted = boot();
     }
@@ -294,13 +381,13 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
     Ok(a)
 }
 
-fn check(session: &Session, paths: &Paths) -> Result<i32> {
+fn check(session: &Session, paths: &Paths) -> serde_json::Value {
     let gpu = gpu::detect(paths);
     let images = ["system.img", "vendor.img"].iter().all(|i| {
         let image = paths.images().join(i);
         image.exists() || container::unpacked(paths, &image)
     });
-    let report = serde_json::json!({
+    serde_json::json!({
         // Not empty: `waydroid-pogue setup` has to run once as root (e.g. through pkexec).
         "setup": setup::missing(session, paths),
         "binderfs": binder::available(),
@@ -316,10 +403,8 @@ fn check(session: &Session, paths: &Paths) -> Result<i32> {
         "unsupported": setup::unsupported().map(|(code, _)| code),
         // The ARM translator for this CPU (ndk's licence allows AMD CPUs only); none on ARM.
         "translator": addon::translator_for_cpu(),
-        // The add-on Android needs to use a graphics card here (nvidia), if it can't use any yet.
+        // The add-on Android needs to use the best graphics card here (nvidia), if it isn't there yet.
         "graphics-addon": gpu::wanted_addon(paths),
         "addons": addon::list(paths),
-    });
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    Ok(0)
+    })
 }

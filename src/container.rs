@@ -120,18 +120,22 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     std::fs::write(&events, b"")?;
     std::fs::set_permissions(&events, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
 
-    let gpu = match display {
-        Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => match x11::card(paths)? {
-            x11::Card::Node(node) => gpu::usable(paths, node),
-            x11::Card::None => None,
-        },
-        _ => gpu::detect(paths),
+    let mut cards = match display {
+        Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => x11::cards(paths)?,
+        _ => gpu::all(paths),
     };
+    if let Some(n) = cards.iter().position(|g| crate::setup::apps_can_use(session, &g.render_node)) {
+        for g in cards.drain(..n) {
+            log::info(&format!("Android may not use the {} card yet: `sudo waydroid-pogue setup` allows it", g.kernel_driver));
+        }
+    }
+    let gpu = cards.into_iter().next();
+    if let Some(name) = gpu::wanted_addon(paths) {
+        log::info(&format!("add-on {name} may let Android use the NVIDIA card here"));
+    }
     if gpu.is_none() {
         log::info("no graphics card Android can use: drawing with the processor");
-        if let Some(name) = gpu::wanted_addon(paths) {
-            log::info(&format!("add-on {name} may let it use the card here"));
-        } else if let (true, Some(v)) = (paths.addons().join(gpu::NVIDIA).exists(), gpu::driver_version()) {
+        if let Some(v) = gpu::unknown_driver(paths) {
             log::info(&format!("(NVIDIA's driver here is {v}: add-on nvidia lists those it knows in its file drivers)"));
         }
     }

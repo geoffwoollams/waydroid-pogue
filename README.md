@@ -4,17 +4,30 @@
 
 <p align="center"><i>Android games, no Android in sight.</i></p>
 
+<h3 align="center">✅ NVIDIA &nbsp; ✅ X11 &nbsp; ✅ Wayland &nbsp; ✅ AMD &nbsp; ✅ Intel</h3>
+
 Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no Android in sight: no home screen,
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
 directly: one 5 MB static binary, with no LXC, Python or Waydroid install needed.
 
-**X11 support is added, so Wayland is no longer a requirement.** Unlike in Waydroid, games run on X11 and Wayland desktops
-alike, with the same title bar, full screen, mouse, keyboard and touch.
+**NVIDIA's own driver works.** Games are drawn by the graphics card, at your screen's full refresh rate. Where a computer has two cards, the NVIDIA
+one is used. It is for GeForce GTX 900 and newer, with driver version 535 or later; with a driver newer than it knows, Android uses
+another card, or else the processor, which is slower.
+
+**X11 works, so Wayland is no longer a requirement.** Games run on X11 and Wayland desktops alike, with the same title bar, full screen, mouse,
+keyboard and touch.
+
+| | waydroid-pogue | Waydroid |
+|---|---|---|
+| **NVIDIA's own driver** | ✅ drawn by the card | drawn by the processor |
+| **X11 desktops** | ✅ | needs a Wayland session |
+| **Wayland desktops** | ✅ | ✅ |
+| **AMD and Intel cards** | ✅ | ✅ |
 
 **It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
-and what time it is. Only the games use the network.
+and what time it is. Only the games use the network, and `download`, when you ask for it.
 
 It needs systemd, a Linux kernel with binderfs, `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch), and 1.3 GB of
 disk space plus the games. The download is about 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation.
@@ -22,20 +35,21 @@ disk space plus the games. The download is about 330 MB, plus 157 MB for WebView
 ## Using it
 
 ```
-waydroid-pogue check                       # what this machine supports, which ARM translator it needs (if any)
+waydroid-pogue download                    # Android, and what this computer needs for it (NVIDIA's part too)
+waydroid-pogue download arm                # also what runs games made only for ARM phones, which most are
+sudo waydroid-pogue setup                  # once, if `download` or `check` says so
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
+waydroid-pogue open --register             # a double click on an .apk file then installs and starts it
+waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
+waydroid-pogue report                      # a text file about your computer, for when you ask for help
 ```
 
-It runs as the player, without root. Some computers need one thing set up first, once: when `check` lists anything under `setup`, run
-`sudo waydroid-pogue setup`.
+It runs as the player, without root: only `setup` needs it, once, on computers that lack something Android needs.
 
 The menu (pause, volume, screenshot, quit) opens with View+B on a controller, Shift+Esc or the title bar's menu button. Controllers only work
 in the menu: they don't reach the games yet.
-
-**NVIDIA's own driver works too**, with the `nvidia` add-on: `waydroid-pogue addon add nvidia nvidia.zip`. It is for GeForce GTX 900 and newer, with
-driver version 535 or later. Without it, or with a driver newer than it knows, Android draws with the processor, which is slower.
 
 The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
 
@@ -44,6 +58,13 @@ The wiki has the rest:
 - [ARM games](https://github.com/geoffwoollams/waydroid-pogue/wiki/ARM-games): which translator fits, and ARM64 computers
 - [Settings](https://github.com/geoffwoollams/waydroid-pogue/wiki/Settings): the title bar, the window, the menu
 - [Troubleshooting](https://github.com/geoffwoollams/waydroid-pogue/wiki/Troubleshooting)
+
+## Thanks
+
+- To [Shiro836](https://github.com/Shiro836) and everyone behind [nvidia-prolapse](https://github.com/Shiro836/nvidia-prolapse) and
+  [waydroid-nvidia](https://github.com/Shiro836/waydroid-nvidia), who got Android drawing on NVIDIA's own driver.
+- To the [Waydroid](https://github.com/waydroid/waydroid) developers, whose Android images and display driver this is built on.
+- To [LineageOS](https://lineageos.org), and to [Mesa](https://www.mesa3d.org) and its NVK driver.
 
 ## Licences
 
