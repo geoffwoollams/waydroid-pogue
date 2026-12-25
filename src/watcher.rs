@@ -185,8 +185,7 @@ fn tell_info(calls: i32, call: &Call) -> Option<()> {
 }
 
 /// What `open_map` put in the file this link leads to. Only one of ours will do: opening anything else
-/// could do something. So the file is first held without opening it (O_PATH), as the caller could
-/// have another there by the time it is opened.
+/// could do something. So it is held first (O_PATH, which doesn't open it), then checked, then read.
 fn description(link: &str) -> Option<[u8; INFO]> {
     use std::os::unix::fs::OpenOptionsExt;
     let held = File::options().read(true).custom_flags(libc::O_PATH).open(link).ok()?;

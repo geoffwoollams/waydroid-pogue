@@ -562,20 +562,22 @@ mod tests {
     fn a_games_processes_are_its_own() {
         let dir = crate::sys::test_dir("pids");
         let a = pretend(&dir);
-        let mut all = ["org.b.game", "org.b.game:ads", "org.b.game2"].map(game);
+        // (its own, should this run twice at once)
+        let name = format!("org.p{}.game", std::process::id());
+        let mut all = ["", ":ads", "2"].map(|end| game(&format!("{name}{end}")));
         // (a child has its name a moment after it is made)
         std::thread::sleep(Duration::from_millis(100));
-        let mut pids = a.game_pids("org.b.game");
+        let mut pids = a.game_pids(&name);
         pids.sort();
         let mut own = [all[0].id() as i32, all[1].id() as i32];
         own.sort();
         assert_eq!(pids, own);
-        assert!(!a.is_game(all[2].id() as i32, "org.b.game") && !a.is_game(all[0].id() as i32, "org.b"));
+        assert!(!a.is_game(all[2].id() as i32, &name) && !a.is_game(all[0].id() as i32, name.trim_end_matches('e')));
         for c in &mut all {
             c.kill().unwrap();
             c.wait().unwrap();
         }
-        assert!(a.game_pids("org.b.game").is_empty());
+        assert!(a.game_pids(&name).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -583,9 +585,11 @@ mod tests {
     fn a_game_ends_with_its_last_process_or_when_home_comes_back() {
         let dir = crate::sys::test_dir("end");
         let a = pretend(&dir);
+        // (its own, should this run twice at once)
+        let name = format!("org.p{}.game", std::process::id());
         std::thread::scope(|s| {
-            let mut both = [game("org.c.game"), game("org.c.game:service")];
-            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            let mut both = [game(&name), game(&format!("{name}:service"))];
+            let waiting = s.spawn(|| a.wait_game_end(&name, 1000));
             std::thread::sleep(Duration::from_millis(500));
             both[0].kill().unwrap();
             both[0].wait().unwrap();
@@ -597,13 +601,12 @@ mod tests {
         });
         // One that starts itself anew has not ended.
         std::thread::scope(|s| {
-            let mut one = game("org.c.game");
-            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            let mut one = game(&name);
+            let waiting = s.spawn(|| a.wait_game_end(&name, 1000));
             std::thread::sleep(Duration::from_millis(500));
             one.kill().unwrap();
             one.wait().unwrap();
-            std::thread::sleep(Duration::from_millis(50));
-            let mut again = game("org.c.game");
+            let mut again = game(&name);
             std::thread::sleep(Duration::from_millis(500));
             assert!(!waiting.is_finished());
             again.kill().unwrap();
@@ -611,8 +614,8 @@ mod tests {
             waiting.join().unwrap().unwrap();
         });
         std::thread::scope(|s| {
-            let mut one = game("org.c.game");
-            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            let mut one = game(&name);
+            let waiting = s.spawn(|| a.wait_game_end(&name, 1000));
             let note = |text: &str| {
                 use std::io::Write;
                 File::options().append(true).open(home_file(&a.paths)).unwrap().write_all(text.as_bytes()).unwrap();
