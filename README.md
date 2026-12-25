@@ -25,6 +25,7 @@ disk space plus the games. The download is about 330 MB, plus 157 MB for WebView
 waydroid-pogue check                       # what this machine supports, which ARM translator it needs (if any)
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
+waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
 ```
 
 It runs as the player, without root. Some computers need one thing set up first, once: when `check` lists anything under `setup`, run

@@ -14,6 +14,7 @@ mod paths;
 mod props;
 mod sandbox;
 mod setup;
+mod shortcut;
 mod sys;
 mod userns;
 mod watcher;
@@ -42,6 +43,10 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   launch <package> [--no-network] [--windowed] [--keep-running]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
+  shortcut <package> [--no-network] [--windowed]
+                            put the game, with its icon, on the desktop and in its menu
+  shortcut --remove <package>
+                            take it away again (uninstall does too)
   shell [command...]        a shell inside Android
   logcat [args...]          Android's log
   purge                     delete all games, their saves and the unpacked images
@@ -125,7 +130,11 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "purge" => {
+            let apps = android::known_apps(&paths).unwrap_or_default();
             container::purge(&session, &paths)?;
+            for a in apps {
+                shortcut::remove(&session, &a.package);
+            }
             Ok(0)
         }
         "status" => {
@@ -167,11 +176,32 @@ fn run(args: &[String]) -> Result<i32> {
             let a = start(&session, &paths, None, false)?;
             a.uninstall(args.get(1).context("uninstall which package?")?)?;
             a.refresh_apps()?;
+            shortcut::remove(&session, &args[1]);
             Ok(0)
         }
         "list" => {
             let a = start(&session, &paths, None, false)?;
             println!("{}", serde_json::to_string_pretty(&a.list()?)?);
+            Ok(0)
+        }
+        "shortcut" => {
+            let (options, names): (Vec<&str>, Vec<&str>) = args[1..].iter().map(String::as_str).partition(|a| a.starts_with("--"));
+            let [package] = names[..] else { bail!("a shortcut for which package? `apps` lists them") };
+            android::check_package_name(package)?;
+            let files = match options[..] {
+                ["--remove"] => shortcut::remove(&session, package),
+                _ => {
+                    if let Some(o) = options.iter().find(|o| !["--no-network", "--windowed"].contains(o)) {
+                        bail!("{o} is not an option of shortcut");
+                    }
+                    let apps = android::known_apps(&paths)?;
+                    let app = apps.iter().find(|a| a.package == package);
+                    shortcut::create(&session, app.with_context(|| format!("{package} is not installed: `apps` lists what is"))?, &options)?
+                }
+            };
+            for f in files {
+                println!("{}", f.display());
+            }
             Ok(0)
         }
         "launch" => {
