@@ -9,6 +9,7 @@ mod container;
 mod erofs;
 mod gpu;
 mod menu;
+mod notify;
 mod pads;
 mod paths;
 mod props;

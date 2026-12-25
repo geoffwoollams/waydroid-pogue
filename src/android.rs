@@ -2,10 +2,13 @@
 //! tools (`cmd package`, `cmd activity`), so nothing has to run inside Android for us.
 
 use crate::container::{self, State};
+use crate::notify;
 use crate::paths::Paths;
 use crate::sandbox;
 use anyhow::{bail, Context, Result};
 use std::fs::File;
+use std::io::Read;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -331,8 +334,10 @@ impl Android {
 
     /// PogueHome's notes: ('P', t) when it went behind something, ('R', t) when it came back.
     fn home_events(&self) -> Vec<(char, u64)> {
-        std::fs::read_to_string(self.paths.data().join("pogue/home"))
-            .unwrap_or_default()
+        // (any app can write to it, so there is a limit)
+        let mut text = Vec::new();
+        let _ = File::open(home_file(&self.paths)).and_then(|f| f.take(1 << 20).read_to_end(&mut text));
+        String::from_utf8_lossy(&text)
             .lines()
             .filter_map(|l| {
                 let (k, t) = l.split_once(' ')?;
@@ -347,8 +352,23 @@ impl Android {
     pub fn wait_game_end(&self, package: &str, since: u64) -> Result<()> {
         let mut seen = false;
         let t0 = Instant::now();
+        // What tells of all that is looked at below: without it, or before the game is there, that is
+        // looked at every 200 ms.
+        let files = notify::Files::new()
+            .filter(|f| f.watch(&home_file(&self.paths), libc::IN_MODIFY) && f.watch(&self.paths.run, libc::IN_CREATE | libc::IN_MOVED_TO));
+        let android = notify::process(self.state.pid);
+        let mut game = Vec::new();
         loop {
-            std::thread::sleep(Duration::from_millis(200));
+            match (&files, &android) {
+                (Some(files), Some(android)) if !game.is_empty() => {
+                    let on: Vec<_> = [files.as_raw_fd(), android.as_raw_fd()].into_iter().chain(game.iter().map(|(_, end): &(i32, OwnedFd)| end.as_raw_fd())).collect();
+                    notify::wait(&on, Duration::from_secs(5));
+                    // (not more often than this, whatever is written)
+                    std::thread::sleep(Duration::from_millis(20));
+                    files.changed();
+                }
+                _ => std::thread::sleep(Duration::from_millis(200)),
+            }
             if crate::x11::unshared(&self.paths).exists() {
                 bail!("the game can't share the graphics card with X11");
             }
@@ -356,7 +376,20 @@ impl Android {
                 container::log::info("Android stopped");
                 return Ok(());
             }
-            let alive = !self.game_pids(package).is_empty();
+            // One that is still there is enough: all the computer's processes are only gone through
+            // when there is none.
+            let known = !game.is_empty();
+            game.retain(|(pid, _)| self.is_game(*pid, package));
+            let mut alive = !game.is_empty();
+            if !alive {
+                if known {
+                    // It may be starting itself anew.
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                let pids = self.game_pids(package);
+                alive = !pids.is_empty();
+                game = pids.into_iter().filter_map(|pid| Some((pid, notify::process(pid)?))).collect();
+            }
             seen |= alive;
             if seen && !alive {
                 container::log::info(&format!("{package} is no longer running"));
@@ -398,22 +431,23 @@ impl Android {
 
     /// Host PIDs of the package's processes inside this Android.
     pub fn game_pids(&self, package: &str) -> Vec<i32> {
-        let Ok(ns) = std::fs::read_link(format!("/proc/{}/ns/pid", self.state.pid)) else { return vec![] };
-        let mut pids = Vec::new();
-        let Ok(dir) = std::fs::read_dir("/proc") else { return pids };
-        for e in dir.filter_map(|e| e.ok()) {
-            let Ok(pid) = e.file_name().to_string_lossy().parse::<i32>() else { continue };
-            let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { continue };
-            let name = cmd.split(|&b| b == 0).next().unwrap_or(&[]);
-            let name = String::from_utf8_lossy(name);
-            if (name == package || name.starts_with(&format!("{package}:")))
-                && std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok().as_ref() == Some(&ns)
-            {
-                pids.push(pid);
-            }
-        }
-        pids
+        let Ok(dir) = std::fs::read_dir("/proc") else { return vec![] };
+        dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|pid| self.is_game(*pid, package)).collect()
     }
+
+    /// Whether a process is one of the package's in this Android.
+    fn is_game(&self, pid: i32, package: &str) -> bool {
+        let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
+        let name = cmd.split(|&b| b == 0).next().unwrap_or(&[]);
+        let ns = |pid: i32| std::fs::read_link(format!("/proc/{pid}/ns/pid")).ok();
+        name.strip_prefix(package.as_bytes()).is_some_and(|rest| rest.is_empty() || rest[0] == b':')
+            && ns(pid).is_some_and(|n| Some(n) == ns(self.state.pid))
+    }
+}
+
+/// Where PogueHome's notes are.
+fn home_file(paths: &Paths) -> PathBuf {
+    paths.data().join("pogue/home")
 }
 
 fn log_check_encrypted(zip: &mut zip::ZipArchive<File>) -> Result<()> {
@@ -478,7 +512,96 @@ pub fn nsexec_main(pid: i32, argv: &[String]) -> Result<i32> {
 
 #[cfg(test)]
 mod tests {
-    use super::crashed;
+    use super::*;
+
+    /// This test program, with some of its children as games.
+    fn pretend(dir: &Path) -> Android {
+        let me = std::process::id() as i32;
+        let state = State { pid: me, start_time: crate::sys::start_time(me).unwrap(), network: false, cgroup: "/nonexistent".into() };
+        let paths = Paths { root: dir.to_path_buf(), run: dir.join("run") };
+        std::fs::create_dir_all(&paths.run).unwrap();
+        std::fs::create_dir_all(paths.data().join("pogue")).unwrap();
+        std::fs::write(home_file(&paths), "").unwrap();
+        std::fs::write(paths.state(), serde_json::to_vec(&state).unwrap()).unwrap();
+        // (Android's commands do nothing here)
+        Android { state, exe: "/bin/true".into(), paths }
+    }
+
+    fn game(name: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        Command::new("sleep").arg0(name).arg("60").spawn().unwrap()
+    }
+
+    #[test]
+    fn a_games_processes_are_its_own() {
+        let dir = crate::sys::test_dir("pids");
+        let a = pretend(&dir);
+        let mut all = ["org.b.game", "org.b.game:ads", "org.b.game2"].map(game);
+        // (a child has its name a moment after it is made)
+        std::thread::sleep(Duration::from_millis(100));
+        let mut pids = a.game_pids("org.b.game");
+        pids.sort();
+        let mut own = [all[0].id() as i32, all[1].id() as i32];
+        own.sort();
+        assert_eq!(pids, own);
+        assert!(!a.is_game(all[2].id() as i32, "org.b.game") && !a.is_game(all[0].id() as i32, "org.b"));
+        for c in &mut all {
+            c.kill().unwrap();
+            c.wait().unwrap();
+        }
+        assert!(a.game_pids("org.b.game").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_game_ends_with_its_last_process_or_when_home_comes_back() {
+        let dir = crate::sys::test_dir("end");
+        let a = pretend(&dir);
+        std::thread::scope(|s| {
+            let mut both = [game("org.c.game"), game("org.c.game:service")];
+            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            std::thread::sleep(Duration::from_millis(500));
+            both[0].kill().unwrap();
+            both[0].wait().unwrap();
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!waiting.is_finished());
+            both[1].kill().unwrap();
+            both[1].wait().unwrap();
+            waiting.join().unwrap().unwrap();
+        });
+        // One that starts itself anew has not ended.
+        std::thread::scope(|s| {
+            let mut one = game("org.c.game");
+            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            std::thread::sleep(Duration::from_millis(500));
+            one.kill().unwrap();
+            one.wait().unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            let mut again = game("org.c.game");
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!waiting.is_finished());
+            again.kill().unwrap();
+            again.wait().unwrap();
+            waiting.join().unwrap().unwrap();
+        });
+        std::thread::scope(|s| {
+            let mut one = game("org.c.game");
+            let waiting = s.spawn(|| a.wait_game_end("org.c.game", 1000));
+            let note = |text: &str| {
+                use std::io::Write;
+                File::options().append(true).open(home_file(&a.paths)).unwrap().write_all(text.as_bytes()).unwrap();
+                std::thread::sleep(Duration::from_millis(400));
+            };
+            note("R 900\nP 1100\nR 1200\n");
+            assert!(!waiting.is_finished());
+            note("R 9000\n");
+            assert!(waiting.is_finished());
+            waiting.join().unwrap().unwrap();
+            one.kill().unwrap();
+            one.wait().unwrap();
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_the_games_own_crash_counts() {
