@@ -110,6 +110,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let pogue_dir = data.join("pogue");
     ensure_dir(&pogue_dir)?;
     let _ = std::fs::set_permissions(&pogue_dir, std::os::unix::fs::PermissionsExt::from_mode(0o1777));
+    // Here before any app is, so that none can put a folder or link of its own in its place.
+    ensure_dir(&pogue_dir.join("icons"))?;
     let events = pogue_dir.join("home");
     // Made here so that the player can read it whichever Android user writes to it, and new
     // each time: its times are the computer's uptime, which starts over.
