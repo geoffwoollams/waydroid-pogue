@@ -1,5 +1,6 @@
 //! The controllers, read for the menu alone: Android's side doesn't have them.
 
+use crate::notify::Files;
 use pogue_overlay::overlay::pad;
 use std::collections::HashMap;
 use std::fs::File;
@@ -9,9 +10,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-pub const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// How often to look for new ones where Linux doesn't tell of them.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 // linux/input-event-codes.h
+const EV_SYN: u16 = 0;
+const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const BTN_SOUTH: u16 = 0x130;
@@ -74,8 +78,11 @@ struct Device {
     state: State,
 }
 
-#[derive(Default)]
 pub struct Pads {
+    /// Where the devices are: /dev/input
+    folder: PathBuf,
+    /// Tells of new ones, and of the right to read one.
+    news: Option<Files>,
     devices: HashMap<PathBuf, Device>,
     /// Those that are none, or not ours to read, by when they came.
     others: HashMap<PathBuf, std::time::SystemTime>,
@@ -87,14 +94,35 @@ pub struct Pads {
 pub type Change = (u32, Option<(u32, i32, i32)>);
 
 impl Pads {
-    pub fn fds(&self) -> impl Iterator<Item = RawFd> + '_ {
-        self.devices.values().map(|d| d.file.as_raw_fd())
+    pub fn new(folder: impl Into<PathBuf>) -> Pads {
+        Pads { folder: folder.into(), news: None, devices: HashMap::new(), others: HashMap::new(), next: 0, looked: None }
     }
 
-    /// Reads what they did since, and looks for new ones now and then.
-    pub fn read(&mut self) -> Vec<Change> {
+    pub fn fds(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.news.iter().map(|n| n.as_raw_fd()).chain(self.devices.values().map(|d| d.file.as_raw_fd()))
+    }
+
+    /// How long until `read` has something to do without being told.
+    pub fn wait(&self) -> Option<Duration> {
+        match (self.looked, &self.news) {
+            (None, _) => Some(Duration::ZERO),
+            (Some(_), Some(_)) => None,
+            (Some(t), None) => Some((t + LOOK_EVERY).saturating_duration_since(Instant::now())),
+        }
+    }
+
+    /// Reads what they did since, and looks for new ones. `told`: whether any of `fds` has something.
+    pub fn read(&mut self, told: bool) -> Vec<Change> {
         let mut changes = Vec::new();
-        if self.looked.is_none_or(|t| t.elapsed() >= LOOK_EVERY) {
+        let due = self.wait() == Some(Duration::ZERO);
+        if !told && !due {
+            return changes;
+        }
+        if self.looked.is_none() {
+            // (before looking, so that none is missed in between)
+            self.news = Files::new().filter(|n| n.watch(&self.folder, libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB | libc::IN_MOVED_TO));
+        }
+        if self.news.as_ref().is_some_and(|n| n.changed()) || due {
             self.looked = Some(Instant::now());
             self.look(&mut changes);
         }
@@ -107,9 +135,13 @@ impl Pads {
                         for e in buf[..n].chunks_exact(24) {
                             let half = |at: usize| u16::from_ne_bytes([e[at], e[at + 1]]);
                             let (kind, code) = (half(16), half(18));
+                            if (kind, code) == (EV_SYN, SYN_DROPPED) {
+                                // Linux had no room for all of them: as it is now, then.
+                                d.state = now(&d.file);
+                            }
                             d.state.event(kind, code, i32::from_ne_bytes(e[20..24].try_into().unwrap()));
                             // One by one, so that a short press isn't lost.
-                            if kind == 0 {
+                            if kind == EV_SYN {
                                 changes.push((d.id, Some((d.state.buttons, d.state.x, d.state.y))));
                             }
                         }
@@ -128,7 +160,7 @@ impl Pads {
     }
 
     fn look(&mut self, changes: &mut Vec<Change>) {
-        let Ok(dir) = std::fs::read_dir("/dev/input") else { return };
+        let Ok(dir) = std::fs::read_dir(&self.folder) else { return };
         let mut there = Vec::new();
         for e in dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("event")) {
             let path = e.path();
@@ -161,15 +193,23 @@ impl Pads {
 fn open(path: &std::path::Path) -> Option<(File, State)> {
     let file = File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path).ok()?;
     let mut keys = [0u8; 0x300 / 8];
-    let mut held = [0u8; 0x300 / 8];
-    let has = |bits: &[u8], code: u16| bits[code as usize / 8] >> (code % 8) & 1 != 0;
-    unsafe {
-        // EVIOCGBIT(EV_KEY), EVIOCGKEY
-        if libc::ioctl(file.as_raw_fd(), read_ioctl(0x20 + EV_KEY as libc::c_ulong, keys.len()), keys.as_mut_ptr()) < 0 || !has(&keys, BTN_SOUTH) {
-            return None;
-        }
-        libc::ioctl(file.as_raw_fd(), read_ioctl(0x18, held.len()), held.as_mut_ptr());
+    // EVIOCGBIT(EV_KEY)
+    let asked = unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x20 + EV_KEY as libc::c_ulong, keys.len()), keys.as_mut_ptr()) };
+    if asked < 0 || !has(&keys, BTN_SOUTH) {
+        return None;
     }
+    let state = now(&file);
+    Some((file, state))
+}
+
+fn has(bits: &[u8], code: u16) -> bool {
+    bits[code as usize / 8] >> (code % 8) & 1 != 0
+}
+
+/// What a controller's buttons and stick are at now.
+fn now(file: &File) -> State {
+    let mut held = [0u8; 0x300 / 8];
+    unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x18, held.len()), held.as_mut_ptr()) }; // EVIOCGKEY
     let mut state = State::default();
     for axis in [ABS_X, ABS_Y] {
         // struct input_absinfo: value, minimum, maximum, fuzz, flat, resolution
@@ -184,12 +224,43 @@ fn open(path: &std::path::Path) -> Option<(File, State)> {
             state.event(EV_KEY, code, 1);
         }
     }
-    Some((file, state))
+    state
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_devices_are_told_of() {
+        let dir = crate::sys::test_dir("pads");
+        let mut pads = Pads::new(&dir);
+        assert_eq!(pads.wait(), Some(Duration::ZERO));
+        assert!(pads.read(false).is_empty());
+        assert_eq!((pads.wait(), pads.fds().count()), (None, 1));
+        let told = |pads: &Pads| {
+            let mut on: Vec<_> = pads.fds().map(crate::bar::poll_in).collect();
+            unsafe { libc::poll(on.as_mut_ptr(), on.len() as _, 0) > 0 }
+        };
+        assert!(!told(&pads));
+        // (a plain file, so not a controller: remembered, and not opened again)
+        std::fs::write(dir.join("event7"), "").unwrap();
+        assert!(told(&pads));
+        assert!(pads.read(true).is_empty());
+        assert!(!told(&pads) && pads.others.len() == 1);
+        std::fs::remove_file(dir.join("event7")).unwrap();
+        assert!(told(&pads));
+        pads.read(true);
+        assert!(!told(&pads) && pads.others.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_being_told_it_looks_now_and_then() {
+        let mut pads = Pads::new("/nonexistent");
+        pads.read(false);
+        assert!(pads.fds().count() == 0 && pads.wait().is_some_and(|w| w > Duration::ZERO && w <= LOOK_EVERY));
+    }
 
     #[test]
     fn buttons_and_sticks() {

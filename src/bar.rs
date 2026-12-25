@@ -434,6 +434,8 @@ struct Conn {
     /// Every finger on the game: on which surface, and where.
     fingers: HashMap<(u32, i32), (u32, (i32, i32))>,
     pads: Pads,
+    /// Whether the controllers have something to say.
+    pads_told: bool,
     setup: std::sync::Arc<Setup>,
     memory: Memory,
     g: Globals,
@@ -459,7 +461,8 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
             Some(Conn {
                 keyboards: HashMap::new(),
                 fingers: HashMap::new(),
-                pads: Pads::default(),
+                pads: Pads::new("/dev/input"),
+                pads_told: false,
                 setup,
                 memory,
                 g,
@@ -488,7 +491,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
     let mut asked: Option<Instant> = None;
     let mut nudged = false;
     loop {
-        let mut fds: Vec<libc::pollfd> = ends.into_iter().chain(conn.iter().flat_map(|c| c.pads.fds())).map(poll_in).collect();
+        let mut fds: Vec<libc::pollfd> = ends.into_iter().chain(conn.iter().flat_map(|c| c.pad_fds())).map(poll_in).collect();
         for i in 0..2 {
             if queues[i].size > 0 {
                 fds[i].events |= libc::POLLOUT;
@@ -502,6 +505,9 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         let wait = conn.as_ref().and_then(|c| [c.wait(), quiet].into_iter().flatten().min()).map_or(-1, |d| d.as_millis() as i32 + 1);
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, wait) } < 0 {
             continue;
+        }
+        if let Some(conn) = &mut conn {
+            conn.pads_told = fds[2..].iter().any(|f| f.revents != 0);
         }
         for i in 0..2 {
             if fds[i].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
@@ -1311,7 +1317,17 @@ impl Conn {
 
     /// How long until `tick` has something to do.
     fn wait(&self) -> Option<Duration> {
-        self.bars.iter().flat_map(|b| [b.wait(), b.menu.as_ref().map(|m| m.wait())]).flatten().min()
+        let pads = self.has_menu().then(|| self.pads.wait());
+        self.bars.iter().flat_map(|b| [b.wait(), b.menu.as_ref().and_then(|m| m.wait())]).chain(pads).flatten().min()
+    }
+
+    fn has_menu(&self) -> bool {
+        self.bars.iter().any(|b| b.menu.is_some())
+    }
+
+    /// Only the menu reads the controllers: without one, nobody would, and what they say would wake us again and again.
+    fn pad_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
+        self.pads.fds().filter(|_| self.has_menu())
     }
 
     fn tick(&mut self, out: &mut Vec<u8>) {
@@ -1409,10 +1425,10 @@ impl Conn {
     }
 
     fn run_menus(&mut self, client: &mut Vec<u8>, out: &mut Vec<u8>) {
-        if self.bars.iter().all(|b| b.menu.is_none()) {
+        if !self.has_menu() {
             return;
         }
-        let pads = self.pads.read();
+        let pads = self.pads.read(std::mem::take(&mut self.pads_told));
         for i in 0..self.bars.len() {
             let b = &mut self.bars[i];
             let (size, scale) = (b.size, b.menu_scale());

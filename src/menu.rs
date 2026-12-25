@@ -25,6 +25,8 @@ enum Job {
     Screenshot,
 }
 enum Done {
+    /// Nothing came of it.
+    Nothing,
     Volume(u32),
     Screenshot(bool),
 }
@@ -73,9 +75,9 @@ impl Menu {
     }
 
     /// How long until `tick` may have something to do.
-    pub fn wait(&self) -> Duration {
-        let next = self.overlay.next_change().map_or(crate::pads::LOOK_EVERY, |ms| Duration::from_millis(ms.max(4)));
-        if self.working > 0 { next.min(Duration::from_millis(50)) } else { next.min(crate::pads::LOOK_EVERY) }
+    pub fn wait(&self) -> Option<Duration> {
+        let next = self.overlay.next_change().map(|ms| Duration::from_millis(ms.max(4)));
+        next.into_iter().chain((self.working > 0).then_some(Duration::from_millis(50))).min()
     }
 
     /// A notch turns it one item, however many events it comes in.
@@ -91,6 +93,7 @@ impl Menu {
         while let Ok(done) = self.done.try_recv() {
             self.working = self.working.saturating_sub(1);
             match done {
+                Done::Nothing => {}
                 Done::Volume(percent) => self.overlay.set_volume(Some(percent)),
                 Done::Screenshot(worked) => self.overlay.screenshot_result(worked),
             }
@@ -130,7 +133,11 @@ fn worker(paths: &Paths, package: &str, title: &str, work: mpsc::Receiver<Job>, 
         Ok(steps) => {
             let _ = tell.send(Done::Volume(steps * 100 / STEPS));
         }
-        Err(e) => log::warn(&format!("menu: {e:#}")),
+        Err(e) => {
+            log::warn(&format!("menu: {e:#}"));
+            // (or the menu would keep looking for the answer)
+            let _ = tell.send(Done::Nothing);
+        }
     }
     let mut paused = false;
     let mut next = None;
