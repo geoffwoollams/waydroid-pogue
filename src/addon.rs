@@ -106,6 +106,11 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
             bail!("{} is not a proper add-on ({} goes through a link)", zip_path.display(), rel.display());
         }
         let mode = e.unix_mode().unwrap_or(0o644);
+        let link = mode & 0o170000 == 0o120000;
+        // Links are for inside Android. This one file is read out here.
+        if link && rel == Path::new("addon.prop") {
+            bail!("{} is not a proper add-on (its addon.prop is a link)", zip_path.display());
+        }
         if e.is_dir() {
             std::fs::create_dir_all(&out)?;
             continue;
@@ -114,7 +119,7 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
             std::fs::create_dir_all(parent)?;
         }
         let _ = std::fs::remove_file(&out);
-        if mode & 0o170000 == 0o120000 {
+        if link {
             let mut target = String::new();
             e.read_to_string(&mut target)?;
             std::os::unix::fs::symlink(target, &out)?;
@@ -212,6 +217,44 @@ pub fn list(paths: &Paths) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn zip_of(path: &Path, entries: &[(&str, &str, bool)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, text, link) in entries {
+            let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+            if *link {
+                z.add_symlink(*name, *text, options).unwrap();
+            } else {
+                z.start_file(*name, options).unwrap();
+                z.write_all(text.as_bytes()).unwrap();
+            }
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn links_stay_inside() {
+        let dir = crate::sys::test_dir("addon");
+        let paths = Paths { root: dir.join("home"), run: dir.join("run") };
+        let (outside, zip) = (dir.join("outside"), dir.join("a.zip"));
+        std::fs::create_dir(&outside).unwrap();
+        let out = outside.to_str().unwrap();
+        let add = |entries: &[(&str, &str, bool)]| {
+            zip_of(&zip, entries);
+            add(&paths, "webview", &[zip.clone()])
+        };
+        add(&[("root/system/a", "a", false), ("root/system/b", "/system/a", true), ("addon.prop", "x=1", false)]).unwrap();
+        let there = paths.addons().join("webview");
+        assert!(there.join("root/system/b").is_symlink());
+        // Through a link to a folder, and a file that would be written or read through one.
+        assert!(add(&[("root/l", out, true), ("root/l/f", "f", false)]).is_err());
+        assert!(add(&[("root/system/a", "a", false), ("addon.prop", &format!("{out}/new"), true)]).is_err());
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // The one there before is still whole.
+        assert_eq!(std::fs::read_to_string(there.join("addon.prop")).unwrap(), "x=1");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn places_entries() {
