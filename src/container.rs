@@ -111,8 +111,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let pogue_dir = data.join("pogue");
     ensure_dir(&pogue_dir)?;
     let _ = std::fs::set_permissions(&pogue_dir, std::os::unix::fs::PermissionsExt::from_mode(0o1777));
-    // Here before any app is, so that none can put a folder or link of its own in its place.
-    ensure_dir(&pogue_dir.join("icons"))?;
+    // Made here, as the player's: a folder, whatever is there now.
+    own_folder(&pogue_dir.join("icons"))?;
     let events = pogue_dir.join("home");
     // Made here so that the player can read it whichever Android user writes to it, and new
     // each time: its times are the computer's uptime, which starts over.
@@ -285,6 +285,14 @@ fn remove_cgroup_wait(dir: &Path, deadline: Instant) {
 /// Whether an image has been unpacked, so that the image itself is no longer needed.
 pub fn unpacked(paths: &Paths, image: &Path) -> bool {
     image.file_stem().is_some_and(|n| paths.rootfs().join(n).with_extension("stamp").exists())
+}
+
+/// Makes a folder. Anything else in its place goes; one that is there stays as it is.
+fn own_folder(path: &Path) -> Result<()> {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| !m.is_dir()) {
+        std::fs::remove_file(path).with_context(|| format!("removing {}", path.display()))?;
+    }
+    ensure_dir(path)
 }
 
 /// Unpacks the images again when they have changed (or for the first time).
@@ -711,6 +719,24 @@ fn with_kernel(list: &str, release: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::with_kernel;
+
+    #[test]
+    fn a_folder_is_one() {
+        let dir = crate::sys::test_dir("folder");
+        let (other, icons) = (dir.join("other"), dir.join("icons"));
+        std::fs::create_dir(&other).unwrap();
+        for to in [&other, &dir.join("nowhere")] {
+            std::os::unix::fs::symlink(to, &icons).unwrap();
+            super::own_folder(&icons).unwrap();
+            assert!(std::fs::symlink_metadata(&icons).unwrap().is_dir());
+            std::fs::write(icons.join("a.png"), "").unwrap();
+            super::own_folder(&icons).unwrap();
+            assert!(icons.join("a.png").exists());
+            std::fs::remove_dir_all(&icons).unwrap();
+        }
+        assert!(other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_kernel_in_use_is_listed() {
