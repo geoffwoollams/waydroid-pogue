@@ -108,7 +108,7 @@ impl Android {
             "apk" => {
                 let size = std::fs::metadata(file)?.len();
                 let name = file.file_name().unwrap().to_string_lossy().into_owned();
-                self.install_session(vec![(name, size)], |_, to| Ok(std::io::copy(&mut File::open(file)?, to)?))
+                self.install_session(vec![(name, size)], |_, to| pour(&mut File::open(file)?, to))
             }
             "xapk" | "apks" | "apkm" => self.install_bundle(file),
             _ => bail!("{} is not an APK or an APK bundle", file.display()),
@@ -116,7 +116,7 @@ impl Android {
     }
 
     fn install_bundle(&self, file: &Path) -> Result<()> {
-        let mut zip = zip::ZipArchive::new(File::open(file)?).context("reading the bundle")?;
+        let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(file)?)).context("reading the bundle")?;
         if zip.by_name("info.json").is_err() && file.extension().map_or(false, |e| e == "apkm") {
             // Older APKMirror bundles are encrypted.
             log_check_encrypted(&mut zip)?;
@@ -140,7 +140,7 @@ impl Android {
         }
         let numbers: Vec<usize> = parts.iter().map(|p| p.0).collect();
         self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), |n, to| {
-            Ok(std::io::copy(&mut zip.by_index(numbers[n])?, to)?)
+            pour(&mut zip.by_index(numbers[n])?, to)
         })?;
         // OBB files go through Android's shared storage, so they get its owners and permissions.
         for (i, name) in obbs {
@@ -150,8 +150,10 @@ impl Android {
                 .command(&["/system/bin/sh", "-c", "mkdir -p \"$1\" && cat > \"$2\"", "sh", dir, &dest])
                 .stdin(Stdio::piped())
                 .spawn()?;
-            std::io::copy(&mut zip.by_index(i)?, child.stdin.as_mut().unwrap())?;
-            drop(child.stdin.take());
+            let to = child.stdin.take().unwrap();
+            widen(&to);
+            pour(&mut zip.by_index(i)?, &mut &to)?;
+            drop(to);
             if !child.wait()?.success() {
                 bail!("copying {name} failed");
             }
@@ -179,8 +181,10 @@ impl Android {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .spawn()?;
-                let copied = copy(n, child.stdin.as_mut().unwrap());
-                drop(child.stdin.take());
+                let to = child.stdin.take().unwrap();
+                widen(&to);
+                let copied = copy(n, &mut &to);
+                drop(to);
                 // Android's own words say more than the broken pipe they come with.
                 let out = child.wait_with_output()?;
                 if !out.status.success() {
@@ -450,7 +454,29 @@ fn home_file(paths: &Paths) -> PathBuf {
     paths.data().join("pogue/home")
 }
 
-fn log_check_encrypted(zip: &mut zip::ZipArchive<File>) -> Result<()> {
+/// How much of a game is copied into Android at a time: games are large, and each piece wakes both sides.
+const PIECE: usize = 1 << 20;
+
+/// Has a pipe hold a whole piece, where Linux allows that much.
+fn widen(pipe: &impl AsRawFd) {
+    unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIECE as libc::c_int) };
+}
+
+/// Copies everything, in whole pieces.
+fn pour(from: &mut dyn Read, to: &mut dyn std::io::Write) -> Result<u64> {
+    let mut piece = Vec::with_capacity(PIECE);
+    let mut total = 0;
+    loop {
+        piece.clear();
+        if from.take(PIECE as u64).read_to_end(&mut piece)? == 0 {
+            return Ok(total);
+        }
+        to.write_all(&piece)?;
+        total += piece.len() as u64;
+    }
+}
+
+fn log_check_encrypted<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Result<()> {
     if zip.file_names().any(|n| n.ends_with(".apk")) {
         return Ok(());
     }
@@ -601,6 +627,14 @@ mod tests {
             one.wait().unwrap();
         });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_is_whole() {
+        let from: Vec<u8> = (0..PIECE * 2 + 5).map(|i| (i * 7 % 251) as u8).collect();
+        let mut to = Vec::new();
+        assert_eq!(pour(&mut &from[..], &mut to).unwrap(), from.len() as u64);
+        assert!(from == to);
     }
 
     #[test]
