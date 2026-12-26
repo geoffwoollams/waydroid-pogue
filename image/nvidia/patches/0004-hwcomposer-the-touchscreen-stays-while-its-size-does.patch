@@ -1,0 +1,76 @@
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 0d42b5c..2ec1828 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -764,6 +764,9 @@ static int32_t hwc_attribute(struct waydroid_hwc_composer_device_1* pdev,
+     char property[PROPERTY_VALUE_MAX];
+     int width = floor(pdev->display->width * pdev->display->scale);
+     int height = floor(pdev->display->height * pdev->display->scale);
++    /* The touch device's range is what these properties say when Android opens it: the size in
++     * use, not that of whichever mode was asked for last. */
++    bool in_use = true;
+     /* Per-config dimensions: the adapter queries every advertised config to
+      * build SurfaceFlinger's mode list, so answering with the *current* size
+      * for all of them would collapse the list to one mode. */
+@@ -772,6 +775,7 @@ static int32_t hwc_attribute(struct waydroid_hwc_composer_device_1* pdev,
+         if (config < pdev->display->modes.size()) {
+             width = pdev->display->modes[config].first;
+             height = pdev->display->modes[config].second;
++            in_use = config == (uint32_t)pdev->display->active_mode;
+         }
+     }
+     int density = 180;
+@@ -783,14 +787,16 @@ static int32_t hwc_attribute(struct waydroid_hwc_composer_device_1* pdev,
+             if (property_get("persist.waydroid.width_padding", property, nullptr) > 0)
+                 width -= atoi(property);
+             std::string width_str = std::to_string(width);
+-            property_set("waydroid.display_width", width_str.c_str());
++            if (in_use)
++                property_set("waydroid.display_width", width_str.c_str());
+             return width;
+         }
+         case HWC_DISPLAY_HEIGHT: {
+             if (property_get("persist.waydroid.height_padding", property, nullptr) > 0)
+                 height -= atoi(property);
+             std::string height_str = std::to_string(height);
+-            property_set("waydroid.display_height", height_str.c_str());
++            if (in_use)
++                property_set("waydroid.display_height", height_str.c_str());
+             return height;
+         }
+         case HWC_DISPLAY_DPI_X:
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 8ef25db..4f82713 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -268,7 +268,9 @@ finished_calibrating(struct display *d)
+ }
+ 
+ /* The touch device's coordinate range is the Android display size: publish it and
+- * recreate the pipe so InputFlinger reopens the device with the new range. */
++ * recreate the pipe so InputFlinger reopens the device with the new range. Only for a new one:
++ * without its touchscreen for a moment, Android starts the activity again, which some games
++ * do not survive while they load. */
+ static void
+ set_touch_size(struct display *display, int width, int height) {
+     if (display->touch) {
+@@ -277,11 +279,18 @@ set_touch_size(struct display *display, int width, int height) {
+         if (property_get("persist.waydroid.width_padding", property, nullptr) > 0)
+             width -= atoi(property);
+         std::string width_str = std::to_string(width);
+-        property_set("waydroid.display_width", width_str.c_str());
+ 
+         if (property_get("persist.waydroid.height_padding", property, nullptr) > 0)
+             height -= atoi(property);
+         std::string height_str = std::to_string(height);
++
++        char now_width[PROPERTY_VALUE_MAX], now_height[PROPERTY_VALUE_MAX];
++        property_get("waydroid.display_width", now_width, "");
++        property_get("waydroid.display_height", now_height, "");
++        if (width_str == now_width && height_str == now_height
++            && access(INPUT_PIPE_NAME[INPUT_TOUCH], F_OK) == 0)
++            return;
++        property_set("waydroid.display_width", width_str.c_str());
+         property_set("waydroid.display_height", height_str.c_str());
+ 
+         display->input_fd[INPUT_TOUCH] = -1;

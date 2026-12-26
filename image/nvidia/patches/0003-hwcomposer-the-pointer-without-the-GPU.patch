@@ -1,0 +1,45 @@
+diff --git a/hwcomposer/gralloc_handler.cpp b/hwcomposer/gralloc_handler.cpp
+index 2890ad6..39d50c1 100644
+--- a/hwcomposer/gralloc_handler.cpp
++++ b/hwcomposer/gralloc_handler.cpp
+@@ -419,7 +419,8 @@ void update_shm_buffer_generic(display *display, buffer *buffer) {
+     sem_post(&display->egl_go);
+     sem_wait(&display->egl_done);
+ }
+-void update_shm_buffer_default(display *, buffer *buffer) {
++/* Whether the pixels could be read. */
++bool copy_to_shm(buffer *buffer) {
+     void *data;
+     uint32_t shm_stride, src_stride;
+     android::Rect bounds(buffer->metadata.width, buffer->metadata.height);
+@@ -439,7 +440,21 @@ void update_shm_buffer_default(display *, buffer *buffer) {
+             }
+         }
+         android::GraphicBufferMapper::get().unlock(buffer->handle);
++        return true;
+     }
++    return false;
++}
++void update_shm_buffer_default(display *, buffer *buffer) {
++    copy_to_shm(buffer);
++}
++/* A LINEAR buffer, as the pointer's is, needs no GPU to be read, and ANGLE crashes when NVIDIA's driver refuses the
++ * import of one (egl::Image::onDestroy() of an image that was never made). */
++void update_shm_buffer_cros(display *display, buffer *buffer) {
++    auto *cros_handle = reinterpret_cast<const cros_gralloc_handle *>(buffer->handle);
++    const bool rgba = buffer->metadata.format == HAL_PIXEL_FORMAT_RGBA_8888 || buffer->metadata.format == HAL_PIXEL_FORMAT_RGBX_8888;
++    if (cros_handle->format_modifier == DRM_FORMAT_MOD_LINEAR && rgba && copy_to_shm(buffer))
++        return;
++    update_shm_buffer_generic(display, buffer);
+ }
+ }
+ 
+@@ -477,6 +492,8 @@ gralloc_handler::create_buffer_func gralloc_handler::select_create_buffer_impl(d
+ gralloc_handler::update_shm_buffer_func gralloc_handler::select_update_shm_buffer_impl(GrallocType gralloc_type) {
+     if (gralloc_type == GrallocType::GRALLOC_DEFAULT) {
+         return update_shm_buffer_default;
++    } else if (gralloc_type == GrallocType::GRALLOC_CROS) {
++        return update_shm_buffer_cros;
+     } else {
+         return update_shm_buffer_generic;
+     }
