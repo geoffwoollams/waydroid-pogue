@@ -8,7 +8,7 @@ use std::fmt::Write;
 pub const XDG_RUNTIME_DIR: &str = "/run/xdg";
 pub const WAYLAND_DISPLAY: &str = "wayland-0";
 
-pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<String> {
+pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>, bar: bool) -> Result<String> {
     let mut p = String::new();
     let mut set = |k: &str, v: &str| {
         let _ = writeln!(p, "{k}={v}");
@@ -55,6 +55,13 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     set("waydroid.pulse_runtime_path", &format!("{XDG_RUNTIME_DIR}/pulse"));
     set("waydroid.wayland_display", WAYLAND_DISPLAY);
     set("waydroid.stub_sensors_hal", "1");
+    if bar {
+        // The game's picture is made to fit its window, whatever size that has. (Without the title bar's process, which
+        // asks for full screen itself, the window would not get it.)
+        set("persist.waydroid.window_decorations", "true");
+        // Android's display keeps the screen's shape: another would have some games start again. (2 leaves only that one)
+        set("persist.waydroid.display_modes", "2");
+    }
     // Never a window for our blank home screen, only for the game.
     set("waydroid.blacklist_apps", "io.pogue.home");
 

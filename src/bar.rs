@@ -812,9 +812,7 @@ impl Conn {
             put(out, self.g.icons, 2, &[toplevel, object]);
             icon = Some((buffer, object));
         }
-        if self.setup.windowed {
-            put(out, toplevel, 12, &[]);
-        }
+        put(out, toplevel, if self.setup.windowed { 12 } else { 11 }, if self.setup.windowed { &[] } else { &[0] });
         let start = Mode { fullscreen: !self.setup.windowed, maximized: false, active: true };
         self.bars.push(Bar {
             toplevel,
@@ -1022,11 +1020,7 @@ impl Conn {
                         if !self.screen_known || !windowed {
                             (self.screen, self.screen_known) = ((w, h), true);
                         }
-                        // The first window, of the hidden home screen, sets the size Android starts
-                        // with. A change just as the game starts can pass the game by.
-                        if windowed {
-                            (w, h) = first_window(self.screen);
-                        }
+                        // (this first one, the hidden home screen's, sets the size Android draws at)
                     }
                     None => {}
                 }
@@ -1680,9 +1674,11 @@ impl Conn {
     }
 }
 
-/// The game's part of a window, before the player has chosen a size.
+/// The game's part of a window, before the player has chosen a size: of the screen's shape, as the game's picture is.
 pub fn first_window(screen: (i32, i32)) -> (i32, i32) {
-    (screen.0.min(1280).min(screen.0 * 4 / 5).max(320), screen.1.min(720).min(screen.1 * 4 / 5).max(180))
+    let (w, h) = (screen.0.max(1) as f64, screen.1.max(1) as f64);
+    let by = (1280.0 / w.max(h)).min(720.0 / w.min(h)).min(0.8);
+    (((w * by).round() as i32).max(320), ((h * by).round() as i32).max(180))
 }
 
 impl Bar {
@@ -1711,6 +1707,15 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_first_window_has_the_screens_shape() {
+        assert_eq!(first_window((2560, 1440)), (1280, 720));
+        assert_eq!(first_window((1920, 1200)), (1152, 720));
+        assert_eq!(first_window((3440, 1440)), (1280, 536));
+        assert_eq!(first_window((1280, 720)), (1024, 576));
+        assert_eq!(first_window((1200, 1920)), (720, 1152));
+    }
 
     #[test]
     fn the_home_screens_window_goes_after_its_first_picture() {

@@ -142,7 +142,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         }
     }
     let props_path = paths.run.join("waydroid.prop");
-    std::fs::write(&props_path, props::generate(session, paths, gpu.as_ref())?)?;
+    let wanted = display == Display::X11 || std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0");
+    std::fs::write(&props_path, props::generate(session, paths, gpu.as_ref(), wanted)?)?;
     // (init ignores it if others could write to it)
     std::fs::set_permissions(&props_path, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
 
@@ -168,7 +169,6 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     // Android's window goes by way of the title bar's process, which has the menu too. On X11, as in
     // Steam's game mode, there is no other way.
     let windowed = windowed && !bar::game_mode();
-    let wanted = display == Display::X11 || std::env::var("WAYDROID_POGUE_BAR").as_deref() != Ok("0");
     let bar = wanted.then(|| {
         let socket = paths.run.join("window");
         let _ = std::fs::remove_file(&socket);
