@@ -60,12 +60,24 @@ The wiki has the rest:
 - [Settings](https://github.com/geoffwoollams/waydroid-pogue/wiki/Settings): the title bar, the window, the menu
 - [Troubleshooting](https://github.com/geoffwoollams/waydroid-pogue/wiki/Troubleshooting)
 
+## Compared to Waydroid
+
+- NVIDIA's cards draw the games with NVIDIA's driver, and X11 desktops work as well as Wayland ones.
+- Only the game is seen, and Android stops when it ends. No Waydroid, LXC or Python has to be installed, and it runs without root
+  once set up.
+- Android is ready from cold in about 1.4 s, against 14 to 21 s for Waydroid, measured on an Intel laptop.
+- While a game plays, what waits for it to end sleeps instead of looking again and again.
+- Games fit their window, and come with a title bar, a menu, controllers, shortcuts and backups.
+- It contacts nobody.
+- Android's network can't reach the services of your own computer, and names from a game's files are never run as commands.
+
 ## Thanks
 
 - To [Shiro836](https://github.com/Shiro836) and everyone behind [nvidia-prolapse](https://github.com/Shiro836/nvidia-prolapse) and
   [waydroid-nvidia](https://github.com/Shiro836/waydroid-nvidia), who got Android drawing on NVIDIA cards.
 - To the [Waydroid](https://github.com/waydroid/waydroid) developers, whose Android images and display driver this is built on.
 - To [LineageOS](https://lineageos.org), and to [Mesa](https://www.mesa3d.org) and its NVK driver.
+- To the developers of [passt](https://passt.top), which gives Android its network.
 
 ## Licences
 
