@@ -65,7 +65,7 @@ The wiki has the rest:
 - NVIDIA's cards draw the games with NVIDIA's driver, and X11 desktops work as well as Wayland ones.
 - Only the game is seen, and Android stops when it ends. No Waydroid, LXC or Python has to be installed, and it runs without root
   once set up.
-- Android is ready from cold in about 1.4 s, against 14 to 21 s for Waydroid, measured on an Intel laptop.
+- Android is made to start quickly, within a few seconds.
 - While a game plays, what waits for it to end sleeps instead of looking again and again.
 - Games fit their window, and come with a title bar, a menu, controllers, shortcuts and backups.
 - It contacts nobody.
