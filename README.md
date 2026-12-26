@@ -30,7 +30,7 @@ keyboard and touch.
 and what time it is. Only the games use the network, and `download`, when you ask for it.
 
 It needs systemd, a Linux kernel with binderfs, `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch), and 1.3 GB of
-disk space plus the games. The download is about 330 MB, plus 157 MB for WebView and 18–79 MB for ARM translation.
+disk space plus the games. The download is about 330 MB, plus 157 MB for WebView, 12 MB for an NVIDIA card and 18–79 MB for ARM translation.
 
 ## Using it
 

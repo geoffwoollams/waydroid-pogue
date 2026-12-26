@@ -2,13 +2,14 @@
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
 # downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, patch, zip, unzip, xz, gcc, cargo,
 # and docker for the ARM64 runtime and the nvidia add-on.
-# usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> <arm64 vendor.img>
+# usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> [arm64 vendor.img]
+#   without the last, nothing for ARM64 computers is built (the ARM64 system image has the libraries that ARM games need)
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
 #   kinds of computer, all of the same build date.
 # Then publish dist/<tag>/* as the GitHub release <tag> and commit downloads_waydroid.txt.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-tag=$1 system=$2 vendor=$3 arm_system=$4 arm_vendor=$5
+tag=$1 system=$2 vendor=$3 arm_system=$4 arm_vendor=${5:-}
 out="$repo/dist/$tag"
 mkdir -p "$out"
 work=$(mktemp -d)
@@ -27,9 +28,12 @@ make -C "$work/passt" static VERSION="$passt-pogue" >/dev/null
 "$repo/image/nvidia/build.sh" "$system" "$vendor" "$out"
 "$repo/image/build.sh" "$system" "$vendor" "$work/image" "$out/nvidia.zip"
 mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
-"$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
-for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
+if [ -n "$arm_vendor" ]; then
+  "$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
+  for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
+fi
 "$repo/image/addons.sh" "$system" "$arm_system" "$out"
+[ -n "$arm_vendor" ] || rm -f "$out"/*-arm64.*
 pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the nvidia add-on)
 
 base="https://github.com/geoffwoollams/waydroid-pogue/releases/download/$tag"
@@ -58,7 +62,7 @@ list
 
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
-"$repo/scripts/build-arm64.sh" "$work/arm64"
+[ -z "$arm_vendor" ] || "$repo/scripts/build-arm64.sh" "$work/arm64"
 
 bundle() { # ARCHITECTURE RUNTIME PASTA
   local d="$work/runtime-$1"
@@ -76,7 +80,7 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   tar -C "$d" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-$1.tar.xz" .
 }
 bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt"
-bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta"
+[ -z "$arm_vendor" ] || bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta"
 list
 (cd "$out" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
 ls -la "$out"
