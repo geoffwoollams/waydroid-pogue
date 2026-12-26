@@ -1,4 +1,4 @@
-# Whose source is in upstream/, which is built from as it is: a name, where from, and the commit. Under each is what was left
+# Whose source is in upstream/, which is built from as it is, passt with patches/passt: a name, where from, and the commit. Under each is what was left
 # out of it, in .gitignore's way of writing. .git* is left out of all of them, as those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
 # Android itself isn't here: the images are made from Waydroid's own (image/), and image/sources.txt lists the source of

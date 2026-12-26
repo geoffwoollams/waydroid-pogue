@@ -16,8 +16,8 @@ and [LineageOS's build of it](https://github.com/LineageOS/android_external_chro
 **ICU's ARM libraries** (`icu70-arm.zip`) are from Waydroid's arm64 image of the same date, unchanged: Unicode licence,
 [licenses/icu.txt](licenses/icu.txt).
 
-**The runtime** (`waydroid-pogue-x86_64.tar.xz`, `waydroid-pogue-aarch64.tar.xz`) holds pasta, from [passt](https://passt.top) (GPL-2.0-or-later), whose
-source is in the same release, and Rust libraries under MIT, Apache-2.0 and similar licences, whose texts are in its
+**The runtime** (`waydroid-pogue-x86_64.tar.xz`, `waydroid-pogue-aarch64.tar.xz`) holds pasta, from [passt](https://passt.top) (GPL-2.0-or-later) with the
+changes in `patches/passt`, whose source is in the same release, and Rust libraries under MIT, Apache-2.0 and similar licences, whose texts are in its
 `licenses` folder. pogue-overlay (LGPL-3.0-or-later) draws the menu: its source is in the same release, and its fonts are
 under the SIL Open Font License. glibc (LGPL-2.1-or-later) is linked in statically.
 

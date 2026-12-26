@@ -420,11 +420,14 @@ fn start_network(pid: i32, paths: &Paths) -> Result<()> {
         log::warn("pasta not found: Android has no network");
         return Ok(());
     };
+    if !ours(&pasta) {
+        log::warn("using the system's pasta: Android can reach services on this computer's other addresses");
+    }
     let pidfile = paths.run.join("pasta.pid");
     stop_network(paths); // one left paused by an Android that died on its first start
     let _ = std::fs::remove_file(&pidfile);
     // No ports forwarded in either direction and the host's own services out of reach
-    // (--no-map-gw): Android only reaches out. DNS goes to the host's resolver through
+    // (--no-map-gw, on all of its addresses with patches/passt): Android only reaches out. DNS goes to the host's resolver through
     // DNS_ADDR, which works with a local stub resolver like systemd-resolved's. In pasta
     // mode DHCP leaves DNS out unless asked (--dhcp-dns), and giving -D would stop pasta
     // reading the host's resolv.conf, leaving nothing to forward to.
@@ -466,6 +469,16 @@ fn log_file(paths: &Paths) -> std::process::Stdio {
 }
 
 pub fn which(name: &str) -> Option<PathBuf> {
+    beside(name).or_else(|| std::env::var_os("PATH")?.to_str()?.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists()))
+}
+
+/// Whether `which` found it among this program's own.
+fn ours(program: &Path) -> bool {
+    program.file_name().and_then(|n| n.to_str()).and_then(beside).as_deref() == Some(program)
+}
+
+/// A program that came with this one.
+fn beside(name: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("WAYDROID_POGUE_LIBEXEC") {
         let p = Path::new(&dir).join(name);
         if p.exists() {
@@ -478,7 +491,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    std::env::var_os("PATH")?.to_str()?.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists())
+    None
 }
 
 // ---------------------------------------------------------------------------------------

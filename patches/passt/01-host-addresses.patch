@@ -1,0 +1,281 @@
+diff --git a/conf.c b/conf.c
+--- a/conf.c
++++ b/conf.c
+@@ -10,6 +10,9 @@
+  *
+  * Copyright (c) 2020-2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: a resolver at the host's main
++ * address goes by way of --dns-forward too
+  */
+ 
+ #include <arpa/inet.h>
+@@ -120,9 +123,14 @@
+ 	/* Special handling if guest or container can only access local
+ 	 * addresses via redirect, or if the host gateway is also a resolver and
+ 	 * we shadow its address
++	 *
++	 * The guest usually has the host's main address itself, and would look
++	 * for a resolver there in vain.
+ 	 */
+ 	if (IN4_IS_ADDR_LOOPBACK(ns) ||
+-	    IN4_ARE_ADDR_EQUAL(ns, &c->ip4.map_host_loopback)) {
++	    IN4_ARE_ADDR_EQUAL(ns, &c->ip4.map_host_loopback) ||
++	    (IN4_ARE_ADDR_EQUAL(ns, &c->ip4.addr) &&
++	     !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match))) {
+ 		if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match)) {
+ 			if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.map_host_loopback))
+ 				return;		/* Address unreachable */
+diff --git a/flow.c b/flow.c
+--- a/flow.c
++++ b/flow.c
+@@ -3,6 +3,9 @@
+  * Author: David Gibson <david@gibson.dropbear.id.au>
+  *
+  * Tracking for logical "flows" of packets.
++ *
++ * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
++ * host's own addresses from the guest
+  */
+ 
+ #include <errno.h>
+@@ -527,6 +530,11 @@
+ 	case PIF_TAP:
+ 		memcpy(f->tap_omac, MAC_UNDEF, ETH_ALEN);
+ 		tgtpif = fwd_nat_from_tap(c, proto, ini, tgt);
++		if (tgtpif == PIF_NONE) {
++			/* The guest can cause any number of these */
++			flow_dbg(flow, "The host's own address: not forwarded");
++			return NULL;
++		}
+ 		break;
+ 
+ 	case PIF_SPLICE:
+diff --git a/fwd.c b/fwd.c
+--- a/fwd.c
++++ b/fwd.c
+@@ -11,6 +11,9 @@
+  * Copyright Red Hat
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  * Author: David Gibson <david@gibson.dropbear.id.au>
++ *
++ * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
++ * host's own addresses from the guest
+  */
+ 
+ #include <assert.h>
+@@ -894,6 +897,67 @@
+ }
+ 
+ /**
++ * fwd_is_given_dns() - Is this a DNS server we told the guest to use?
++ * @c:		Execution context
++ * @addr:	Address as the guest gave it
++ *
++ * Return: true if @addr is one of the nameservers for DHCP, NDP and DHCPv6
++ */
++static bool fwd_is_given_dns(const struct ctx *c, const union inany_addr *addr)
++{
++	unsigned i;
++
++	if (inany_is_unspecified(addr))
++		return false; /* As the unused entries are */
++
++	for (i = 0; i < ARRAY_SIZE(c->ip4.dns); i++) {
++		if (inany_equals4(addr, &c->ip4.dns[i]))
++			return true;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(c->ip6.dns); i++) {
++		if (inany_equals6(addr, &c->ip6.dns[i]))
++			return true;
++	}
++
++	return false;
++}
++
++/**
++ * fwd_is_kept_host() - Is this one of the host's own addresses, with --no-map-gw?
++ * @c:		Execution context
++ * @addr:	Address as the guest gave it
++ *
++ * The host's services often listen on all of its addresses, and --no-map-gw is
++ * there to keep them from the guest: that goes for its other interfaces' (VPNs,
++ * bridges for containers and virtual machines) as well as for loopback.
++ *
++ * Return: true if @addr leads to the host itself and isn't to be reached
++ */
++static bool fwd_is_kept_host(const struct ctx *c, const union inany_addr *addr)
++{
++	const struct in_addr *v4 = inany_v4(addr);
++
++	if (v4 ? !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.map_host_loopback)
++	       : !IN6_IS_ADDR_UNSPECIFIED(&c->ip6.map_host_loopback))
++		return false;
++
++	/* Connecting to the unspecified address leads to loopback */
++	if (inany_is_unspecified(addr))
++		return true;
++
++	if (inany_equals4(addr, &c->ip4.map_guest_addr) ||
++	    inany_equals6(addr, &c->ip6.map_guest_addr))
++		return false;
++
++	if (v4)
++		return nl_addr_is_host(AF_INET, v4, 0);
++
++	return nl_addr_is_host(AF_INET6, &addr->a6,
++			       IN6_IS_ADDR_LINKLOCAL(&addr->a6) ? c->ifi6 : 0);
++}
++
++/**
+  * fwd_nat_from_tap() - Determine to forward a flow from the tap interface
+  * @c:		Execution context
+  * @proto:	Protocol (IP L4 protocol number)
+@@ -912,6 +976,9 @@
+ 	else if (is_dns_flow(proto, ini) &&
+ 		   inany_equals6(&ini->oaddr, &c->ip6.dns_match))
+ 		tgt->eaddr.a6 = c->ip6.dns_host;
++	else if (!(is_dns_flow(proto, ini) && fwd_is_given_dns(c, &ini->oaddr)) &&
++		 fwd_is_kept_host(c, &ini->oaddr))
++		return PIF_NONE;
+ 	else
+ 		nat_outbound(c, &ini->oaddr, &tgt->eaddr);
+ 
+diff --git a/netlink.c b/netlink.c
+--- a/netlink.c
++++ b/netlink.c
+@@ -10,6 +10,9 @@
+  *
+  * Copyright (c) 2020-2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
++ * host's own addresses from the guest
+  */
+ 
+ #include <sched.h>
+@@ -254,6 +257,80 @@
+ }
+ 
+ /**
++ * nl_addr_is_host() - Is an address one of the host's own, by its routes now?
++ * @af:		Address family, AF_INET or AF_INET6
++ * @addr:	Address, struct in_addr or struct in6_addr
++ * @ifi:	Interface index for link-local addresses, 0 otherwise
++ *
++ * This is asked while traffic is forwarded, so unlike the functions for the
++ * start it neither waits nor terminates. Without a clear answer it's not the
++ * host: the guest's network goes on working, whatever happens here.
++ *
++ * Return: true if traffic to @addr would be delivered to the host itself
++ */
++bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi)
++{
++	size_t alen = af == AF_INET ? sizeof(struct in_addr)
++				    : sizeof(struct in6_addr);
++	struct {
++		struct nlmsghdr nlh;
++		struct rtmsg rtm;
++		char attrs[RTA_SPACE(sizeof(struct in6_addr)) +
++			   RTA_SPACE(sizeof(unsigned int))];
++	} req = {
++		.nlh.nlmsg_type		= RTM_GETROUTE,
++		.nlh.nlmsg_flags	= NLM_F_REQUEST,
++		.nlh.nlmsg_seq		= nl_seq++,
++		.rtm.rtm_family		= af,
++		.rtm.rtm_dst_len	= alen * 8,
++		/* (IPv6 tells the table anyway, and answers differently) */
++		.rtm.rtm_flags		= af == AF_INET ? RTM_F_LOOKUP_TABLE : 0,
++	};
++	char buf[8192] __attribute__((aligned(__alignof__(struct nlmsghdr))));
++	struct rtattr *rta = (struct rtattr *)req.attrs;
++	ssize_t n;
++
++	rta->rta_type = RTA_DST;
++	rta->rta_len = RTA_LENGTH(alen);
++	memcpy(RTA_DATA(rta), addr, alen);
++	req.nlh.nlmsg_len = offsetof(__typeof__(req), attrs) + RTA_SPACE(alen);
++
++	if (ifi) {
++		rta = (struct rtattr *)(req.attrs + RTA_SPACE(alen));
++		rta->rta_type = RTA_OIF;
++		rta->rta_len = RTA_LENGTH(sizeof(ifi));
++		memcpy(RTA_DATA(rta), &ifi, sizeof(ifi));
++		req.nlh.nlmsg_len += RTA_SPACE(sizeof(ifi));
++	}
++
++	if (send(nl_sock, &req, req.nlh.nlmsg_len, MSG_DONTWAIT) < 0)
++		return false;
++
++	/* The kernel has answered by the time send() returns */
++	while ((n = recv(nl_sock, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
++		const struct nlmsghdr *nh = (struct nlmsghdr *)buf;
++		const struct rtmsg *rtm = NLMSG_DATA(nh);
++
++		if (!NLMSG_OK(nh, n) || nh->nlmsg_seq != req.nlh.nlmsg_seq)
++			continue; /* Left over from something else */
++
++		/* A transparent proxy may have everything delivered locally, by
++		 * a table of its own: that isn't the host's address. The kernel
++		 * keeps the local and main tables in one until there are rules,
++		 * and may name either.
++		 */
++		return nh->nlmsg_type == RTM_NEWROUTE &&
++		       nh->nlmsg_len >= NLMSG_LENGTH(sizeof(*rtm)) &&
++		       (rtm->rtm_table == RT_TABLE_LOCAL ||
++			rtm->rtm_table == RT_TABLE_MAIN) &&
++		       (rtm->rtm_type == RTN_LOCAL ||
++			rtm->rtm_type == RTN_ANYCAST);
++	}
++
++	return false;
++}
++
++/**
+  * nl_get_ext_if() - Get interface index supporting IP version being probed
+  * @s:	Netlink socket
+  * @af:	Address family (AF_INET or AF_INET6) to look for connectivity
+diff --git a/netlink.h b/netlink.h
+--- a/netlink.h
++++ b/netlink.h
+@@ -1,6 +1,9 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later
+  * Copyright (c) 2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
++ * host's own addresses from the guest
+  */
+ 
+ #ifndef NETLINK_H
+@@ -15,6 +18,7 @@
+ 
+ void nl_sock_init(const struct ctx *c, bool ns);
+ unsigned int nl_get_ext_if(int s, sa_family_t af);
++bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi);
+ int nl_route_get_def(int s, unsigned int ifi, sa_family_t af, void *gw);
+ int nl_route_set_def(int s, unsigned int ifi, sa_family_t af, const void *gw);
+ int nl_route_dup(int s_src, unsigned int ifi_src,
+diff --git a/passt.1 b/passt.1
+--- a/passt.1
++++ b/passt.1
+@@ -1,6 +1,7 @@
+ .\" SPDX-License-Identifier: GPL-2.0-or-later
+ .\" Copyright (c) 2020-2022 Red Hat GmbH
+ .\" Author: Stefano Brivio <sbrivio@redhat.com>
++.\" Changed for waydroid-pogue in December 2026: --no-map-gw
+ .TH passt 1
+ 
+ .SH NAME
+@@ -392,6 +393,9 @@
+ as destination, to the host. Implied if there is no gateway on the selected
+ default route, or if there is no default route, for any of the enabled address
+ families.
++With this option, none of the host's own addresses can be reached from the guest or
++target namespace, on whichever interface they are, other than for DNS, at
++the nameservers it was given or with \fB--dns-forward\fR.
+ 
+ .TP
+ .BR \-\-chroot-fallback

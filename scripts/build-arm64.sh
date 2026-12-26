@@ -12,7 +12,7 @@ if [ -z "${IMAGE:-}" ]; then
 fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-cp -r "$repo/upstream/passt" "$work/passt"
+"$repo/scripts/passt.sh" "$work/passt"
 mkdir -p "$out" "$repo/target"
 # (/build: without this computer's folder names in it)
 docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
@@ -20,7 +20,7 @@ docker run --rm --init --network none -u "$(id -u):$(id -g)" -e HOME=/tmp -e CAR
   -v "$repo:/build:ro" -v "$repo/target:/build/target" -v "$work/passt:/passt" -w /build "$IMAGE" bash -euo pipefail -c "
     export PATH=/opt/cargo/bin:\$PATH
     nice cargo build --offline --locked --release --quiet ${JOBS:+-j $JOBS} --target aarch64-unknown-linux-gnu
-    nice make -C /passt static CC=aarch64-linux-gnu-gcc VERSION=$passt >/dev/null"
+    nice make -C /passt static CC=aarch64-linux-gnu-gcc VERSION=$passt-pogue >/dev/null"
 cp "$repo/target/aarch64-unknown-linux-gnu/release/waydroid-pogue" "$out/waydroid-pogue"
 cp "$work/passt/passt" "$out/pasta"
 for f in waydroid-pogue pasta; do

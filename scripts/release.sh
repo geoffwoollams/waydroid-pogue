@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
-# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, zip, xz, gcc, cargo,
+# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, patch, zip, xz, gcc, cargo,
 # and docker for the ARM64 runtime.
 # usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> <arm64 vendor.img>
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
@@ -14,14 +14,14 @@ mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# pasta (passt project, GPL-2.0-or-later) and pogue-overlay (LGPL-3.0-or-later): built from upstream/, whose source of
+# pasta (passt project, GPL-2.0-or-later, with patches/passt) and pogue-overlay (LGPL-3.0-or-later): built from upstream/, whose source of
 # them the release carries too.
 passt=$(awk '$1 == "passt" { print substr($3, 1, 7) }' "$repo/upstream.txt")
-pack() { tar -C "$repo/upstream" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/$2" "$1"; }
-pack passt "passt-$passt-source.tar.xz"
+pack() { tar -C "${3:-$repo/upstream}" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/$2" "$1"; }
 pack pogue-overlay pogue-overlay-source.tar.xz
-cp -r "$repo/upstream/passt" "$work/passt"
-make -C "$work/passt" static VERSION="$passt" >/dev/null
+"$repo/scripts/passt.sh" "$work/passt"
+pack passt "passt-$passt-source.tar.xz" "$work" # (with our changes)
+make -C "$work/passt" static VERSION="$passt-pogue" >/dev/null
 
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
