@@ -450,7 +450,38 @@ struct Keyboard {
     time: u32,
 }
 
+/// What the window of Android's hidden home screen goes by.
+pub const HOME: &str = "pogue";
+
+/// That window. Android learns the screen's size and scale from it, with a picture nobody can
+/// see, and would then leave it there, black, until the game has a window.
+struct Home {
+    surface: u32,
+    xdg: u32,
+    pictures: u32,
+    gone: bool,
+}
+
+impl Home {
+    /// What goes on in place of this request. None: nothing.
+    fn request<'a>(&mut self, id: u32, op: u32, args: &'a [u8]) -> Option<&'a [u8]> {
+        const NOTHING: &[u8] = &[0; 12];
+        match (id == self.surface, op) {
+            (true, 1) => {
+                self.pictures += 1;
+                Some(if self.pictures > 1 { NOTHING } else { args })
+            }
+            // (the one that takes the window away is the last)
+            (true, 6) => (!std::mem::replace(&mut self.gone, self.pictures > 1)).then_some(args),
+            // An answer to what was said to the window before it went would be an error.
+            (false, 4) if id == self.xdg => (!self.gone).then_some(args),
+            _ => Some(args),
+        }
+    }
+}
+
 struct Conn {
+    home: Option<Home>,
     keyboards: HashMap<u32, Keyboard>,
     /// Every finger on the game: on which surface, and where.
     fingers: HashMap<(u32, i32), (u32, (i32, i32))>,
@@ -490,6 +521,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
                 next_id,
                 free: vec![],
                 kinds: HashMap::new(),
+                home: None,
                 bars: vec![],
                 pointers: HashMap::new(),
                 bar_touch: HashMap::new(),
@@ -614,6 +646,10 @@ impl Conn {
     // What Android asks of the desktop
 
     fn request(&mut self, id: u32, op: u32, args: &[u8], out: &mut Vec<u8>) {
+        let Some(args) = self.home.as_mut().map_or(Some(args), |h| h.request(id, op, args)) else { return };
+        if op == 0 && self.home.as_ref().is_some_and(|h| h.surface == id) {
+            self.home = None;
+        }
         let a = Args(args);
         let kind = if id == 1 {
             if op == 1 {
@@ -726,7 +762,10 @@ impl Conn {
             3 => {
                 let (app, _) = Args(args).string(0);
                 let Some(package) = app.strip_prefix("waydroid.").filter(|p| !p.is_empty()).map(String::from) else {
-                    return put_bytes(out, id, op, &string_arg("pogue"));
+                    if let Some(Kind::XdgSurface { surface }) = self.kinds.get(&xdg).copied() {
+                        self.home = Some(Home { surface, xdg, pictures: 0, gone: false });
+                    }
+                    return put_bytes(out, id, op, &string_arg(HOME));
                 };
                 put_bytes(out, id, op, &string_arg(&package));
                 let Some(Kind::XdgSurface { surface }) = self.kinds.get(&xdg).copied() else { return };
@@ -1672,6 +1711,23 @@ impl Bar {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_home_screens_window_goes_after_its_first_picture() {
+        let mut h = Home { surface: 5, xdg: 6, pictures: 0, gone: false };
+        let (picture, none): (&[u8], &[u8]) = (&[7; 12], &[0; 12]);
+        // what Android does: a commit for the size, a picture, and then the black one
+        assert_eq!(h.request(5, 6, &[]), Some(&[][..]));
+        assert_eq!(h.request(6, 4, &[1; 4]), Some(&[1; 4][..]));
+        assert_eq!(h.request(5, 1, picture), Some(picture));
+        assert_eq!(h.request(5, 6, &[]), Some(&[][..]));
+        assert_eq!(h.request(5, 1, picture), Some(none));
+        assert_eq!(h.request(5, 6, &[]), Some(&[][..]));
+        assert_eq!(h.request(5, 6, &[]), None);
+        assert_eq!(h.request(6, 4, &[1; 4]), None);
+        assert_eq!(h.request(8, 1, picture), Some(picture));
+        assert_eq!(h.request(5, 0, &[]), Some(&[][..]));
+    }
 
     #[test]
     fn a_game_is_offered_what_it_needs_and_no_more() {

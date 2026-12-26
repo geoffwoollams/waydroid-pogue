@@ -9,7 +9,7 @@
 //! order, scales, and lays the title bar on top), and shows that at the screen's next refresh
 //! (Present). Input is in x11_input.rs.
 
-use crate::bar::{first_window, poll_in};
+use crate::bar::{first_window, poll_in, HOME};
 use crate::bar_draw::HEIGHT;
 use crate::container::log;
 use crate::gpu::Gpu;
@@ -958,7 +958,7 @@ impl Server {
             let has_buffer = self.surfaces[&id].buffer != 0;
             if self.wins[i].told.is_none() {
                 self.configure(i);
-            } else if has_buffer && !self.wins[i].mapped {
+            } else if has_buffer && !self.wins[i].mapped && self.wins[i].app != HOME {
                 self.map(i)?;
             }
         }
