@@ -48,6 +48,9 @@ waydroid-pogue report                      # a text file about your computer, fo
 
 It runs as the player, without root: only `setup` needs it, once, on computers that lack something Android needs.
 
+**Games fit their window.** Maximise it, snap it to half the screen or drag its edges: games that can change their size draw themselves anew
+for it, and the others are scaled, with black bars where the shapes differ.
+
 **Controllers work** in games that support them, also when plugged in while playing. The menu (pause, volume, screenshot, quit) opens with View+B on
 a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
 
