@@ -12,11 +12,12 @@
 use crate::bar::{first_window, poll_in};
 use crate::bar_draw::HEIGHT;
 use crate::container::log;
+use crate::gpu::Gpu;
 use crate::paths::Paths;
 use crate::wire::*;
 use anyhow::{bail, Context, Result};
 use std::collections::{HashMap, VecDeque};
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use x11rb::connection::{Connection, RequestConnection};
@@ -68,7 +69,7 @@ const GLOBALS: [(&str, u32); 15] = [
     ("zwp_idle_inhibit_manager_v1", 1),
     ("zwp_pointer_constraints_v1", 1),
     ("zwp_relative_pointer_manager_v1", 1),
-    ("zwp_linux_dmabuf_v1", 3), // (last: not offered when the card's memory can't be shared)
+    ("zwp_linux_dmabuf_v1", 4), // (last: not offered when the card's memory can't be shared)
 ];
 
 /// The Wayland objects the other side has made.
@@ -106,6 +107,7 @@ pub enum Kind {
     RelativeManager,
     Relative,
     Dmabuf,
+    DmabufFeedback,
     Params,
     /// Nothing of it matters here but its end.
     Other,
@@ -260,6 +262,8 @@ pub struct Server {
     has_present: bool,
     dri3: Option<(u32, u32)>,
     modifiers: Vec<u64>,
+    /// The card X11 draws with.
+    card: Option<u64>,
     has_shm: bool,
     /// Pixels for each of Wayland's.
     pub scale: f64,
@@ -381,7 +385,10 @@ impl Server {
         let has_present = has(present::X11_EXTENSION_NAME) && x.present_query_version(1, 2)?.reply().is_ok();
         let has_shm = has("MIT-SHM") && x.shm_query_version()?.reply().is_ok_and(|v| (v.major_version, v.minor_version) >= (1, 2));
         x.render_query_version(0, 11)?.reply().context("RENDER")?;
-        let share = !software_note(&paths).exists();
+        let share = match std::env::var_os("WAYDROID_POGUE_DRM") {
+            Some(_) => refusals(&paths, &x) == 0,
+            None => !cards(&paths)?.is_empty(),
+        };
         let dri3 = if share && has(dri3::X11_EXTENSION_NAME) { x.dri3_query_version(1, 2)?.reply().ok().map(|v| (v.major_version, v.minor_version)) } else { None };
         let mut modifiers = vec![];
         if dri3.is_some_and(|v| v >= (1, 2)) {
@@ -411,6 +418,7 @@ impl Server {
             has_present,
             dri3,
             modifiers,
+            card: own_card(&x, root),
             has_shm,
             scale,
             monitor,
@@ -508,7 +516,7 @@ impl Server {
     // -----------------------------------------------------------------------------------
     // What the other side asks
 
-    fn bind(&mut self, name: &str, id: u32) {
+    fn bind(&mut self, name: &str, version: u32, id: u32) -> Result<()> {
         let kind = match name {
             "wl_compositor" => Kind::Compositor,
             "wl_subcompositor" => Kind::Subcompositor,
@@ -551,17 +559,44 @@ impl Server {
             "zwp_pointer_constraints_v1" => Kind::Constraints,
             "zwp_relative_pointer_manager_v1" => Kind::RelativeManager,
             "zwp_linux_dmabuf_v1" => {
-                for f in [ABGR, XBGR, ARGB, XRGB] {
+                // (from version 4 on it asks for them, below)
+                for (f, m) in self.card_formats().into_iter().filter(|_| version < 4) {
                     self.say(id, 0, &[f]);
-                    for m in self.modifiers.clone().into_iter().chain([IMPLICIT]) {
-                        self.say(id, 1, &[f, (m >> 32) as u32, m as u32]);
-                    }
+                    self.say(id, 1, &[f, (m >> 32) as u32, m as u32]);
                 }
                 Kind::Dmabuf
             }
             _ => Kind::Other,
         };
         self.kinds.insert(id, kind);
+        Ok(())
+    }
+
+    /// The kinds of buffer X11 takes, and how they may be arranged.
+    fn card_formats(&self) -> Vec<(u32, u64)> {
+        let arranged = || self.modifiers.iter().copied().chain([IMPLICIT]);
+        [ABGR, XBGR, ARGB, XRGB].into_iter().flat_map(|f| arranged().map(move |m| (f, m))).collect()
+    }
+
+    /// The same, and which card X11 draws with: NVIDIA's driver copies its frames for another one.
+    fn tell_card(&mut self, id: u32) -> Result<()> {
+        let formats = self.card_formats();
+        let table: Vec<u8> = formats.iter().flat_map(|(f, m)| [&f.to_ne_bytes()[..], &[0; 4], &m.to_ne_bytes()].concat()).collect();
+        let fd = unsafe { libc::memfd_create(c"pogue-formats".as_ptr(), libc::MFD_CLOEXEC) };
+        crate::sys::check(fd, "memory for the list of formats")?;
+        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+        std::io::Write::write_all(&mut file, &table)?;
+        self.sending.push(file.into());
+        self.say(id, 1, &[table.len() as u32]);
+        let card = array_arg(&self.card.unwrap_or(0).to_ne_bytes());
+        put_bytes(&mut self.out, id, 2, &card);
+        put_bytes(&mut self.out, id, 4, &card);
+        self.say(id, 6, &[0]);
+        let all: Vec<u8> = (0..formats.len() as u16).flat_map(u16::to_ne_bytes).collect();
+        put_bytes(&mut self.out, id, 5, &array_arg(&all));
+        self.say(id, 3, &[]);
+        self.say(id, 0, &[]);
+        Ok(())
     }
 
     fn request(&mut self, id: u32, op: u32, a: Args) -> Result<()> {
@@ -585,7 +620,7 @@ impl Server {
         match (kind, op) {
             (Kind::Registry, 0) => {
                 let (name, next) = a.string(1);
-                self.bind(&name, a.u(next + 1));
+                self.bind(&name, a.u(next), a.u(next + 1))?;
             }
             (Kind::Compositor, 0) => {
                 self.kinds.insert(a.u(0), Kind::Surface);
@@ -811,6 +846,10 @@ impl Server {
                 self.kinds.insert(a.u(0), Kind::Params);
                 self.params.insert(a.u(0), Params::default());
             }
+            (Kind::Dmabuf, 2 | 3) => {
+                self.kinds.insert(a.u(0), Kind::DmabufFeedback);
+                self.tell_card(a.u(0))?;
+            }
             (Kind::Params, 0) => {
                 self.params.remove(&id);
                 self.gone(id);
@@ -831,7 +870,7 @@ impl Server {
             // Everything else's end. (0 destroys nothing in these.)
             (
                 Kind::Other | Kind::Relative | Kind::CursorShape | Kind::Viewporter | Kind::Presentation | Kind::Fractional | Kind::CursorShapes | Kind::Icons
-                | Kind::Subcompositor | Kind::IdleManager | Kind::Constraints | Kind::RelativeManager | Kind::Dmabuf | Kind::WmBase | Kind::Output | Kind::XdgSurface { .. },
+                | Kind::Subcompositor | Kind::IdleManager | Kind::Constraints | Kind::RelativeManager | Kind::Dmabuf | Kind::DmabufFeedback | Kind::WmBase | Kind::Output | Kind::XdgSurface { .. },
                 0,
             ) => self.gone(id),
             _ => {}
@@ -973,8 +1012,10 @@ impl Server {
             self.x.dri3_pixmap_from_buffer(pixmap, self.root, len, size.0, size.1, p.stride as u16, 32, 32, fd)?.check().map_err(|e| e.to_string())
         };
         if let Err(why) = made {
-            // Android draws with the processor from now on.
-            std::fs::write(software_note(&self.paths), self.server_name())?;
+            // Android draws with the next card from now on, or with the processor.
+            let name = self.server_name();
+            let note = vec![name; refusals(&self.paths, &self.x) + 1].join("\n");
+            std::fs::write(software_note(&self.paths), note)?;
             std::fs::write(unshared(&self.paths), "")?;
             bail!("the graphics card's memory can't be shared with X11: {why}");
         }
@@ -1639,35 +1680,31 @@ fn server_name(x: &RustConnection) -> String {
     format!("{} {} {}", String::from_utf8_lossy(&s.vendor), s.release_number, kernel.trim())
 }
 
-pub enum Card {
-    /// The one X11 draws with.
-    Node(std::path::PathBuf),
-    /// Its memory can't be shared with X11.
-    None,
+/// How often this X11 has refused a card's memory. Another X11 or kernel, or a newer one, is worth another try.
+fn refusals(paths: &Paths, x: &RustConnection) -> usize {
+    let name = server_name(x);
+    std::fs::read_to_string(software_note(paths)).map_or(0, |n| n.lines().filter(|l| *l == name).count())
 }
 
-/// The graphics card whose memory X11 can show.
-pub fn card(paths: &Paths) -> Result<Card> {
-    let (x, n) = x11rb::connect(None).context("connecting to the X11 desktop")?;
-    let note = software_note(paths);
-    match std::fs::read_to_string(&note) {
-        Ok(n) if n == server_name(&x) => return Ok(Card::None),
-        // Another X11 or kernel, or a newer one: worth another try.
-        Ok(_) => std::fs::remove_file(&note)?,
-        Err(_) => {}
-    }
-    if x.extension_information(dri3::X11_EXTENSION_NAME)?.is_none() {
-        return Ok(Card::None);
-    }
-    x.dri3_query_version(1, 2)?.reply()?;
-    let Ok(open) = x.dri3_open(x.setup().roots[n].root, 0)?.reply() else { return Ok(Card::None) };
+/// The card X11 draws with: its number, if it lets others share it.
+fn own_card(x: &RustConnection, root: Window) -> Option<u64> {
+    x.extension_information(dri3::X11_EXTENSION_NAME).ok()??;
+    x.dri3_query_version(1, 2).ok()?.reply().ok()?;
+    let open = x.dri3_open(root, 0).ok()?.reply().ok()?;
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::fstat(open.device_fd.as_raw_fd(), &mut st) };
-    let device = format!("/sys/dev/char/{}:{}/device/drm", libc::major(st.st_rdev), libc::minor(st.st_rdev));
-    let node = std::fs::read_dir(device).ok().and_then(|d| {
-        d.filter_map(|e| e.ok()).map(|e| e.file_name()).find(|n| n.to_string_lossy().starts_with("renderD"))
-    });
-    Ok(node.map_or(Card::None, |n| Card::Node(std::path::Path::new("/dev/dri").join(n))))
+    crate::sys::check(unsafe { libc::fstat(open.device_fd.as_raw_fd(), &mut st) }, "X11's graphics card").ok()?;
+    Some(st.st_rdev)
+}
+
+/// The cards whose memory X11 can show, the best first: its own, and NVIDIA's, whose frames are copied for another card.
+pub fn cards(paths: &Paths) -> Result<Vec<Gpu>> {
+    let (x, n) = x11rb::connect(None).context("connecting to the X11 desktop")?;
+    let Some(own) = own_card(&x, x.setup().roots[n].root) else { return Ok(vec![]) };
+    let device = format!("/sys/dev/char/{}:{}/device/drm", libc::major(own), libc::minor(own));
+    let nodes: Vec<_> = std::fs::read_dir(device).into_iter().flatten().filter_map(|e| Some(e.ok()?.file_name())).collect();
+    let mut cards = crate::gpu::all(paths);
+    cards.retain(|g| g.is_nvidia() || nodes.iter().any(|n| g.render_node.file_name() == Some(n)));
+    Ok(cards.into_iter().skip(refusals(paths, &x)).collect())
 }
 
 #[cfg(test)]

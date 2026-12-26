@@ -43,9 +43,12 @@ struct ChildArgs {
     system: PathBuf,
     vendor: PathBuf,
     addons: Vec<PathBuf>,
+    /// Laid over the vendor image.
+    vendor_over: Option<PathBuf>,
     props: PathBuf,
     data: PathBuf,
-    render_node: Option<PathBuf>,
+    /// The graphics card's: where they are in Android's /dev too.
+    gpu_devices: Vec<PathBuf>,
     wayland: Option<PathBuf>,
     pulse: Option<PathBuf>,
     stage: PathBuf,
@@ -83,7 +86,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         bail!("Android can't run from {}: its path has a comma or a colon in it", paths.root.display());
     }
     userns::check_tools()?;
-    let missing = setup::missing(session);
+    let missing = setup::missing(session, paths);
     if !missing.is_empty() {
         bail!("this computer needs `waydroid-pogue setup` run once as root (missing: {})", serde_json::to_string(&missing)?);
     }
@@ -120,23 +123,39 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     std::fs::write(&events, b"")?;
     std::fs::set_permissions(&events, std::os::unix::fs::PermissionsExt::from_mode(0o666))?;
 
-    let gpu = match display {
-        Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => match x11::card(paths)? {
-            x11::Card::Node(node) => gpu::usable(node),
-            x11::Card::None => None,
-        },
-        _ => gpu::detect(),
+    let mut cards = match display {
+        Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => x11::cards(paths)?,
+        _ => gpu::all(paths),
     };
+    if let Some(n) = cards.iter().position(|g| crate::setup::apps_can_use(session, &g.render_node)) {
+        for g in cards.drain(..n) {
+            log::info(&format!("Android may not use the {} card yet: `sudo waydroid-pogue setup` allows it", g.kernel_driver));
+        }
+    }
+    let gpu = cards.into_iter().next();
+    if let Some(name) = gpu::wanted_addon(paths) {
+        log::info(&format!("add-on {name} may let Android use the NVIDIA card here"));
+    }
     if gpu.is_none() {
         log::info("no graphics card Android can use: drawing with the processor");
+        if let Some(v) = gpu::unknown_driver(paths) {
+            log::info(&format!("(NVIDIA's driver here is {v}: add-on nvidia lists those it knows in its file drivers)"));
+        }
     }
     let props_path = paths.run.join("waydroid.prop");
     std::fs::write(&props_path, props::generate(session, paths, gpu.as_ref())?)?;
     // (init ignores it if others could write to it)
     std::fs::set_permissions(&props_path, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
 
+    let nvidia = gpu.as_ref().is_some_and(gpu::Gpu::is_nvidia);
     let mut addons: Vec<PathBuf> = std::fs::read_dir(paths.addons())
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path().join("root")).filter(|p| p.is_dir()).collect())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .filter(|e| nvidia || e.file_name() != gpu::NVIDIA)
+                .map(|e| e.path().join("root"))
+                .filter(|p| p.is_dir())
+                .collect()
+        })
         .unwrap_or_default();
     addons.sort();
 
@@ -159,9 +178,10 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         system: paths.rootfs().join("system"),
         vendor: paths.rootfs().join("vendor"),
         addons,
+        vendor_over: nvidia.then(|| paths.addons().join(gpu::NVIDIA).join("vendor")).filter(|p| p.is_dir()),
         props: props_path,
         data,
-        render_node: gpu.as_ref().map(|g| g.render_node.clone()),
+        gpu_devices: gpu.map(|g| [vec![g.render_node], g.devices].concat()).unwrap_or_default(),
         wayland: bar.as_ref().map(|b| b.1.clone()).or(session.wayland_socket()),
         pulse: session.pulse_socket(),
         stage: paths.run.join("stage"),
@@ -560,7 +580,13 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 
     // Vendor image and the generated properties.
-    sys::bind(&a.vendor, &root.join("vendor"), true)?;
+    match &a.vendor_over {
+        Some(over) => {
+            let options = format!("lowerdir={}:{}", over.display(), a.vendor.display());
+            sys::mount(Some("overlay"), &root.join("vendor"), Some("overlay"), libc::MS_RDONLY, Some(&options))?;
+        }
+        None => sys::bind(&a.vendor, &root.join("vendor"), true)?,
+    }
     sys::bind(&a.props, &root.join("vendor/waydroid.prop"), true)?;
     allow_kernel(&root, st).context("telling Android of the kernel")?;
 
@@ -592,8 +618,8 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     for n in binder::DEVICES {
         sys::bind_file(&binderfs.join(n), &dev.join(n))?;
     }
-    if let Some(node) = &a.render_node {
-        sys::bind_file(node, &dev.join("dri").join(node.file_name().unwrap()))?;
+    for node in &a.gpu_devices {
+        sys::bind_file(node, &dev.join(node.strip_prefix("/dev").context("the graphics card's device file")?))?;
     }
     if let Ok(heaps) = std::fs::read_dir("/dev/dma_heap") {
         for h in heaps.filter_map(|e| e.ok()) {

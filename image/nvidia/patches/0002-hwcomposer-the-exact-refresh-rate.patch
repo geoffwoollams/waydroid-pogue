@@ -1,0 +1,13 @@
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 1d6214e..0d42b5c 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -1047,7 +1047,7 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+ 
+     pdev->vsync_callback_enabled = true;
+     if (pdev->display->refresh > 1000 && pdev->display->refresh < 1000000)
+-        pdev->vsync_period_ns = 1000 * 1000 * 1000 / (pdev->display->refresh / 1000);
++        pdev->vsync_period_ns = 1000000000000ll / pdev->display->refresh;   /* mHz: 143.9 Hz is not 143 */
+ 
+     /* Manual override: persist.waydroid.refresh_rate=<Hz> forces the vsync
+      * period reported to SurfaceFlinger regardless of what the wl_outputs

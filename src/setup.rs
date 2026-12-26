@@ -1,7 +1,7 @@
 //! What Android needs from the computer that only root can give. Most computers have it all
 //! already; where something is missing, `waydroid-pogue setup` adds it, once.
 
-use crate::paths::Session;
+use crate::paths::{Paths, Session};
 use crate::{binder, gpu, sys, userns};
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::MetadataExt;
@@ -9,7 +9,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Android's group that every app is in ("everybody").
-const EVERYBODY: u32 = 9997;
+pub const EVERYBODY: u32 = 9997;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -25,7 +25,7 @@ pub enum Need {
 }
 
 /// What is missing for this player. Run as the player.
-pub fn missing(session: &Session) -> Vec<Need> {
+pub fn missing(session: &Session, paths: &Paths) -> Vec<Need> {
     let mut v = Vec::new();
     if !binder::available() {
         v.push(Need::Binder);
@@ -37,13 +37,17 @@ pub fn missing(session: &Session) -> Vec<Need> {
             v.push(Need::UserNamespaces);
         }
         let gid = userns::Map::new(session).ok().and_then(|m| m.gid(EVERYBODY));
-        if let (Some(g), Some(gid)) = (gpu::detect(), gid) {
-            if !group_can_use(&g.render_node, gid) {
-                v.push(Need::Gpu);
-            }
+        if gid.is_some_and(|gid| gpu::detect(paths).is_some_and(|g| !group_can_use(&g.render_node, gid))) {
+            v.push(Need::Gpu);
         }
     }
     v
+}
+
+/// Whether Android's apps may use a card's node.
+pub fn apps_can_use(session: &Session, node: &Path) -> bool {
+    let gid = userns::Map::new(session).ok().and_then(|m| m.gid(EVERYBODY));
+    gid.map_or(true, |gid| group_can_use(node, gid))
 }
 
 /// What about this computer rules Android out, whatever is set up: a code for `check`, and the reason. Only ARM
@@ -120,7 +124,8 @@ pub fn run(session: &Session) -> Result<()> {
         allow_user_namespaces()?;
     }
     let gid = userns::Map::new(session)?.gid(EVERYBODY).context("group of Android's apps")?;
-    if gpu::detect().is_some_and(|g| !group_can_use(&g.render_node, gid)) {
+    // (all of them: an add-on added later may need one Android can't use yet)
+    if gpu::nodes().iter().any(|n| !group_can_use(n, gid)) {
         // Only for Android's apps, not everyone. The rule makes it last over restarts.
         let acl = format!("group:{gid}:rw");
         let tool = crate::container::which("setfacl").context("setfacl not found (package acl)")?;
@@ -131,10 +136,8 @@ pub fn run(session: &Session) -> Result<()> {
             tool.display()
         );
         write(&format!("/etc/udev/rules.d/72-waydroid-pogue-{}.rules", session.uid), &rule)?;
-        for e in std::fs::read_dir("/dev/dri")?.flatten() {
-            if e.file_name().to_string_lossy().starts_with("renderD") {
-                command("setfacl", &["-m", &acl, &e.path().to_string_lossy()])?;
-            }
+        for node in gpu::nodes() {
+            command("setfacl", &["-m", &acl, &node.to_string_lossy()])?;
         }
     }
     println!("waydroid-pogue is set up for {}", session.user);

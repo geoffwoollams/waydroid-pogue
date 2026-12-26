@@ -143,6 +143,13 @@ pub fn put_bytes(out: &mut Vec<u8>, id: u32, op: u32, args: &[u8]) {
     out.extend(args);
 }
 
+pub fn array_arg(b: &[u8]) -> Vec<u8> {
+    let mut v = (b.len() as u32).to_ne_bytes().to_vec();
+    v.extend(b);
+    v.resize(v.len().next_multiple_of(4), 0);
+    v
+}
+
 pub fn string_arg(s: &str) -> Vec<u8> {
     let mut v = (s.len() as u32 + 1).to_ne_bytes().to_vec();
     v.extend(s.as_bytes());
