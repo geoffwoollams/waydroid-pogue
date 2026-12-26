@@ -58,7 +58,7 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>) -> Result<S
     // Never a window for our blank home screen, only for the game.
     set("waydroid.blacklist_apps", "io.pogue.home");
 
-    // Add-ons (an ARM translator, WebView ...) bring their own properties.
+    // Add-ons (an ARM translator ...) bring their own properties.
     if let Ok(dir) = std::fs::read_dir(paths.addons()) {
         let mut addons: Vec<_> = dir.filter_map(|e| e.ok()).collect();
         addons.sort_by_key(|e| e.file_name());

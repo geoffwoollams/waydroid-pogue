@@ -127,7 +127,7 @@ impl Paths {
     pub fn rootfs(&self) -> PathBuf {
         self.root.join("rootfs")
     }
-    /// Add-ons laid over the system image, one folder each (houdini/, ndk/, webview/ ...),
+    /// Add-ons laid over the system image, one folder each (houdini/, ndk/ ...),
     /// each holding root/ (laid over Android's root: root/system/lib64/...) and an optional addon.prop.
     pub fn addons(&self) -> PathBuf {
         self.root.join("addons")

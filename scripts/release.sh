@@ -32,7 +32,7 @@ if [ -n "$arm_vendor" ]; then
   "$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
   for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
 fi
-"$repo/image/addons.sh" "$system" "$arm_system" "$out"
+"$repo/image/icu.sh" "$arm_system" "$work/icu70-arm"
 [ -n "$arm_vendor" ] || rm -f "$out"/*-arm64.*
 pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the driver for NVIDIA's cards)
 
@@ -48,9 +48,6 @@ list() {
     line runtime/arm64 "$tag" waydroid-pogue-aarch64.tar.xz
     line system/arm64 "$tag" system-arm64.img.xz
     line vendor/arm64 "$tag" vendor-arm64.img.xz
-    line addon/webview/arm64 "$tag" webview-arm64.zip
-    line addon/icu70-arm "$tag" icu70-arm.zip
-    line addon/webview "$tag" webview.zip
     grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
   } > "$work/downloads_waydroid.txt"
   mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
@@ -73,7 +70,7 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$d/licenses/pasta-GPL-2.0-or-later.txt"
   python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
   # (with the licences of the images' display driver too, which is built with it)
-  [ "$1" != x86_64 ] || unzip -q "$work/nvidia.zip" -d "$d/nvidia"
+  if [ "$1" = x86_64 ]; then unzip -q "$work/nvidia.zip" -d "$d/nvidia"; cp -r "$work/icu70-arm" "$d/"; fi
   mkdir "$d/licenses/pogue-overlay"
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"

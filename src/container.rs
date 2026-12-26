@@ -45,6 +45,8 @@ struct ChildArgs {
     addons: Vec<PathBuf>,
     /// Android's side of the graphics card's driver: root/ is laid over the system image, vendor/ over the vendor image.
     driver: Option<PathBuf>,
+    /// ICU's libraries for ARM programs, laid over the add-ons.
+    icu: Option<PathBuf>,
     props: PathBuf,
     data: PathBuf,
     /// The graphics card's: where they are in Android's /dev too.
@@ -145,7 +147,9 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     std::fs::set_permissions(&props_path, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
 
     let driver = gpu.as_ref().filter(|g| g.is_nvidia()).and_then(|_| gpu::nvidia_folder());
-    if let Some(d) = &driver {
+    // The libhoudini there is brings newer ICU libraries, which crash on Android 13: its own go over them.
+    let icu = beside("icu70-arm").filter(|_| paths.addons().join("houdini").exists());
+    for d in driver.iter().chain(&icu) {
         for_everyone(d);
     }
     let mut addons: Vec<PathBuf> = std::fs::read_dir(paths.addons())
@@ -178,6 +182,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         vendor: paths.rootfs().join("vendor"),
         addons,
         driver,
+        icu,
         props: props_path,
         data,
         gpu_devices: gpu.map(|g| [vec![g.render_node], g.devices].concat()).unwrap_or_default(),
@@ -340,6 +345,10 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
         userns::run(session, &["unpack".as_ref(), image.as_os_str(), new.as_os_str()]).with_context(|| format!("unpacking {}", image.display()))?;
         std::fs::rename(&new, &dir)?;
         std::fs::write(&noted, stamp)?;
+        // It was an add-on once: an old one would be laid over Android's own.
+        if dir.join("system/product/app/webview").is_dir() && crate::addon::remove(paths, "webview")? {
+            log::info("add-on webview removed: Android has it now");
+        }
         Ok(())
     };
     std::thread::scope(|s| {
@@ -591,14 +600,17 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(file, text)?;
     }
-    // (by a path without the signs that mean something to overlay)
-    let driver = a.driver.as_ref().map(|_| st.join("driver"));
-    if let (Some(from), Some(to)) = (&a.driver, &driver) {
-        std::fs::create_dir_all(to)?;
-        sys::bind(from, to, true)?;
-    }
-    let driver_root = driver.as_ref().map(|d| d.join("root"));
-    let dirs: Vec<_> = [&over].into_iter().chain(&driver_root).chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
+    // (what came with this program by a path without the signs that mean something to overlay)
+    let own = |from: &Option<PathBuf>, name: &str| -> Result<Option<PathBuf>> {
+        let Some(from) = from else { return Ok(None) };
+        let to = st.join(name);
+        std::fs::create_dir_all(&to)?;
+        sys::bind(from, &to, true)?;
+        Ok(Some(to))
+    };
+    let (driver, icu) = (own(&a.driver, "driver")?, own(&a.icu, "icu")?);
+    let own_roots: Vec<_> = driver.iter().chain(&icu).map(|d| d.join("root")).collect();
+    let dirs: Vec<_> = [&over].into_iter().chain(&own_roots).chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
     sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 
     // Vendor image and the generated properties.

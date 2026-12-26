@@ -1,14 +1,14 @@
-//! Add-ons: files laid over Android's system image when it starts (ARM translation, WebView).
+//! Add-ons: files laid over Android's system image when it starts (ARM translation).
 //!
 //! Each lives in addons/<name>/: root/ mirrors the image's root (root/system/lib64/...) and
 //! addon.prop holds properties Android reads at boot. `add` builds one from downloaded ZIPs:
 //! - supremegamers' translator archives (GitHub's <repo>-<commit>/prebuilts/...): prebuilts/
 //!   goes to root/system/, as waydroid_script does, and the add-on's properties are written
 //!   here (houdini, ndk);
-//! - our own add-ons (icu, webview): entries under root/ and an addon.prop, as they are.
+//! - others: entries under root/ and an addon.prop, as they are.
 //!
-//! Later files win, so `add houdini houdini.zip icu70-arm.zip` lays the ICU libraries Android
-//! 13 needs over the ones in houdini's archive.
+//! Later files win. Over houdini's own ICU libraries go those Android 13 needs, which come with this program
+//! (icu70-arm/, container.rs).
 
 use crate::paths::Paths;
 use anyhow::{bail, Context, Result};

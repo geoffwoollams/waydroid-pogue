@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 const USAGE: &str = "usage: waydroid-pogue <command>
 
   check                     what this machine supports
-  download [arm]            download Android and what this computer needs for it (about 500 MB), or newer
+  download [arm]            download Android and what this computer needs for it (about 460 MB), or newer
                             versions; with arm also what runs ARM-only games
   setup                     (as root, once) add what `check` lists under setup
   start [--no-network] [--windowed]
@@ -63,7 +63,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   logcat [args...]          Android's log
   purge                     delete all games, their saves and the unpacked images
   addon add <name> <zip>... add (or replace) an add-on from downloaded ZIPs:
-                            houdini or ndk (ARM translation), webview
+                            houdini or ndk (ARM translation)
   addon remove <name>       remove an add-on
   addon list                installed add-ons (JSON)
 ";

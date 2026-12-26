@@ -10,11 +10,11 @@ the runtime's `nvidia/licenses`.
 listed in [image/sources.txt](image/sources.txt) and published with each release as `third-party-sources.tar.xz`. One is
 changed: the name ALSA's PulseAudio plugin gives itself in the volume mixer, by `image/phone.py`.
 
-**WebView** (`webview.zip`, `webview-arm64.zip`) is LineageOS's build of Chromium 153.0.8010.36, unchanged: BSD-3-Clause, with parts under the
+**WebView**, in `system.img.xz`, is LineageOS's build of Chromium 153.0.8010.36, unchanged: BSD-3-Clause, with parts under the
 LGPL and other licences. Source: [Chromium at that version](https://chromium.googlesource.com/chromium/src/+/refs/tags/153.0.8010.36)
 and [LineageOS's build of it](https://github.com/LineageOS/android_external_chromium-webview).
 
-**ICU's ARM libraries** (`icu70-arm.zip`) are from Waydroid's arm64 image of the same date, unchanged: Unicode licence,
+**ICU's ARM libraries** (the folder `icu70-arm` in `waydroid-pogue-x86_64.tar.xz`) are from Waydroid's arm64 image of the same date, unchanged: Unicode licence,
 [licenses/icu.txt](licenses/icu.txt).
 
 **The driver for NVIDIA's cards** (the folder `nvidia` in `waydroid-pogue-x86_64.tar.xz`) holds Mesa's Vulkan driver NVK, with [nvidia-prolapse](https://github.com/Shiro836/nvidia-prolapse), which

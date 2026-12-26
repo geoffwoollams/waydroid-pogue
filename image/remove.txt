@@ -48,9 +48,6 @@ system/priv-app/MmsService
 system/priv-app/CalendarProvider
 system/priv-app/DynamicSystemInstallationService
 
-# WebView is an add-on: a download of its own
-system/product/app/webview
-
 # Media and fonts
 system/product/media/audio/ringtones
 system/product/media/audio/alarms

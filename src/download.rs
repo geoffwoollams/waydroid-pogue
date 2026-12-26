@@ -39,13 +39,12 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     if let Some(tool) = ["curl", "xz", "sha256sum"].iter().find(|t| which(t).is_none()) {
         bail!("{tool} is missing: install it first");
     }
-    let mut addons: Vec<&str> = vec!["webview"];
+    let mut addons: Vec<&str> = vec![];
     let installed = addon::list(paths);
     for a in asked {
         addons.push(match a.as_str() {
             "arm" => addon::translator_for_cpu().context("ARM computers run ARM games without a translator")?,
-            "webview" => "webview",
-            _ => bail!("download [arm] [webview]"),
+            _ => bail!("download [arm]"),
         });
     }
     // (a translator that is there is kept up to date too)
@@ -85,29 +84,18 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         done(name, item.sha256.into())?;
     }
     for name in addons {
-        let parts: &[&str] = if name == "houdini" { &["houdini", "icu70-arm"] } else { &[name] };
-        let items: Option<Vec<(&str, Item)>> = parts
-            .iter()
-            .map(|p| {
-                let of_ours = if *p == "webview" { here("addon/webview") } else { format!("addon/{p}") };
-                Some((*p, find(LIST, &of_ours)?))
-            })
-            .collect();
-        let Some(items) = items else {
+        let Some(item) = find(LIST, &format!("addon/{name}")) else {
             log::info(&format!("add-on {name}: this version has none to download"));
             continue;
         };
-        let sums = items.iter().map(|(_, i)| i.sha256).collect::<Vec<_>>().join(" ");
-        if current(name, installed.iter().any(|a| a == name), &sums) {
+        if current(name, installed.iter().any(|a| a == name), item.sha256) {
             log::info(&format!("add-on {name}: already here"));
             continue;
         }
-        let zips = items.iter().map(|(part, i)| fetch(&folder, part, i)).collect::<Result<Vec<PathBuf>>>()?;
-        addon::add(paths, name, &zips)?;
-        for z in zips {
-            std::fs::remove_file(z)?;
-        }
-        done(name, sums)?;
+        let zip = fetch(&folder, name, &item)?;
+        addon::add(paths, name, &[zip.clone()])?;
+        std::fs::remove_file(zip)?;
+        done(name, item.sha256.into())?;
     }
     let _ = std::fs::remove_dir(&folder);
     Ok(())
@@ -161,7 +149,7 @@ mod tests {
         let i = find("# system x\nsystem 1 abc 0 https://a/ https://b/\nsystem/arm64 2 def 0 https://c/\n", "system").unwrap();
         assert_eq!((i.version, i.sha256, i.sources), ("1", "abc", vec!["https://a/", "https://b/"]));
         assert!(find("addon/a 1 abc 0\n", "addon/a").is_none());
-        for name in ["system", "vendor", "addon/webview", "addon/icu70-arm", "addon/houdini", "addon/ndk"] {
+        for name in ["system", "vendor", "addon/houdini", "addon/ndk"] {
             let i = find(LIST, name).unwrap();
             assert!(i.sha256.len() == 64 && i.sources.iter().all(|s| s.starts_with("https://")), "{name}");
         }
