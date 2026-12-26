@@ -1,6 +1,7 @@
 package io.pogue.home;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -53,6 +54,7 @@ public class Apps {
             o.put("label", app.loadLabel(pm).toString());
             o.put("version", p.versionName == null ? "" : p.versionName);
             o.put("updated", p.lastUpdateTime);
+            o.put("resize", resize(pm, p.packageName));
             try (FileOutputStream out = new FileOutputStream(new File(icons, p.packageName + ".png"))) {
                 draw(icon(pm, app)).compress(Bitmap.CompressFormat.PNG, 100, out);
                 o.put("icon", p.packageName + ".png");
@@ -71,6 +73,52 @@ public class Apps {
         System.out.flush();
         // systemMain left threads running.
         System.exit(0);
+    }
+
+    /**
+     * Which new sizes the app takes while it runs: "any", only "wide" or "tall" ones, or "no", when Android would
+     * start its activity again.
+     */
+    private static String resize(PackageManager pm, String name) {
+        try {
+            PackageInfo p = pm.getPackageInfo(name, PackageManager.GET_ACTIVITIES);
+            String first = pm.getLaunchIntentForPackage(name).getComponent().getClassName();
+            int all = ActivityInfo.CONFIG_ORIENTATION | ActivityInfo.CONFIG_SCREEN_SIZE
+                    | ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE | ActivityInfo.CONFIG_SCREEN_LAYOUT;
+            String can = "no";
+            for (ActivityInfo a : p.activities) {
+                // (the game itself can be another activity than the one that starts it: it says so of itself then)
+                boolean takes = (a.configChanges & all) == all;
+                if (!takes && (a.name.equals(first) || (a.configChanges & ActivityInfo.CONFIG_ORIENTATION) != 0)) {
+                    return "no";
+                }
+                if (!a.name.equals(first)) {
+                    continue;
+                }
+                if (ActivityInfo.class.getField("resizeMode").getInt(a) == 0) {
+                    return "no";
+                }
+                switch (a.screenOrientation) {
+                    case ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:
+                    case ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE:
+                    case ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE:
+                    case ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE:
+                        can = "wide";
+                        break;
+                    case ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
+                    case ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT:
+                    case ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT:
+                    case ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT:
+                        can = "tall";
+                        break;
+                    default:
+                        can = "any";
+                }
+            }
+            return can;
+        } catch (Exception e) {
+            return "no";
+        }
     }
 
     /** The app's icon at the largest size it has. */

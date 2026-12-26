@@ -22,6 +22,9 @@ pub struct App {
     /// When it was installed or updated (ms since 1970).
     pub updated: u64,
     pub icon: Option<PathBuf>,
+    /// The new sizes it takes while it runs: any, wide, tall or no. (Not there: never asked.)
+    #[serde(default)]
+    pub resize: Option<String>,
 }
 
 /// The games as they were after the last install or uninstall. Doesn't need Android running.
@@ -259,6 +262,8 @@ impl Android {
         std::fs::create_dir_all(&kept)?;
         for a in &mut apps {
             check_package_name(&a.package)?;
+            // (an answer in any case, so it isn't asked again at each start)
+            a.resize.get_or_insert_with(|| "no".into());
             // Named after the package here too, whatever Android said.
             let name = format!("{}.png", a.package);
             let to = kept.join(&name);
@@ -291,6 +296,7 @@ impl Android {
     /// (uptime_ms), for wait_game_end.
     pub fn launch(&self, package: &str) -> Result<u64> {
         let component = self.launch_activity(package)?;
+        self.offer_sizes(package)?;
         // Home already behind something (the game, left running): nothing to wait for.
         let home_behind = matches!(self.home_events().last(), Some(('P', _)));
         let mut since = Self::uptime_ms();
@@ -329,6 +335,25 @@ impl Android {
             }
         }
         Ok(since)
+    }
+
+    /// Tells the display driver whether Android's display may take the window's size with this game, and takes back
+    /// the one the last game had, which Android keeps.
+    fn offer_sizes(&self, package: &str) -> Result<()> {
+        let of = |apps: &[App]| apps.iter().find(|a| a.package == package).and_then(|a| a.resize.clone());
+        let mut can = known_apps(&self.paths).ok().and_then(|a| of(&a));
+        let written = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if can.is_none() || written(self.paths.apps()) < written(self.paths.rootfs().join("system.stamp")) {
+            // Never asked, or of an earlier Android, which may not have known.
+            can = self.refresh_apps().ok().and_then(|a| of(&a));
+        }
+        let can = can.filter(|c| matches!(c.as_str(), "any" | "wide" | "tall")).unwrap_or("no".into());
+        self.sh(&format!(
+            "cmd window size | grep -q Override && cmd window size reset; \
+             setprop waydroid.app_resize '{can} {}'",
+            Self::uptime_ms()
+        ))?;
+        Ok(())
     }
 
     /// Closes the game's window (when Android keeps running).

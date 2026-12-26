@@ -1,0 +1,372 @@
+diff --git a/hwcomposer/display-resize.cpp b/hwcomposer/display-resize.cpp
+index 6fc7807..390e5be 100644
+--- a/hwcomposer/display-resize.cpp
++++ b/hwcomposer/display-resize.cpp
+@@ -115,7 +115,10 @@ resize_worker(struct display *display)
+         const int width = display->resize_width;
+         const int height = display->resize_height;
+         lock.unlock();
+-        announce_display_size(display, width, height);
++        if (display->resizeFollowsWindow)
++            announce_display_size(display, width, height);
++        else
++            follow_window_logically(display, width, height);
+         lock.lock();
+     }
+ }
+@@ -124,7 +127,7 @@ void
+ display_resize_start(struct display *display)
+ {
+     display->resizeFollowsWindow = property_get_bool(kCapabilityProperty, false);
+-    if (!display->resizeFollowsWindow) {
++    if (!display->resizeFollowsWindow && !display->wantDecorations) {
+         ALOGI("display resize: the Android display keeps the size it was calibrated with; "
+               "%s is not set, so this vendor image's composer HAL is not known to survive a "
+               "display reconnect while frames are in flight, and none is sent",
+@@ -133,7 +136,8 @@ display_resize_start(struct display *display)
+     }
+     ALOGI("display resize: the Android display follows the window (%s; settled after "
+           "persist.waydroid.resize_settle_ms, default %d ms)",
+-          kCapabilityProperty, kResizeSettleDefaultMs);
++          display->resizeFollowsWindow ? kCapabilityProperty : "its logical size, for apps that can",
++          kResizeSettleDefaultMs);
+     display->resize_armed = false;
+     display->resize_quit = false;
+     display->resize_thread = std::thread(resize_worker, display);
+@@ -142,7 +146,7 @@ display_resize_start(struct display *display)
+ void
+ display_resize_arm(struct display *display, int width, int height)
+ {
+-    if (!display->resizeFollowsWindow)
++    if (!display->resizeFollowsWindow && !display->wantDecorations)
+         return;
+     const auto settle = std::chrono::milliseconds(std::max(0, property_get_int32(
+             "persist.waydroid.resize_settle_ms", kResizeSettleDefaultMs)));
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 2ec1828..09371de 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -508,7 +508,40 @@ out:
+     return res;
+ }
+ 
++/* Leaves out what a composed frame has around the part Android shows its logical display in: it
++ * would reach out of the window. (The layers of apps end there by themselves.) */
++static void clip_to_content(struct display *display, hwc_layer_1 *layer) {
++    hwc_rect_t to;
++    {
++        std::scoped_lock lock(display->modes_mutex);
++        to = display->content;
++    }
++    hwc_rect_t &frame = layer->displayFrame;
++    const hwc_rect_t cut = {std::max(frame.left, to.left), std::max(frame.top, to.top),
++                            std::min(frame.right, to.right), std::min(frame.bottom, to.bottom)};
++    if (layer->transform != 0 || cut.left >= cut.right || cut.top >= cut.bottom)
++        return;
++    hwc_frect_t &crop = layer->sourceCropf;
++    const float x = (crop.right - crop.left) / (frame.right - frame.left);
++    const float y = (crop.bottom - crop.top) / (frame.bottom - frame.top);
++    crop = {crop.left + (cut.left - frame.left) * x, crop.top + (cut.top - frame.top) * y,
++            crop.right - (frame.right - cut.right) * x, crop.bottom - (frame.bottom - cut.bottom) * y};
++    frame = cut;
++}
++
+ int apply_hwc_layer_to_window(waydroid_hwc_composer_device_1 *pdev, hwc_layer_1 *hwc_layer, size_t hwc_layer_index, window *window) {
++    /* (Android keeps the frame and crop from one commit to the next: they are put back) */
++    struct unclipped {
++        hwc_layer_1 *layer;
++        hwc_rect_t frame;
++        hwc_frect_t crop;
++        ~unclipped() {
++            layer->displayFrame = frame;
++            layer->sourceCropf = crop;
++        }
++    } unclipped {hwc_layer, hwc_layer->displayFrame, hwc_layer->sourceCropf};
++    clip_to_content(pdev->display, hwc_layer);
++
+     buffer *buf = get_wl_buffer(pdev, hwc_layer, hwc_layer_index);
+     if (!buf) {
+         ALOGE("Failed to get wayland buffer");
+@@ -539,6 +572,7 @@ int apply_hwc_layer_to_window(waydroid_hwc_composer_device_1 *pdev, hwc_layer_1
+                       2*WINDOW_DECORATION_OUTSET + ceil((hwc_layer->displayFrame.bottom - hwc_layer->displayFrame.top) / pdev->display->scale));
+     }
+ 
++    window_layer.shown = hwc_layer->displayFrame;
+     pdev->display->layers[window_layer.surface] = {
+             .x = hwc_layer->displayFrame.left,
+             .y = hwc_layer->displayFrame.top };
+@@ -617,6 +651,8 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+               pdev->display->windows.size(), (int)pdev->should_compose);
+     }
+     mode->setup_set(pdev, contents);
++    if (take_next_content(pdev->display, contents))
++        refit_windows_to_display(pdev);
+ 
+     std::scoped_lock lock(pdev->display->windowsMutex);
+     mode->cleanup_stale_windows(pdev, contents);
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 4f82713..580e456 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -262,6 +262,7 @@ finished_calibrating(struct display *d)
+                 build_display_modes(d);
+             d->active_mode = 0;
+         }
++        d->content = {0, 0, d->phys_width, d->phys_height};
+         d->follow_width = d->phys_width;
+         d->follow_height = d->phys_height;
+     }
+@@ -315,8 +316,15 @@ request_refresh(struct display *display) {
+  * and display-resize.cpp, the only file that sends one). */
+ void
+ do_hotplug(struct display *display) {
+-    set_touch_size(display, floor(display->width * display->scale),
+-                   floor(display->height * display->scale));
++    int width = floor(display->width * display->scale);
++    int height = floor(display->height * display->scale);
++    if (display->wantDecorations) {
++        /* (the window is a view of the Android display, which can have another shape) */
++        std::scoped_lock lock(display->modes_mutex);
++        width = display->phys_width;
++        height = display->phys_height;
++    }
++    set_touch_size(display, width, height);
+     request_refresh(display);
+ }
+ 
+@@ -562,10 +570,28 @@ static void
+ fit_guest_display_to_window(struct display *display)
+ {
+     int phys_width, phys_height;
++    hwc_rect_t content;
+     {
+         std::scoped_lock lock(display->modes_mutex);
+         phys_width = display->phys_width;
+         phys_height = display->phys_height;
++        content = display->content;
++    }
++    if (content.left > 0 || content.top > 0) {
++        /* Only the part Android shows its logical display in: the rest of the frame is black, and
++         * reaches out of the window (clip_to_content). */
++        const int content_width = content.right - content.left;
++        const int content_height = content.bottom - content.top;
++        if (display->width <= 0 || display->height <= 0 || content_width <= 0 || content_height <= 0)
++            return;
++        const double fit = std::max((double)content_width / display->width,
++                                    (double)content_height / display->height);
++        display->scale = fit;
++        display->present_x = (int)lround((display->width - content_width / fit) / 2.0)
++                             - (int)floor(content.left / fit);
++        display->present_y = (int)lround((display->height - content_height / fit) / 2.0)
++                             - (int)floor(content.top / fit);
++        return;
+     }
+     if (display->width <= 0 || display->height <= 0 ||
+         phys_width <= 0 || phys_height <= 0)
+@@ -594,6 +620,118 @@ fit_guest_display_to_window(struct display *display)
+     if (display->present_y < 0) display->present_y = 0;
+ }
+ 
++/* Where Android shows a logical display of this size on its display (LogicalDisplay's
++ * configureDisplayLocked). */
++static hwc_rect_t
++content_of(int phys_width, int phys_height, int width, int height)
++{
++    int shown_width = phys_width, shown_height = phys_height;
++    if ((int64_t)phys_width * height < (int64_t)phys_height * width)
++        shown_height = (int64_t)height * phys_width / width;
++    else
++        shown_width = (int64_t)width * phys_height / height;
++    const int left = (phys_width - shown_width) / 2, top = (phys_height - shown_height) / 2;
++    return {left, top, left + shown_width, top + shown_height};
++}
++
++/* waydroid.app_resize says what the app on screen can do with a new size: "any", only "wide" or
++ * "tall" ones, or nothing, and then a number of its launch. */
++void
++follow_window_logically(struct display *display, int width, int height)
++{
++    char can[PROPERTY_VALUE_MAX];
++    property_get("waydroid.app_resize", can, "no");
++    const std::string kind = std::string(can).substr(0, std::string(can).find(' '));
++    int phys_width, phys_height;
++    {
++        std::scoped_lock lock(display->modes_mutex);
++        phys_width = display->phys_width;
++        phys_height = display->phys_height;
++    }
++    if (width <= 0 || height <= 0 || phys_width <= 0 || phys_height <= 0)
++        return;
++
++    double w = width, h = height;
++    /* (a wide app turns, or gets bars, on a display that isn't wide) */
++    if (kind == "wide")
++        h = std::min(h, w - 1);
++    else if (kind == "tall")
++        w = std::min(w, h - 1);
++    /* Not less than a small phone has (320 dp), nor more than the display. */
++    const double least = 320.0 * property_get_int32("ro.sf.lcd_density", 180) / 160;
++    const double more = std::max(1.0, least / std::min(w, h));
++    w *= more;
++    h *= more;
++    const double less = std::min(1.0, std::min(phys_width / w, phys_height / h));
++    int want_width = (int)lround(w * less), want_height = (int)lround(h * less);
++    const bool whole = (kind != "any" && kind != "wide" && kind != "tall")
++        || (abs(want_width - phys_width) <= 1 && abs(want_height - phys_height) <= 1);
++    if (whole)
++        want_width = want_height = 0;
++
++    if (display->app_resize != can) {
++        /* (a new launch: the runner took the size back) */
++        display->app_resize = can;
++        display->forced_width = display->forced_height = 0;
++    }
++    if (want_width == display->forced_width && want_height == display->forced_height)
++        return;
++    {
++        std::scoped_lock lock(display->modes_mutex);
++        display->next_content = whole ? hwc_rect_t{0, 0, phys_width, phys_height}
++                                      : content_of(phys_width, phys_height, want_width, want_height);
++        display->next_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
++        display->next_pending = true;
++    }
++    resize_guest_display(display, want_width, want_height);
++}
++
++bool
++take_next_content(struct display *display, const hwc_display_contents_1_t *contents)
++{
++    std::scoped_lock lock(display->modes_mutex);
++    if (!display->next_pending)
++        return false;
++    const hwc_rect_t &next = display->next_content;
++    bool now = std::chrono::steady_clock::now() >= display->next_deadline;
++    for (size_t l = 0; !now && l < contents->numHwLayers; l++) {
++        const hwc_layer_1 &layer = contents->hwLayers[l];
++        const hwc_rect_t &at = layer.displayFrame;
++        now = layer.handle && layer.compositionType != HWC_FRAMEBUFFER_TARGET
++            && abs(at.left - next.left) <= 1 && abs(at.top - next.top) <= 1
++            && abs(at.right - next.right) <= 1 && abs(at.bottom - next.bottom) <= 1;
++    }
++    if (!now)
++        return false;
++    display->content = next;
++    display->next_pending = false;
++    return true;
++}
++
++/* Puts the last frame's layers where they belong in a window with a new size. Android makes no new
++ * frame for that as long as its picture stays the same. */
++static void
++place_layers(struct display *display, struct window *window)
++{
++    /* (the composer thread has the mutex then, and places the layers itself) */
++    if (display->creatingWindow.load(std::memory_order_acquire))
++        return;
++    std::scoped_lock lock(display->windowsMutex);
++    if (std::none_of(display->windows.begin(), display->windows.end(),
++                     [window](const auto &entry) { return entry.second.get() == window; }))
++        return;
++    /* (all: a commit without a new picture leaves the old one there) */
++    for (auto &layer : window->layers) {
++        if (!layer.viewport || layer.shown.right <= layer.shown.left)
++            continue;
++        layer.set_display_frame(layer.shown, display->scale);
++        layer.set_position(display->present_x + floor(layer.shown.left / display->scale),
++                           display->present_y + floor(layer.shown.top / display->scale));
++        wl_surface_commit(layer.surface);
++    }
++    wl_surface_commit(window->surface);
++}
++
+ /* Whether this window's size may become the Android display's size. The full-UI
+  * window (task "0") always stands for the display. So does a per-app window in
+  * single-window mode, where the one app on screen IS the entire display (its
+@@ -665,19 +803,22 @@ xdg_toplevel_handle_configure(void *data, struct xdg_toplevel *,
+         /* By the first configure the framework is up, whereas window::create
+          * can run early enough that `cmd window` finds no WindowManager. */
+         if (display->wantDecorations) {
++            place_layers(display, window);
+             /* Reshape the guest to match the window, then let the scale path
+              * absorb whatever is left. Only on a settled drag — a mode switch
+              * re-lays out every running app. */
++            if (window->taskID != "0" && window_owns_display_geometry(window))
++                display_resize_arm(display, floor(display->width * display->output_scale),
++                                   floor(display->height * display->output_scale));
+             if (!toplevel_has_state(states, XDG_TOPLEVEL_STATE_RESIZING))
+                 match_display_mode_to_window(display);
+             /* The window is a scaled view of the guest display,
+-             * applied in fit_guest_display_to_window() above. Do NOT resize the
+-             * guest to match the window — SurfaceFlinger keeps projecting onto
++             * applied in fit_guest_display_to_window() above. The guest's logical size
++             * alone would not do — SurfaceFlinger keeps projecting onto
+              * the unchanged physical display and letterboxes into it, so the
+              * window would show a magnified corner of the result (measured:
+-             * scale 1412/972, offset (2560-1600*1.4527)/2). Use `wm size` to
+-             * change the guest resolution; it composes correctly through this
+-             * same scaled path. */
++             * scale 1412/972, offset (2560-1600*1.4527)/2): display->content is
++             * the part of it that is shown. */
+         } else if (!display->clearedForcedSize) {
+             /* A previous windowed session persists its forced size in
+              * Settings.Global; the fullscreen path must run at native size.
+@@ -1244,7 +1385,8 @@ window::layer::~layer() {
+ window::layer::layer(window::layer&& other) :
+         surface_context(std::move(static_cast<surface_context&>(other))),
+         subsurface(other.subsurface),
+-        locked_pointer(other.locked_pointer) {
++        locked_pointer(other.locked_pointer),
++        shown(other.shown) {
+     other.subsurface = nullptr;
+     other.locked_pointer = nullptr;
+ }
+@@ -1256,6 +1398,7 @@ window::layer& window::layer::operator=(window::layer&& rhs) {
+ 
+     subsurface = rhs.subsurface;
+     locked_pointer = rhs.locked_pointer;
++    shown = rhs.shown;
+ 
+     rhs.subsurface = nullptr;
+     rhs.locked_pointer = nullptr;
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index a85fc7d..8c6c05f 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -200,6 +200,8 @@ struct window {
+     struct layer : public surface_context {
+         struct wl_subsurface *subsurface;
+         struct zwp_locked_pointer_v1 *locked_pointer {};
++        /* Where on the Android display its picture belongs. */
++        hwc_rect_t shown {};
+ 
+         layer() = default;
+         layer(wl_surface *surface, wp_viewport *viewport, wl_subsurface *subsurface = nullptr);
+@@ -577,6 +579,15 @@ struct display {
+     /* The Android display size the last configure asked for (Wayland thread). */
+     int follow_width;
+     int follow_height;
++    /* The part of the Android display that its logical size (`wm size`) is shown in: all of it, or
++     * less where the shapes differ. Guarded by modes_mutex, like next_*: the logical size asked for,
++     * whose part is taken into use with its first frame, or without one at next_deadline. */
++    hwc_rect_t content;
++    bool next_pending;
++    hwc_rect_t next_content;
++    std::chrono::steady_clock::time_point next_deadline;
++    /* What waydroid.app_resize was when the logical size was last asked for (resize thread). */
++    std::string app_resize;
+     /* Resize thread state, see display-resize.cpp. */
+     std::mutex resize_mutex;
+     std::condition_variable resize_cond;
+@@ -605,6 +616,12 @@ snapshot_inactive_app_window(struct display *display, struct window *window);
+  * display changed shape (a display-mode switch). Composer thread only. */
+ void
+ refit_windows_to_display(struct waydroid_hwc_composer_device_1 *pdev);
++/* Resize thread only: asks Android for a logical size that suits a window of this many pixels. */
++void
++follow_window_logically(struct display *display, int width, int height);
++/* Before the layers of a frame: whether it is the first with the logical size asked for. */
++bool
++take_next_content(struct display *display, const hwc_display_contents_1_t *contents);
+ 
+ /* Exit status of the composer when its Wayland connection is lost (EX_TEMPFAIL): see
+  * hwc_wayland_thread(). The cause is in logcat and in the property waydroid.hwc.wayland_lost. */
