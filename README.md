@@ -21,8 +21,8 @@ keyboard and touch.
 
 | | waydroid-pogue | Waydroid |
 |---|---|---|
-| **NVIDIA's own driver** | ✅ drawn by the card | drawn by the processor |
-| **X11 desktops** | ✅ | needs a Wayland session |
+| **NVIDIA's own driver** | ✅ drawn by the card | ❌ drawn by the processor |
+| **X11 desktops** | ✅ | ❌ needs a Wayland session |
 | **Wayland desktops** | ✅ | ✅ |
 | **AMD and Intel cards** | ✅ | ✅ |
 
