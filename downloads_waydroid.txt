@@ -2,19 +2,17 @@
 # .apkm), never before. Same format as wine-pogue's downloads.txt, so the same reader and make-offline.sh handle it.
 #
 # One line each:  <name> <version> <sha256> <min-pogue> <source> [<source> ...]
-#   name       runtime     waydroid-pogue and pasta (tar.xz): unpack anywhere, run waydroid-pogue
+#   name       runtime     waydroid-pogue, with pasta, the driver for NVIDIA's cards and ICU for houdini (tar.xz):
+#                            unpack anywhere, run waydroid-pogue
 #              system      Android 13 system image (xz): unpack to ~/.local/share/waydroid-pogue/images/system.img
 #              vendor      its vendor image, likewise images/vendor.img
-#              <name>/arm64  the same for ARM64 computers (runtime, system, vendor and addon/webview; they need no
-#                            translator). The names without it are for x86_64.
+#              <name>/arm64  the same for ARM64 computers (runtime, system and vendor; they need no translator).
+#                            The names without it are for x86_64.
 #              addon/<a>   ZIPs for `waydroid-pogue addon add <a> <zip>...`; which ones (`waydroid-pogue check` says):
 #                            ARM translation, for ARM-only games (most):
 #                              AMD CPUs:   addon/ndk                  -> addon add ndk <ndk zip>
-#                              other CPUs: addon/houdini + icu70-arm  -> addon add houdini <houdini zip> <icu70-arm zip>
-#                            (ndk's licence allows AMD CPUs only; houdini's archive needs Android 13's ICU libraries
-#                            laid over its own)
-#                            addon/nvidia: where `check` says "graphics-addon": "nvidia"
-#                            addon/webview: always: many games crash without it, above all those with ads
+#                              other CPUs: addon/houdini              -> addon add houdini <houdini zip>
+#                            (ndk's licence allows AMD CPUs only)
 #   version    the release tag, or the archive's commit for addons from elsewhere
 #   sha256     what the file must hash to; nothing that doesn't is used
 #   min-pogue  the oldest Pogue release the entry is for; 0 for any
@@ -26,10 +24,8 @@
 #
 # ---- entries
 
-runtime android13-pogue1 952a7af263cf8a9662ea83ab0d237ee8d5c9122492f61a75912694efd24c67e7 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/waydroid-pogue-x86_64.tar.xz
-system android13-pogue1 6f812b57afe9fd6ec5bbd3d84a966fda0ec3f87ac3fe930babceef44ea67d31f 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/system.img.xz
-vendor android13-pogue1 7f86d629c290a81aa0d3a5b9f3b4110e8ec28c4debd0909f4ab63030a9a21dd7 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/vendor.img.xz
-addon/icu70-arm android13-pogue1 dc2c9b1b2bb78e927d19f994fcc97409a8198fdf9fe7f1320731819f3ac0c5aa 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/icu70-arm.zip
-addon/webview android13-pogue1 c468bd3ee17d9cf02bffb247f6236999e7ff66667b342ac0ca58686e301cdc84 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue1/webview.zip
+runtime android13-pogue2 f6a3de4552821e07d4f6af21d11d5caa9ad07afca9bf26a13266f4d3c95ad141 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue2/waydroid-pogue-x86_64.tar.xz
+system android13-pogue2 565a3d34d6136cbf8c5f4d1bad18ef5e1d1190c2c70e5c1d8a0d20c18255df12 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue2/system.img.xz
+vendor android13-pogue2 c3975192e50775bb571c060cc2d4f2812ff025a67e318fe23cd49f8bc9dfccc8 0 https://github.com/geoffwoollams/waydroid-pogue/releases/download/android13-pogue2/vendor.img.xz
 addon/houdini 2f8f088671182e17e67321e098e8411a3972a628 2e82cdc88ddc4d418f7fb861aeebb7c49c83a91b97f57da10510b5e1146a4ed5 0 https://github.com/supremegamers/vendor_intel_proprietary_houdini/archive/2f8f088671182e17e67321e098e8411a3972a628.zip
 addon/ndk 68734c52556d3d7a6db34c603dd9276915c29f2f a142d1586c9eafb5edf62277110f2128bc03066179a6783bcaa33ee322e1cbd0 0 https://github.com/supremegamers/vendor_google_proprietary_ndk_translation-prebuilt/archive/68734c52556d3d7a6db34c603dd9276915c29f2f.zip
