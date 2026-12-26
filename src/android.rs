@@ -2,6 +2,7 @@
 //! tools (`cmd package`, `cmd activity`), so nothing has to run inside Android for us.
 
 use crate::container::{self, State};
+use crate::ending::{self, Patience};
 use crate::notify;
 use crate::paths::Paths;
 use crate::sandbox;
@@ -61,7 +62,13 @@ impl Android {
 
     /// Runs a command without a shell: for anything a game or its files name.
     fn run(&self, argv: &[&str]) -> Result<String> {
-        let out = self.command(argv).stdin(Stdio::null()).output()?;
+        let asked = ending::times();
+        self.run_unless(argv, &mut || ending::times() > asked)
+    }
+
+    /// The same, until `over` says that it isn't to be waited for any more.
+    fn run_unless(&self, argv: &[&str], over: &mut dyn FnMut() -> bool) -> Result<String> {
+        let out = output_unless(self.command(argv), over).with_context(|| argv.join(" "))?;
         let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
         if !out.status.success() {
             bail!("`{}` failed: {}{}", argv.join(" "), stdout.trim(), String::from_utf8_lossy(&out.stderr).trim());
@@ -80,6 +87,9 @@ impl Android {
             let ready = self.sh("echo $(getprop sys.boot_completed)$(getprop sys.user.0.ce_available)");
             if ready.map_or(false, |v| v.trim() == "1true") {
                 return Ok(t0.elapsed());
+            }
+            if ending::asked() {
+                bail!("asked to end");
             }
             if crate::x11::unshared(&self.paths).exists() {
                 bail!("Android can't share the graphics card with X11");
@@ -300,6 +310,7 @@ impl Android {
         // Home already behind something (the game, left running): nothing to wait for.
         let home_behind = matches!(self.home_events().last(), Some(('P', _)));
         let mut since = Self::uptime_ms();
+        self.plays(package);
         for attempt in 0..4 {
             since = Self::uptime_ms();
             // The display driver opens a window only for the apps named here (Waydroid's
@@ -318,6 +329,9 @@ impl Android {
             let deadline = Instant::now() + Duration::from_millis(2000);
             let mut paused_at: Option<Instant> = None;
             while Instant::now() < deadline {
+                if ending::asked() {
+                    return Ok(since); // wait_game_end sees to it
+                }
                 std::thread::sleep(Duration::from_millis(40));
                 match self.home_events().iter().rev().find(|(_, t)| *t >= since) {
                     Some(('P', _)) => {
@@ -361,10 +375,29 @@ impl Android {
         self.sh("setprop waydroid.active_apps none").map(|_| ())
     }
 
-    /// Leaves the game as a phone's home button does, which lets it save.
-    pub fn go_home(&self) -> Result<()> {
-        self.hide()?;
-        self.sh("cmd activity start -a android.intent.action.MAIN -c android.intent.category.HOME").map(|_| ())
+    /// Leaves the game as a phone's home button does, which lets it save. Not waited for after `end`, nor when
+    /// Android is stuck.
+    pub fn go_home_until(&self, end: Instant) -> Result<()> {
+        let mut patience = Patience::new(self.pids("system_server"), end);
+        let script = "setprop waydroid.active_apps none; cmd activity start -a android.intent.action.MAIN -c android.intent.category.HOME";
+        self.run_unless(&["/system/bin/sh", "-c", script], &mut || patience.over()).map(|_| ())
+    }
+
+    /// Whether one of these processes (by Android's numbers) has written down since then that an activity of its is stopped.
+    pub fn stopped_since(&self, since: u64, pids: &[i32], patience: &mut Patience) -> bool {
+        let log = self.run_unless(&["logcat", "-d", "-b", "events", "-v", "monotonic", "-s", "wm_on_stop_called"], &mut || patience.over());
+        stopped(&log.unwrap_or_default(), since, pids)
+    }
+
+    /// Notes which game is being played, for `stop`.
+    pub fn plays(&self, package: &str) {
+        let _ = std::fs::write(self.paths.playing(), package);
+    }
+
+    /// The game being played, if there is one.
+    pub fn playing(&self) -> Option<String> {
+        let package = std::fs::read_to_string(self.paths.playing()).ok()?;
+        (check_package_name(&package).is_ok() && !self.game_pids(&package).is_empty()).then_some(package)
     }
 
     pub fn force_stop(&self, package: &str) -> Result<()> {
@@ -401,6 +434,7 @@ impl Android {
         let t0 = Instant::now();
         // What tells of all that is looked at below: without it, or before the game is there, that is
         // looked at every 200 ms.
+        let _ = std::fs::remove_file(self.paths.closing());
         let files = notify::Files::new()
             .filter(|f| f.watch(&home_file(&self.paths), libc::IN_MODIFY) && f.watch(&self.paths.run, libc::IN_CREATE | libc::IN_MOVED_TO));
         let android = notify::process(self.state.pid);
@@ -408,7 +442,7 @@ impl Android {
         loop {
             match (&files, &android) {
                 (Some(files), Some(android)) if !game.is_empty() => {
-                    let on: Vec<_> = [files.as_raw_fd(), android.as_raw_fd()].into_iter().chain(game.iter().map(|(_, end): &(i32, OwnedFd)| end.as_raw_fd())).collect();
+                    let on: Vec<_> = [files.as_raw_fd(), android.as_raw_fd()].into_iter().chain(ending::news()).chain(game.iter().map(|(_, end): &(i32, OwnedFd)| end.as_raw_fd())).collect();
                     notify::wait(&on, Duration::from_secs(5));
                     // (not more often than this, whatever is written)
                     std::thread::sleep(Duration::from_millis(20));
@@ -421,6 +455,19 @@ impl Android {
             }
             if container::running(&self.paths).is_none() {
                 container::log::info("Android stopped");
+                return Ok(());
+            }
+            if ending::asked() {
+                container::log::info(&format!("closing {package}"));
+                if let Err(e) = ending::goodbye(self, package) {
+                    container::log::warn(&format!("{e:#}"));
+                }
+                return Ok(());
+            }
+            // The title bar's process has sent the game away, and that may have come to nothing.
+            if let Ok(at) = std::fs::read_to_string(self.paths.closing()) {
+                container::log::info(&format!("closing {package}"));
+                ending::has_left(self, package, at.parse().unwrap_or(since));
                 return Ok(());
             }
             // One that is still there is enough: all the computer's processes are only gone through
@@ -453,8 +500,9 @@ impl Android {
                 // Home went behind the game after the launch, then came back at least
                 // half a second later (Android settles home twice as it finishes starting).
                 if let Some(&(_, paused)) = ev.iter().find(|(k, t)| *k == 'P' && *t >= since) {
-                    if ev.iter().any(|(k, t)| *k == 'R' && *t > paused + 500) {
+                    if let Some(&(_, back)) = ev.iter().rev().find(|(k, t)| *k == 'R' && *t > paused + 500) {
                         container::log::info(&format!("{package} closed (home screen in front)"));
+                        ending::has_left(self, package, back);
                         return Ok(());
                     }
                 }
@@ -482,6 +530,11 @@ impl Android {
         dir.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).filter(|pid| self.is_game(*pid, package)).collect()
     }
 
+    /// The same for any process, by its name.
+    fn pids(&self, name: &str) -> Vec<i32> {
+        self.game_pids(name)
+    }
+
     /// Whether a process is one of the package's in this Android.
     fn is_game(&self, pid: i32, package: &str) -> bool {
         let Ok(cmd) = std::fs::read(format!("/proc/{pid}/cmdline")) else { return false };
@@ -490,6 +543,50 @@ impl Android {
         name.strip_prefix(package.as_bytes()).is_some_and(|rest| rest.is_empty() || rest[0] == b':')
             && ns(pid).is_some_and(|n| Some(n) == ns(self.state.pid))
     }
+}
+
+/// A command's output. It is ended, and an error, when `over` says so before it is done.
+fn output_unless(mut c: Command, over: &mut dyn FnMut() -> bool) -> Result<std::process::Output> {
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let (mut out, mut err) = (child.stdout.take().unwrap(), child.stderr.take().unwrap());
+    let ends = [out.as_raw_fd(), err.as_raw_fd()];
+    for fd in ends {
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) };
+    }
+    let mut said = [Vec::new(), Vec::new()];
+    let mut open = [true, true];
+    let mut status = None;
+    while open.contains(&true) || status.is_none() {
+        if over() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("no answer");
+        }
+        let on: Vec<_> = (0..2).filter(|i| open[*i]).map(|i| ends[i]).collect();
+        if on.is_empty() {
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            notify::wait(&on, Duration::from_millis(50));
+        }
+        let from: [&mut dyn Read; 2] = [&mut out, &mut err];
+        for (i, from) in from.into_iter().enumerate().filter(|(i, _)| open[*i]).collect::<Vec<_>>() {
+            // (what is there is kept, also when there is no more yet)
+            open[i] = from.read_to_end(&mut said[i]).is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
+        }
+        status = child.try_wait()?;
+    }
+    let [stdout, stderr] = said;
+    Ok(std::process::Output { status: status.unwrap(), stdout, stderr })
+}
+
+/// Whether the log has an activity's end in one of these processes, not before `since` (uptime_ms).
+fn stopped(log: &str, since: u64, pids: &[i32]) -> bool {
+    log.lines().filter(|l| l.contains("wm_on_stop_called")).any(|l| {
+        let mut words = l.split_whitespace();
+        let time = words.next().and_then(|t| t.parse::<f64>().ok());
+        let pid = words.next().and_then(|p| p.parse::<i32>().ok());
+        time.is_some_and(|t| t * 1000.0 + 1.0 >= since as f64) && pid.is_some_and(|p| pids.contains(&p))
+    })
 }
 
 /// Where PogueHome's notes are.
@@ -669,12 +766,38 @@ mod tests {
             note("R 900\nP 1100\nR 1200\n");
             assert!(!waiting.is_finished());
             note("R 9000\n");
-            assert!(waiting.is_finished());
+            // (it is still there: given time to save, but not waited for)
             waiting.join().unwrap().unwrap();
+            assert!(one.try_wait().unwrap().is_none());
             one.kill().unwrap();
             one.wait().unwrap();
         });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn commands_are_not_waited_for_for_ever() {
+        let sh = |script: &str| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script]);
+            c
+        };
+        let out = output_unless(sh("echo one; echo two >&2; sleep 0.2; echo three; exit 3"), &mut || false).unwrap();
+        assert_eq!((&out.stdout[..], &out.stderr[..], out.status.code()), (&b"one\nthree\n"[..], &b"two\n"[..], Some(3)));
+        // (more than a pipe holds)
+        assert_eq!(output_unless(sh("head -c 300000 /dev/zero"), &mut || false).unwrap().stdout.len(), 300000);
+        // (its output closed, but not done)
+        assert_eq!(output_unless(sh("exec >&- 2>&-; sleep 0.2; exit 4"), &mut || false).unwrap().status.code(), Some(4));
+        let t = Instant::now();
+        assert!(output_unless(sh("sleep 60"), &mut || t.elapsed() > Duration::from_millis(300)).is_err());
+        assert!(t.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_stopped_activity_is_the_games_own() {
+        let log = "  1000.500   700   700 I wm_on_stop_called: [1,org.a.Main,STOP_ACTIVITY_ITEM]\n";
+        assert!(stopped(log, 1_000_500, &[700]) && stopped(log, 900_000, &[5, 700]));
+        assert!(!stopped(log, 1_001_000, &[700]) && !stopped(log, 1_000_000, &[70]) && !stopped("", 0, &[700]));
     }
 
     #[test]

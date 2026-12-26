@@ -151,6 +151,14 @@ impl Paths {
     pub fn state(&self) -> PathBuf {
         self.run.join("state.json")
     }
+    /// The package of the game being played
+    pub fn playing(&self) -> PathBuf {
+        self.run.join("playing")
+    }
+    /// There once the player has closed the game's window
+    pub fn closing(&self) -> PathBuf {
+        self.run.join("closing")
+    }
     pub fn log(&self) -> PathBuf {
         self.run.join("container.log")
     }

@@ -107,6 +107,12 @@ pub fn start_time(pid: i32) -> Option<u64> {
     rest.split(' ').nth(19)?.parse().ok()
 }
 
+/// A process's number in the innermost PID namespace it is in.
+pub fn inner_pid(pid: i32) -> Option<i32> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    s.lines().find_map(|l| l.strip_prefix("NSpid:"))?.split_whitespace().last()?.parse().ok()
+}
+
 /// Room for one file descriptor's control message, aligned as cmsghdr needs.
 type FdMessage = [u64; 8];
 

@@ -109,6 +109,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     ensure_dir(&paths.root)?;
     std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
     unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
+    crate::ending::listen();
     let t0 = Instant::now();
     let data = paths.data();
     ensure_dir(&data)?;
@@ -176,7 +177,9 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         Some((l, socket))
     });
     let bar = bar.flatten();
-    let _ = std::fs::remove_file(x11::unshared(paths));
+    for old in [x11::unshared(paths), paths.playing()] {
+        let _ = std::fs::remove_file(old);
+    }
     let args = ChildArgs {
         system: paths.rootfs().join("system"),
         vendor: paths.rootfs().join("vendor"),

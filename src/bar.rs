@@ -33,6 +33,8 @@ const HIDE_STEP: i32 = 16;
 const LINGER: Duration = Duration::from_millis(750);
 const DRAG: i32 = 4;
 const DOUBLE_CLICK: u32 = 500;
+/// The longest Android may take to leave a game.
+const CLOSING: Duration = Duration::from_secs(6);
 const LEFT_BUTTON: u32 = 0x110;
 
 /// The desktop only takes object ids in order, and Android's side counts its own up from 2. Ids up
@@ -1398,7 +1400,10 @@ impl Conn {
         }
         let paths = self.setup.paths.clone();
         std::thread::spawn(move || {
-            let left = Android::attach(&paths).and_then(|a| a.go_home());
+            let since = Android::uptime_ms();
+            let left = Android::attach(&paths).and_then(|a| a.go_home_until(Instant::now() + CLOSING));
+            // (`launch` sees to the rest, also when Android said yes and nothing came of it)
+            let _ = crate::sys::replace(&paths.closing(), since.to_string().as_bytes());
             if let Err(e) = left {
                 log::warn(&format!("closing the game: {e:#}"));
                 let _ = container::stop(&paths);

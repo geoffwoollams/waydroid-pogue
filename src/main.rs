@@ -8,6 +8,7 @@ mod bar_draw;
 mod binder;
 mod container;
 mod download;
+mod ending;
 mod erofs;
 mod gpu;
 mod menu;
@@ -39,7 +40,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   setup                     (as root, once) add what `check` lists under setup
   start [--no-network] [--windowed]
                             start Android and wait until it is ready
-  stop                      stop Android
+  stop [--now]              stop Android. A game that is running is closed first, so that it can save, unless --now
   status                    whether Android is running (JSON)
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
                             Leaves Android running, as every command but launch does: see stop
@@ -139,6 +140,13 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "stop" => {
+            if !args.iter().any(|a| a == "--now") {
+                if let Some((a, game)) = android::Android::attach(&paths).ok().and_then(|a| a.playing().map(|g| (a, g))) {
+                    if let Err(e) = ending::goodbye(&a, &game) {
+                        container::log::warn(&format!("{e:#}"));
+                    }
+                }
+            }
             if !container::stop(&paths)? {
                 container::log::info("Android was not running");
             }
@@ -321,15 +329,13 @@ fn install(session: &Session, paths: &Paths, files: &[String]) -> Result<Vec<and
 fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, windowed: bool, keep: bool) -> Result<()> {
     let was_running = container::running(paths).is_some();
     let t0 = Instant::now();
+    ending::expect();
     let play = || -> Result<()> {
         let a = start(session, paths, Some(network), windowed)?;
+        ending::listen();
         let since = a.launch(pkg)?;
         container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
         let r = a.wait_game_end(pkg, since);
-        if !(was_running || keep) && !a.game_pids(pkg).is_empty() {
-            // Closed, but still there: a moment to finish saving.
-            std::thread::sleep(Duration::from_millis(500));
-        }
         container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));
         if was_running || keep {
             let _ = a.hide();
@@ -346,7 +352,8 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, windowed: 
     if !was_running && !keep {
         container::stop(paths)?;
     }
-    r
+    // (asked to end while it was starting: that isn't an error)
+    if ending::asked() { Ok(()) } else { r }
 }
 
 /// Starts Android if it is not running, and waits until it is ready. `network`: whether it must

@@ -95,6 +95,9 @@ pub fn start(calls: OwnedFd, userns: File) -> Result<i32> {
             libc::_exit(1);
         }
         libc::setsid();
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::signal(signal, libc::SIG_DFL);
+        }
         for fd in 0..3 {
             libc::dup2(null.as_raw_fd(), fd);
         }
