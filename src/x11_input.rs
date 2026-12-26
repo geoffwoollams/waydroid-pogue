@@ -28,6 +28,8 @@ struct Axis {
     last: Option<f64>,
 }
 
+type Drawn = (Vec<u8>, u16, (i32, i32), (i32, i32));
+
 pub struct Input {
     /// For copying to pixmaps of 32 bits, and to windows.
     pub gc: Gcontext,
@@ -45,6 +47,8 @@ pub struct Input {
     /// The one shown, the one made of the game's picture, and the surface with that picture.
     cursor: Cursor,
     drawn: Cursor,
+    /// What `drawn` was made of: the pixels, their width, its size and its hot spot.
+    drawn_of: Option<Drawn>,
     cursor_surface: u32,
 
     /// The surface the pointer is over, or 0.
@@ -119,6 +123,7 @@ impl Input {
             blank,
             cursor: x11rb::NONE,
             drawn: x11rb::NONE,
+            drawn_of: None,
             cursor_surface: 0,
             over: 0,
             at: None,
@@ -522,9 +527,17 @@ impl Server {
         let hot = self.surfaces.get(&surface).and_then(|s| s.cursor).unwrap_or_default();
         let Some(size) = self.size_of(surface) else { return self.show_cursor(self.input.blank) };
         let size = (self.px(size.0).clamp(1, 256), self.px(size.1).clamp(1, 256));
-        let Some(picture) = self.scaled(surface, size)? else { return Ok(()) };
-        let cursor = self.x.generate_id()?;
         let hot = (self.px(hot.0).clamp(0, size.0 - 1), self.px(hot.1).clamp(0, size.1 - 1));
+        // Android hands the same picture over with every frame. A new cursor makes X11 wait for the graphics card.
+        let buffer = self.surfaces[&surface].buffer;
+        let of = self.shared_pixels(buffer).map(|p| (p, self.buffer_width(buffer), size, hot));
+        if of.is_some() && of == self.input.drawn_of {
+            return if self.input.cursor == self.input.drawn { Ok(()) } else { self.show_cursor(self.input.drawn) };
+        }
+        self.copy_shared(buffer)?;
+        let Some(picture) = self.scaled(surface, size)? else { return Ok(()) };
+        self.input.drawn_of = of;
+        let cursor = self.x.generate_id()?;
         self.x.render_create_cursor(cursor, picture, hot.0 as u16, hot.1 as u16)?;
         self.x.render_free_picture(picture)?;
         let old = std::mem::replace(&mut self.input.drawn, cursor);

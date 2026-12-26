@@ -179,7 +179,7 @@ struct Params {
 #[derive(Default)]
 pub struct Surface {
     attached: Option<u32>,
-    buffer: u32,
+    pub buffer: u32,
     /// Its part of the buffer, and its size in the window.
     source: Option<[f64; 4]>,
     size: Option<(i32, i32)>,
@@ -935,7 +935,8 @@ impl Server {
         if let Some(new) = s.attached.take() {
             changed = true;
             let old = std::mem::replace(&mut s.buffer, new);
-            if new != 0 {
+            // (the pointer's is copied when it turns out to be another picture)
+            if new != 0 && self.surfaces[&id].cursor.is_none() {
                 self.copy_shared(new)?;
             }
             if old != new {
@@ -1035,7 +1036,7 @@ impl Server {
     }
 
     /// A buffer in ordinary memory: its pixels as they are now, copied to X11, which then can give it back.
-    fn copy_shared(&mut self, id: u32) -> Result<()> {
+    pub fn copy_shared(&mut self, id: u32) -> Result<()> {
         let Some(b) = self.buffers.get(&id) else { return Ok(()) };
         let Some(s) = &b.shared else { return Ok(()) };
         let gc = self.input.gc;
@@ -1052,6 +1053,22 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    pub fn buffer_width(&self, id: u32) -> u16 {
+        self.buffers.get(&id).map_or(0, |b| b.size.0)
+    }
+
+    /// What is in it, where it is in ordinary memory.
+    pub fn shared_pixels(&self, id: u32) -> Option<Vec<u8>> {
+        let b = self.buffers.get(&id)?;
+        let s = b.shared.as_ref()?;
+        let pool = s.pool.borrow();
+        let mut all = Vec::with_capacity(b.size.0 as usize * b.size.1 as usize * 4);
+        for y in 0..b.size.1 as usize {
+            all.extend(pool.copy(s.offset as usize + y * s.stride as usize, b.size.0 as usize * 4)?);
+        }
+        Some(all)
     }
 
     /// No surface shows it any more. The other side may draw in it again once X11 has done with it.
