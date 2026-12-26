@@ -201,9 +201,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
-    if let Some((listener, _)) = bar {
-        bar::spawn(listener, bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
-    }
+    bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
 
     let result = (|| -> Result<PathBuf> {
         ids.apply(pid).context("giving Android its user ids")?;

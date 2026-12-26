@@ -66,12 +66,17 @@ pub struct Start<'a> {
     pub windowed: bool,
 }
 
-/// Starts the process that stands between Android and the desktop on `listener`.
-pub fn spawn(listener: UnixListener, start: Start, log: std::process::Stdio) -> Result<()> {
+/// Starts the process that stands between Android and the desktop on `listener`, and gives Android the controllers. Without
+/// one it does only that.
+pub fn spawn(listener: Option<UnixListener>, start: Start, log: std::process::Stdio) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(if start.windowed { "windowed" } else { "fullscreen" });
-    c.stdin(OwnedFd::from(listener)).stdout(std::process::Stdio::null()).stderr(log).current_dir("/");
+    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(match (&listener, start.windowed) {
+        (None, _) => "none",
+        (_, true) => "windowed",
+        (_, false) => "fullscreen",
+    });
+    c.stdin(listener.map_or(std::process::Stdio::null(), |l| OwnedFd::from(l).into())).stdout(std::process::Stdio::null()).stderr(log).current_dir("/");
     unsafe {
         c.pre_exec(|| {
             libc::setsid();
@@ -85,6 +90,9 @@ pub fn spawn(listener: UnixListener, start: Start, log: std::process::Stdio) -> 
 pub fn main(args: &[String]) -> Result<i32> {
     let [container, display, mode] = args else { bail!("__bar <pid> <display> <mode>") };
     let container: i32 = container.parse()?;
+    if mode == "none" {
+        return controllers(container);
+    }
     let session = Session::detect()?;
     let paths = Paths::new(&session);
     let listener = unsafe { UnixListener::from_raw_fd(libc::dup(0)) };
@@ -123,6 +131,33 @@ pub fn main(args: &[String]) -> Result<i32> {
                     log::warn(&format!("title bar: {e:#}"));
                 }
             });
+        }
+    }
+}
+
+/// Only the controllers, until Android ends.
+fn controllers(container: i32) -> Result<i32> {
+    let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
+    if pidfd < 0 || !std::path::Path::new("/dev/input").is_dir() {
+        return Ok(0); // it has ended already, or there is nothing to give it
+    }
+    let mut shared: Option<Shared> = None;
+    loop {
+        if shared.is_none() && crate::pads::ready(container) {
+            shared.insert(Shared::new("/dev/input", container)).look(false);
+        }
+        let news = shared.as_ref().and_then(|s| s.fd());
+        let wait = match &shared {
+            None => 100,
+            Some(s) => s.wait().map_or(-1, |d| d.as_millis() as i32 + 1),
+        };
+        let mut fds = [pidfd, news.unwrap_or(-1)].map(poll_in);
+        unsafe { libc::poll(fds.as_mut_ptr(), 2, wait) };
+        if fds[0].revents != 0 {
+            return Ok(0);
+        }
+        if let Some(s) = &mut shared {
+            s.look(fds[1].revents != 0);
         }
     }
 }

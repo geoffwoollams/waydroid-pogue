@@ -233,6 +233,14 @@ pub struct Shared {
     looked: Option<Instant>,
 }
 
+/// Whether Android has its folder of devices, for `Shared` to write to. (Until it has a root of its own, the
+/// computer's is there: that has no /dev/pads.)
+pub fn ready(container: i32) -> bool {
+    let dev = PathBuf::from(format!("/proc/{container}/root/dev"));
+    let Ok(input) = std::ffi::CString::new(dev.join("input").into_os_string().into_encoded_bytes()) else { return false };
+    dev.join("pads/input").is_dir() && unsafe { libc::access(input.as_ptr(), libc::W_OK | libc::X_OK) } == 0
+}
+
 impl Shared {
     /// `container`: Android's first process.
     pub fn new(folder: impl Into<PathBuf>, container: i32) -> Shared {
