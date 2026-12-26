@@ -1,7 +1,7 @@
 //! What Android needs from the computer that only root can give. Most computers have it all
 //! already; where something is missing, `waydroid-pogue setup` adds it, once.
 
-use crate::paths::{Paths, Session};
+use crate::paths::Session;
 use crate::{binder, gpu, sys, userns};
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::MetadataExt;
@@ -25,7 +25,7 @@ pub enum Need {
 }
 
 /// What is missing for this player. Run as the player.
-pub fn missing(session: &Session, paths: &Paths) -> Vec<Need> {
+pub fn missing(session: &Session) -> Vec<Need> {
     let mut v = Vec::new();
     if !binder::available() {
         v.push(Need::Binder);
@@ -37,7 +37,7 @@ pub fn missing(session: &Session, paths: &Paths) -> Vec<Need> {
             v.push(Need::UserNamespaces);
         }
         let gid = userns::Map::new(session).ok().and_then(|m| m.gid(EVERYBODY));
-        if gid.is_some_and(|gid| gpu::detect(paths).is_some_and(|g| !group_can_use(&g.render_node, gid))) {
+        if gid.is_some_and(|gid| gpu::detect().is_some_and(|g| !group_can_use(&g.render_node, gid))) {
             v.push(Need::Gpu);
         }
     }

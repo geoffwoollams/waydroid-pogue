@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gather the licences of what is in the nvidia add-on. usage: image/nvidia/licenses.sh <out dir>
+# Gather the licences of what is in the driver for NVIDIA's cards. usage: image/nvidia/licenses.sh <out dir>
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 from=$repo/upstream/nvidia out=$1
@@ -18,7 +18,7 @@ for c in log thiserror zerocopy; do
 done
 for f in "$from"/crates/rustc-hash-*/LICENSE*; do cp "$f" "$out/rustc-hash-${f##*/}.txt"; done
 cat > "$out/README.txt" << 'END'
-What is in the nvidia add-on:
+What is in the driver for NVIDIA's cards:
 - the Vulkan driver, NVK, from Mesa 26.2.5 (MIT and others): mesa/
 - nvidia-prolapse (MIT), which lets NVK work on NVIDIA's own kernel driver: prolapse.txt
 - libdrm 2.4.134 (MIT): libdrm.txt

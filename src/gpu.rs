@@ -1,6 +1,6 @@
 //! Which GPU Android renders on.
 
-use crate::paths::Paths;
+use crate::container;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -23,22 +23,23 @@ impl Gpu {
     }
 }
 
-/// NVIDIA's own driver, and the add-on with Android's side of it.
+/// NVIDIA's own driver, and the folder with Android's side of it, which comes with this program: `drivers` lists the
+/// versions it knows, root/ is laid over Android's system image, vendor/ over its vendor image.
 pub const NVIDIA: &str = "nvidia";
 const ARM: bool = cfg!(target_arch = "aarch64");
 
 /// The card Android renders on. Where there is a choice: NVIDIA's, unless the player's desktop was told not to
 /// (__NV_PRIME_RENDER_OFFLOAD=0).
-pub fn detect(paths: &Paths) -> Option<Gpu> {
-    all(paths).into_iter().next()
+pub fn detect() -> Option<Gpu> {
+    all().into_iter().next()
 }
 
 /// Every card Android has a driver for, the best first, or the one asked for.
-pub fn all(paths: &Paths) -> Vec<Gpu> {
+pub fn all() -> Vec<Gpu> {
     if let Ok(node) = std::env::var("WAYDROID_POGUE_DRM") {
-        return usable(paths, PathBuf::from(node)).into_iter().collect();
+        return usable(PathBuf::from(node)).into_iter().collect();
     }
-    let mut cards: Vec<Gpu> = nodes().into_iter().filter_map(|n| usable(paths, n)).collect();
+    let mut cards: Vec<Gpu> = nodes().into_iter().filter_map(usable).collect();
     let last = std::env::var("__NV_PRIME_RENDER_OFFLOAD").is_ok_and(|v| v == "0");
     cards.sort_by_key(|g| g.is_nvidia() == last);
     cards
@@ -57,10 +58,10 @@ pub fn nodes() -> Vec<PathBuf> {
 }
 
 /// The card with this node, if Android has a driver for it.
-pub fn usable(paths: &Paths, node: PathBuf) -> Option<Gpu> {
+fn usable(node: PathBuf) -> Option<Gpu> {
     let mut g = describe(node)?;
     if g.is_nvidia() {
-        if ARM || !paths.addons().join(NVIDIA).exists() || unknown_driver(paths).is_some() {
+        if nvidia_folder().is_none() || unknown_driver().is_some() {
             return None;
         }
         g.devices = vec!["/dev/nvidiactl".into(), nvidia_device(&g.render_node)?];
@@ -68,17 +69,15 @@ pub fn usable(paths: &Paths, node: PathBuf) -> Option<Gpu> {
     Some(g)
 }
 
-/// The add-on that would let Android use a card of this computer.
-pub fn wanted_addon(paths: &Paths) -> Option<&'static str> {
-    let nvidia = || nodes().into_iter().filter_map(describe).any(|g| g.is_nvidia());
-    (!ARM && !paths.addons().join(NVIDIA).exists() && nvidia()).then_some(NVIDIA)
+/// Android's side of NVIDIA's driver.
+pub fn nvidia_folder() -> Option<PathBuf> {
+    container::beside(NVIDIA).filter(|d| d.is_dir())
 }
 
-/// The version of NVIDIA's driver here, if the add-on is there but doesn't know it.
-pub fn unknown_driver(paths: &Paths) -> Option<String> {
-    let addon = paths.addons().join(NVIDIA);
-    let known = std::fs::read_to_string(addon.join("drivers")).unwrap_or_default();
-    driver_version().filter(|v| addon.exists() && !drives(&known, v))
+/// The version of NVIDIA's driver here, if Android's side of it is there but doesn't know it.
+pub fn unknown_driver() -> Option<String> {
+    let known = std::fs::read_to_string(nvidia_folder()?.join("drivers")).unwrap_or_default();
+    driver_version().filter(|v| !drives(&known, v))
 }
 
 /// The version of NVIDIA's driver in use: 580.65.06
@@ -86,7 +85,7 @@ pub fn driver_version() -> Option<String> {
     std::fs::read_to_string("/sys/module/nvidia/version").ok().map(|v| v.trim().to_owned())
 }
 
-/// Whether the add-on's list (the first part of each version, one on a line) has this version.
+/// Whether the list (the first part of each version, one on a line) has this version.
 fn drives(known: &str, version: &str) -> bool {
     let branch = version.split('.').next().unwrap_or_default();
     known.lines().map(str::trim).any(|l| !l.is_empty() && l == branch)

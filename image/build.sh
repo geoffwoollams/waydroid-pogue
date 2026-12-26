@@ -2,7 +2,7 @@
 # Build waydroid-pogue's Android image from Waydroid's official LineageOS 20 (Android 13) one.
 # usage: image/build.sh <system.img> <vendor.img> <out dir> [nvidia.zip]
 #   (the official images unzipped: Waydroid's VANILLA system and MAINLINE vendor, both x86_64 or both arm64; image/nvidia/build.sh's
-#   add-on: its display driver, which every card can use, is put in the vendor image. x86_64 only)
+#   file: its display driver, which every card can use, is put in the vendor image. x86_64 only)
 # Writes <out>/system.img and vendor.img (EROFS), their .xz downloads and SHA256SUMS.
 # Needs root (mounts, and keeping file owners), erofs-utils, e2fsprogs, unzip, openssl and python3.
 set -euo pipefail

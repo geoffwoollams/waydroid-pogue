@@ -2,7 +2,7 @@
 
 use crate::container::{log, which};
 use crate::paths::{ensure_dir, Paths};
-use crate::{addon, container, gpu};
+use crate::{addon, container};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -41,15 +41,11 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     }
     let mut addons: Vec<&str> = vec!["webview"];
     let installed = addon::list(paths);
-    if gpu::wanted_addon(paths).is_some() || installed.iter().any(|a| a == gpu::NVIDIA) {
-        addons.push(gpu::NVIDIA);
-    }
     for a in asked {
         addons.push(match a.as_str() {
             "arm" => addon::translator_for_cpu().context("ARM computers run ARM games without a translator")?,
             "webview" => "webview",
-            gpu::NVIDIA => gpu::NVIDIA,
-            _ => bail!("download [arm] [nvidia] [webview]"),
+            _ => bail!("download [arm] [webview]"),
         });
     }
     // (a translator that is there is kept up to date too)
@@ -164,7 +160,7 @@ mod tests {
     fn the_list() {
         let i = find("# system x\nsystem 1 abc 0 https://a/ https://b/\nsystem/arm64 2 def 0 https://c/\n", "system").unwrap();
         assert_eq!((i.version, i.sha256, i.sources), ("1", "abc", vec!["https://a/", "https://b/"]));
-        assert!(find("addon/nvidia 1 abc 0\n", "addon/nvidia").is_none());
+        assert!(find("addon/a 1 abc 0\n", "addon/a").is_none());
         for name in ["system", "vendor", "addon/webview", "addon/icu70-arm", "addon/houdini", "addon/ndk"] {
             let i = find(LIST, name).unwrap();
             assert!(i.sha256.len() == 64 && i.sources.iter().all(|s| s.starts_with("https://")), "{name}");

@@ -1719,7 +1719,7 @@ pub fn cards(paths: &Paths) -> Result<Vec<Gpu>> {
     let Some(own) = own_card(&x, x.setup().roots[n].root) else { return Ok(vec![]) };
     let device = format!("/sys/dev/char/{}:{}/device/drm", libc::major(own), libc::minor(own));
     let nodes: Vec<_> = std::fs::read_dir(device).into_iter().flatten().filter_map(|e| Some(e.ok()?.file_name())).collect();
-    let mut cards = crate::gpu::all(paths);
+    let mut cards = crate::gpu::all();
     cards.retain(|g| g.is_nvidia() || nodes.iter().any(|n| g.render_node.file_name() == Some(n)));
     Ok(cards.into_iter().skip(refusals(paths, &x)).collect())
 }

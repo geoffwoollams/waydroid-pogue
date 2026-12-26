@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the nvidia add-on: Android's side of NVIDIA's own driver, from upstream/nvidia.
+# Build Android's side of NVIDIA's own driver, from upstream/nvidia: the runtime's nvidia/ folder.
 # usage: image/nvidia/build.sh <x86_64 system.img> <x86_64 vendor.img> <out dir> [work dir]
 #   (Waydroid's official images, as for image/build.sh: some of their libraries are linked against)
 # Writes <out dir>/nvidia.zip. A work dir given is kept, so that the next build only does what changed.
@@ -19,7 +19,7 @@ docker run --rm --init --cap-drop ALL --security-opt no-new-privileges -u "$(id 
   -v "$work:/build" -v "$system:/build/images/system.img:ro" -v "$vendor:/build/images/vendor.img:ro" \
   -v "$repo/upstream/nvidia:/source:ro" -v "$here:/recipe:ro" "$image" bash /recipe/inside.sh
 
-d=$work/addon
+d=$work/folder
 rm -rf "$d"
 b=$work/prolapse
 for abi in lib64:android:x86_64-linux-android:out lib:android32:i686-linux-android:out32; do

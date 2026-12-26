@@ -10,7 +10,7 @@ Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no A
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
-directly: one 5 MB static binary, with no LXC, Python or Waydroid install needed.
+directly: one 5 MB static binary and the driver for NVIDIA's cards, with no LXC, Python or Waydroid install needed.
 
 **NVIDIA's own driver works.** Games are drawn by the graphics card, at your screen's full refresh rate. Where a computer has two cards, the NVIDIA
 one is used. It is for GeForce GTX 900 and newer, with driver version 535 or later; with a driver newer than it knows, Android uses
@@ -30,12 +30,12 @@ keyboard and touch.
 and what time it is. Only the games use the network, and `download`, when you ask for it.
 
 It needs systemd, a Linux kernel with binderfs, `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch), and 1.3 GB of
-disk space plus the games. The download is about 330 MB, plus 157 MB for WebView, 12 MB for an NVIDIA card and 18–79 MB for ARM translation.
+disk space plus the games. The download is about 340 MB, plus 157 MB for WebView and 18–79 MB for ARM translation.
 
 ## Using it
 
 ```
-waydroid-pogue download                    # Android, and what this computer needs for it (NVIDIA's part too)
+waydroid-pogue download                    # Android, and what this computer needs for it
 waydroid-pogue download arm                # also what runs games made only for ARM phones, which most are
 sudo waydroid-pogue setup                  # once, if `download` or `check` says so
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)

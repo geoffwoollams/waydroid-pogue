@@ -17,7 +17,7 @@ pogue-overlay ../pogue-overlay sha256:b16403ffc9e202946e894a328a07fe2f393d3f1c56
 crates https://crates.io Cargo.lock
     # only its own tests read it
     /zlib-rs-*/src/deflate/test-data/paper-100k.pdf
-# The nvidia add-on (image/nvidia/): Android's side of NVIDIA's own driver, and the display driver that goes with it.
+# The driver for NVIDIA's cards (image/nvidia/): Android's side of NVIDIA's own driver, and the display driver that goes with it.
 # Android's headers and libraries, which these are built against, and the compilers are downloaded when it is built.
 nvidia/prolapse https://github.com/Shiro836/nvidia-prolapse 4225eec515b5cc8da97c6a15e56c2fc1af1000d0
     /docs/

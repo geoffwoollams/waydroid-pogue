@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
 # downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, patch, zip, unzip, xz, gcc, cargo,
-# and docker for the ARM64 runtime and the nvidia add-on.
+# and docker for the ARM64 runtime and Android's side of NVIDIA's driver.
 # usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> [arm64 vendor.img]
 #   without the last, nothing for ARM64 computers is built (the ARM64 system image has the libraries that ARM games need)
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
@@ -25,8 +25,8 @@ pack passt "passt-$passt-source.tar.xz" "$work" # (with our changes)
 make -C "$work/passt" static VERSION="$passt-pogue" >/dev/null
 
 "$repo/scripts/sources.sh" "$out"
-"$repo/image/nvidia/build.sh" "$system" "$vendor" "$out"
-"$repo/image/build.sh" "$system" "$vendor" "$work/image" "$out/nvidia.zip"
+"$repo/image/nvidia/build.sh" "$system" "$vendor" "$work"
+"$repo/image/build.sh" "$system" "$vendor" "$work/image" "$work/nvidia.zip"
 mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
 if [ -n "$arm_vendor" ]; then
   "$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
@@ -34,7 +34,7 @@ if [ -n "$arm_vendor" ]; then
 fi
 "$repo/image/addons.sh" "$system" "$arm_system" "$out"
 [ -n "$arm_vendor" ] || rm -f "$out"/*-arm64.*
-pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the nvidia add-on)
+pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the driver for NVIDIA's cards)
 
 base="https://github.com/geoffwoollams/waydroid-pogue/releases/download/$tag"
 line() { [ ! -e "$out/$3" ] || echo "$1 $2 $(sha256sum "$out/$3" | cut -d' ' -f1) 0 $base/$3"; }
@@ -51,7 +51,6 @@ list() {
     line addon/webview/arm64 "$tag" webview-arm64.zip
     line addon/icu70-arm "$tag" icu70-arm.zip
     line addon/webview "$tag" webview.zip
-    line addon/nvidia "$tag" nvidia.zip
     grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
   } > "$work/downloads_waydroid.txt"
   mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
@@ -73,7 +72,8 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   cp -r "$repo/licenses" "$d/"
   cp "$work/passt/LICENSES/GPL-2.0-or-later.txt" "$d/licenses/pasta-GPL-2.0-or-later.txt"
   python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
-  "$repo/image/nvidia/licenses.sh" "$d/licenses/display-driver"
+  # (with the licences of the images' display driver too, which is built with it)
+  [ "$1" != x86_64 ] || unzip -q "$work/nvidia.zip" -d "$d/nvidia"
   mkdir "$d/licenses/pogue-overlay"
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"

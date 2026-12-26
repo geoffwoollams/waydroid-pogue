@@ -43,8 +43,8 @@ struct ChildArgs {
     system: PathBuf,
     vendor: PathBuf,
     addons: Vec<PathBuf>,
-    /// Laid over the vendor image.
-    vendor_over: Option<PathBuf>,
+    /// Android's side of the graphics card's driver: root/ is laid over the system image, vendor/ over the vendor image.
+    driver: Option<PathBuf>,
     props: PathBuf,
     data: PathBuf,
     /// The graphics card's: where they are in Android's /dev too.
@@ -86,7 +86,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         bail!("Android can't run from {}: its path has a comma or a colon in it", paths.root.display());
     }
     userns::check_tools()?;
-    let missing = setup::missing(session, paths);
+    let missing = setup::missing(session);
     if !missing.is_empty() {
         bail!("this computer needs `waydroid-pogue setup` run once as root (missing: {})", serde_json::to_string(&missing)?);
     }
@@ -125,7 +125,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
 
     let mut cards = match display {
         Display::X11 if std::env::var_os("WAYDROID_POGUE_DRM").is_none() => x11::cards(paths)?,
-        _ => gpu::all(paths),
+        _ => gpu::all(),
     };
     if let Some(n) = cards.iter().position(|g| crate::setup::apps_can_use(session, &g.render_node)) {
         for g in cards.drain(..n) {
@@ -133,13 +133,10 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         }
     }
     let gpu = cards.into_iter().next();
-    if let Some(name) = gpu::wanted_addon(paths) {
-        log::info(&format!("add-on {name} may let Android use the NVIDIA card here"));
-    }
     if gpu.is_none() {
         log::info("no graphics card Android can use: drawing with the processor");
-        if let Some(v) = gpu::unknown_driver(paths) {
-            log::info(&format!("(NVIDIA's driver here is {v}: add-on nvidia lists those it knows in its file drivers)"));
+        if let Some(v) = gpu::unknown_driver() {
+            log::info(&format!("(NVIDIA's driver here is {v}: nvidia/drivers, beside this program, lists those it knows)"));
         }
     }
     let props_path = paths.run.join("waydroid.prop");
@@ -147,11 +144,13 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     // (init ignores it if others could write to it)
     std::fs::set_permissions(&props_path, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
 
-    let nvidia = gpu.as_ref().is_some_and(gpu::Gpu::is_nvidia);
+    let driver = gpu.as_ref().filter(|g| g.is_nvidia()).and_then(|_| gpu::nvidia_folder());
+    if let Some(d) = &driver {
+        for_everyone(d);
+    }
     let mut addons: Vec<PathBuf> = std::fs::read_dir(paths.addons())
         .map(|d| {
             d.filter_map(|e| e.ok())
-                .filter(|e| nvidia || e.file_name() != gpu::NVIDIA)
                 .map(|e| e.path().join("root"))
                 .filter(|p| p.is_dir())
                 .collect()
@@ -178,7 +177,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         system: paths.rootfs().join("system"),
         vendor: paths.rootfs().join("vendor"),
         addons,
-        vendor_over: nvidia.then(|| paths.addons().join(gpu::NVIDIA).join("vendor")).filter(|p| p.is_dir()),
+        driver,
         props: props_path,
         data,
         gpu_devices: gpu.map(|g| [vec![g.render_node], g.devices].concat()).unwrap_or_default(),
@@ -492,13 +491,29 @@ pub fn which(name: &str) -> Option<PathBuf> {
     beside(name).or_else(|| std::env::var_os("PATH")?.to_str()?.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists()))
 }
 
+/// Lets Android's users read what is in this folder, however strictly it was unpacked.
+fn for_everyone(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(m) = std::fs::symlink_metadata(path) else { return };
+    let (mode, wanted) = (m.permissions().mode(), if m.is_dir() { 0o555 } else { 0o444 });
+    if m.is_symlink() {
+        return;
+    }
+    if mode & wanted != wanted {
+        let _ = std::fs::set_permissions(path, PermissionsExt::from_mode(mode | wanted));
+    }
+    for e in m.is_dir().then(|| std::fs::read_dir(path).ok()).flatten().into_iter().flatten().flatten() {
+        for_everyone(&e.path());
+    }
+}
+
 /// Whether `which` found it among this program's own.
 fn ours(program: &Path) -> bool {
     program.file_name().and_then(|n| n.to_str()).and_then(beside).as_deref() == Some(program)
 }
 
 /// A program that came with this one.
-fn beside(name: &str) -> Option<PathBuf> {
+pub fn beside(name: &str) -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("WAYDROID_POGUE_LIBEXEC") {
         let p = Path::new(&dir).join(name);
         if p.exists() {
@@ -576,13 +591,20 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
         std::fs::create_dir_all(file.parent().unwrap())?;
         std::fs::write(file, text)?;
     }
-    let dirs: Vec<_> = [&over].into_iter().chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
+    // (by a path without the signs that mean something to overlay)
+    let driver = a.driver.as_ref().map(|_| st.join("driver"));
+    if let (Some(from), Some(to)) = (&a.driver, &driver) {
+        std::fs::create_dir_all(to)?;
+        sys::bind(from, to, true)?;
+    }
+    let driver_root = driver.as_ref().map(|d| d.join("root"));
+    let dirs: Vec<_> = [&over].into_iter().chain(&driver_root).chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
     sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 
     // Vendor image and the generated properties.
-    match &a.vendor_over {
-        Some(over) => {
-            let options = format!("lowerdir={}:{}", over.display(), a.vendor.display());
+    match &driver {
+        Some(d) => {
+            let options = format!("lowerdir={}:{}", d.join("vendor").display(), a.vendor.display());
             sys::mount(Some("overlay"), &root.join("vendor"), Some("overlay"), libc::MS_RDONLY, Some(&options))?;
         }
         None => sys::bind(&a.vendor, &root.join("vendor"), true)?,

@@ -63,7 +63,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   logcat [args...]          Android's log
   purge                     delete all games, their saves and the unpacked images
   addon add <name> <zip>... add (or replace) an add-on from downloaded ZIPs:
-                            houdini or ndk (ARM translation), webview, nvidia
+                            houdini or ndk (ARM translation), webview
   addon remove <name>       remove an add-on
   addon list                installed add-ons (JSON)
 ";
@@ -164,7 +164,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "download" => {
             download::run(&paths, &args[1..])?;
-            let missing = setup::missing(&session, &paths);
+            let missing = setup::missing(&session);
             if !missing.is_empty() {
                 container::log::info("one thing left, once: sudo waydroid-pogue setup");
             }
@@ -383,14 +383,14 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
 }
 
 fn check(session: &Session, paths: &Paths) -> serde_json::Value {
-    let gpu = gpu::detect(paths);
+    let gpu = gpu::detect();
     let images = ["system.img", "vendor.img"].iter().all(|i| {
         let image = paths.images().join(i);
         image.exists() || container::unpacked(paths, &image)
     });
     serde_json::json!({
         // Not empty: `waydroid-pogue setup` has to run once as root (e.g. through pkexec).
-        "setup": setup::missing(session, paths),
+        "setup": setup::missing(session),
         "binderfs": binder::available(),
         "gpu": gpu.as_ref().map(|g| serde_json::json!({ "node": g.render_node, "driver": g.kernel_driver })),
         // Where games would show: "wayland", "x11" or nowhere.
@@ -404,8 +404,6 @@ fn check(session: &Session, paths: &Paths) -> serde_json::Value {
         "unsupported": setup::unsupported().map(|(code, _)| code),
         // The ARM translator for this CPU (ndk's licence allows AMD CPUs only); none on ARM.
         "translator": addon::translator_for_cpu(),
-        // The add-on Android needs to use the best graphics card here (nvidia), if it isn't there yet.
-        "graphics-addon": gpu::wanted_addon(paths),
         "addons": addon::list(paths),
     })
 }
