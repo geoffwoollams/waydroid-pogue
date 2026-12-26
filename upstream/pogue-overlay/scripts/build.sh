@@ -12,11 +12,6 @@ if [ "${1:-}" != --here ]; then
     pogue-overlay-build scripts/build.sh --here
 fi
 scripts/licences.py --check
-python3 - <<'CHECK'
-import sys
-if open('examples/minimal.c').read() not in open('README.md').read():
-    sys.exit("README.md's example is not examples/minimal.c")
-CHECK
 (cd core && nice cargo test --locked --quiet)
 cmake -G Ninja -S . -B build/cmake > build/cmake.log || { cat build/cmake.log; exit 1; }
 nice cmake --build build/cmake

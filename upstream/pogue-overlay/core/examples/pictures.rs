@@ -68,8 +68,9 @@ fn main() {
         for language in LANGUAGES {
             let settings = Settings {
                 language: language.code.into(),
-                title: "Metal Gear Solid 2: Substance".into(),
+                title: "Paper Lanterns 2: The Harbour".into(),
                 gamertag: "Player One".into(),
+                time_left: std::env::var_os("POGUE_OVERLAY_TIME_LEFT").map(Into::into),
                 ..Settings::default()
             };
             let mut o = Overlay::new(settings, |v| std::env::var(v).ok(), Box::new(|l| eprintln!("{l}")));

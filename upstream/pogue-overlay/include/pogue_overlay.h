@@ -1,7 +1,7 @@
 /* pogue-overlay: an in-game menu and a title bar for programs that show one game.
  *
  * It knows nothing of windows or graphics: it takes events and returns pixels to draw over the game, and actions to do.
- * README.md has a small host. With SDL3, sdl3/pogue_overlay_sdl3.h does most of this.
+ * examples/minimal.c is a small host. With SDL3, sdl3/pogue_overlay_sdl3.h does most of this.
  *
  * - Use an overlay from one thread at a time.
  * - Texts are UTF-8. The overlay copies what it is given.

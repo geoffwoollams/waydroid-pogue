@@ -1,7 +1,9 @@
 //! The C interface: include/pogue_overlay.h, which describes it. A test compares the two.
 
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -11,7 +13,14 @@ use crate::overlay::{Action, LayerId, Overlay, Source, Spot};
 use crate::settings::{self, Disconnect, Settings, Theme};
 
 /// The overlay a host holds; without one inside after a bug in it, when it does nothing.
-pub struct PogueOverlay(Option<Overlay>);
+pub struct PogueOverlay {
+    overlay: Option<Overlay>,
+    /// What the host was told last: that the menu is open, and that the game is paused.
+    open: bool,
+    paused: bool,
+    /// After a bug: what the player had asked for, and the host hadn't fetched yet.
+    left: VecDeque<Action>,
+}
 
 #[repr(C)]
 pub struct PogueOverlaySettings {
@@ -78,18 +87,22 @@ fn variable(name: &str) -> Option<String> {
 }
 
 fn to_stderr(line: &str) {
-    eprintln!("pogue-overlay: {line}");
+    // eprintln would panic if nobody reads it any more
+    let _ = writeln!(std::io::stderr(), "pogue-overlay: {line}");
 }
 
 /// Runs `f`, and after a bug in it takes the overlay away, so the game runs on.
 fn with<T>(overlay: *mut PogueOverlay, nothing: T, f: impl FnOnce(&mut Overlay) -> T) -> T {
     // SAFETY: the host passes null or what pogue_overlay_new returned, from one thread at a time.
-    let Some(PogueOverlay(slot)) = (unsafe { overlay.as_mut() }) else { return nothing };
+    let Some(PogueOverlay { overlay: slot, left, .. }) = (unsafe { overlay.as_mut() }) else { return nothing };
     let Some(inner) = slot.as_mut() else { return nothing };
     match catch_unwind(AssertUnwindSafe(|| f(inner))) {
         Ok(result) => result,
         Err(_) => {
             to_stderr("a bug in the overlay: it is off from here on");
+            *left = inner.take_actions();
+            // there is no menu any more to open
+            left.retain(|action| !matches!(action, Action::MenuOpened | Action::SetPaused(true)));
             // dropping what is broken could panic again
             std::mem::forget(slot.take());
             nothing
@@ -184,6 +197,8 @@ pub unsafe extern "C" fn pogue_overlay_new(given: *const PogueOverlaySettings) -
                 gamertag: text(s.gamertag).unwrap_or_default(),
                 gamerpic: path(s.gamerpic),
                 font: path(s.font),
+                // (the player's time isn't the host's to say)
+                time_left: variable("POGUE_OVERLAY_TIME_LEFT").filter(|v| !v.is_empty()).map(PathBuf::from),
                 colour: s.color & 0xffffff,
                 menu: s.menu,
                 bar: s.bar,
@@ -204,7 +219,7 @@ pub unsafe extern "C" fn pogue_overlay_new(given: *const PogueOverlaySettings) -
         }
     };
     match catch_unwind(AssertUnwindSafe(|| Overlay::new(settings, variable, log))) {
-        Ok(overlay) => Box::into_raw(Box::new(PogueOverlay(Some(overlay)))),
+        Ok(overlay) => Box::into_raw(Box::new(PogueOverlay { overlay: Some(overlay), open: false, paused: false, left: VecDeque::new() })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -248,7 +263,6 @@ calls! {
         Spot::Button => 2,
     };
     pogue_overlay_title_pressed(x: f32, y: f32) { () } |o| o.title_pressed(x, y);
-    pogue_overlay_next_change() -> i32 { -1 } |o| o.next_change().map_or(-1, |ms| ms.min(i32::MAX as u64) as i32);
 
     pogue_overlay_has_input() -> bool { false } |o| o.has_input();
     pogue_overlay_key(code: u32, down: bool, repeat: bool) -> bool { false } |o| o.key(code, down, repeat);
@@ -290,10 +304,44 @@ calls! {
 }
 
 /// # Safety
+/// `overlay` is null or from pogue_overlay_new.
+#[no_mangle]
+pub unsafe extern "C" fn pogue_overlay_next_change(overlay: *mut PogueOverlay) -> i32 {
+    let wait = with(overlay, -1, |o| o.next_change().map_or(-1, |ms| ms.min(i32::MAX as u64) as i32));
+    match overlay.as_ref() {
+        // after a bug there may be actions to fetch, and the host mustn't wait with a paused game
+        Some(held) if held.overlay.is_none() && (held.open || held.paused || !held.left.is_empty()) => 0,
+        _ => wait,
+    }
+}
+
+/// # Safety
 /// `overlay` is null or from pogue_overlay_new; `out` is null or points to an action to fill in.
 #[no_mangle]
 pub unsafe extern "C" fn pogue_overlay_next_action(overlay: *mut PogueOverlay, out: *mut PogueOverlayAction) -> bool {
-    let Some(action) = with(overlay, None, |o| o.next_action()) else { return false };
+    let action = with(overlay, None, |o| o.next_action());
+    let Some(held) = overlay.as_mut() else { return false };
+    let action = match action {
+        // after a bug the game mustn't stay as the menu left it
+        None if held.overlay.is_none() => match std::iter::from_fn(|| held.left.pop_front()).find(|action| match action {
+            // (only for a menu the host knows of)
+            Action::SetPaused(_) => held.paused,
+            Action::MenuClosed => held.open,
+            _ => true,
+        }) {
+            None if held.paused => Some(Action::SetPaused(false)),
+            None if held.open => Some(Action::MenuClosed),
+            action => action,
+        },
+        action => action,
+    };
+    let Some(action) = action else { return false };
+    match action {
+        Action::MenuOpened => held.open = true,
+        Action::MenuClosed => held.open = false,
+        Action::SetPaused(on) => held.paused = on,
+        _ => {}
+    }
     let (kind, a, b, x, y) = match action {
         Action::MenuOpened => (1, 0, 0, 0.0, 0.0),
         Action::MenuClosed => (2, 0, 0, 0.0, 0.0),
@@ -442,6 +490,50 @@ mod tests {
             let none = std::ptr::null_mut();
             assert_eq!(pogue_overlay_pad(none, 0, 3, 0, 0), 3);
             pogue_overlay_free(none);
+        }
+    }
+
+    #[test]
+    fn the_game_goes_on_after_a_bug_while_it_is_paused() {
+        unsafe {
+            let o = pogue_overlay_new(std::ptr::null());
+            let next = || {
+                let mut action = std::mem::zeroed::<PogueOverlayAction>();
+                pogue_overlay_next_action(o, &mut action).then_some((action.kind, action.a))
+            };
+            pogue_overlay_set_size(o, 1280, 720, 1.0);
+            pogue_overlay_open(o);
+            assert_eq!([next(), next(), next()], [Some((1, 0)), Some((3, 1)), None]);
+            with(o, (), |_| panic!("on purpose"));
+            assert_eq!(pogue_overlay_next_change(o), 0);
+            assert_eq!([next(), next(), next()], [Some((3, 0)), Some((2, 0)), None]);
+            assert_eq!(pogue_overlay_next_change(o), -1);
+            pogue_overlay_free(o);
+            // what the player asked for just before isn't lost, and nothing is told twice
+            let o = pogue_overlay_new(std::ptr::null());
+            let next = || {
+                let mut action = std::mem::zeroed::<PogueOverlayAction>();
+                pogue_overlay_next_action(o, &mut action).then_some((action.kind, action.a))
+            };
+            pogue_overlay_set_size(o, 1280, 720, 1.0);
+            pogue_overlay_open(o);
+            assert_eq!([next(), next(), next()], [Some((1, 0)), Some((3, 1)), None]);
+            pogue_overlay_close(o);
+            pogue_overlay_title_pressed(o, 640.0, 10.0);
+            pogue_overlay_title_pressed(o, 640.0, 10.0);
+            with(o, (), |_| panic!("on purpose"));
+            assert_eq!([next(), next(), next(), next()], [Some((3, 0)), Some((2, 0)), Some((12, 1)), None]);
+            pogue_overlay_free(o);
+            // the host was told nothing yet, so there is nothing to take back
+            let o = pogue_overlay_new(std::ptr::null());
+            pogue_overlay_set_size(o, 1280, 720, 1.0);
+            pogue_overlay_open(o);
+            pogue_overlay_close(o);
+            pogue_overlay_open(o);
+            with(o, (), |_| panic!("on purpose"));
+            assert!(!pogue_overlay_next_action(o, std::ptr::null_mut()));
+            assert_eq!(pogue_overlay_next_change(o), -1);
+            pogue_overlay_free(o);
         }
     }
 

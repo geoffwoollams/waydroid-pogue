@@ -185,17 +185,14 @@ impl Canvas {
     }
 
     pub fn picture(&mut self, picture: &Picture, left: i32, top: i32) {
-        for y in 0..picture.height {
-            let line = top + y;
-            if line < 0 || line >= self.height {
-                continue;
-            }
-            for x in 0..picture.width {
-                let column = left + x;
-                if column >= 0 && column < self.width {
-                    let pixel = &mut self.row(line)[column as usize];
-                    *pixel = over(picture.pixels[(y * picture.width + x) as usize], *pixel);
-                }
+        let (from, to) = ((-left).max(0), picture.width.min(self.width - left));
+        if from >= to {
+            return;
+        }
+        for y in (-top).max(0)..picture.height.min(self.height - top) {
+            let line = &picture.pixels[(y * picture.width) as usize..][from as usize..to as usize];
+            for (pixel, colour) in self.row(top + y)[(left + from) as usize..].iter_mut().zip(line) {
+                *pixel = over(*colour, *pixel);
             }
         }
     }
@@ -206,7 +203,7 @@ fn around(cx: f32, cy: f32, r: f32) -> Rect {
 }
 
 /// A picture: a game's icon, a launcher's logo. Premultiplied ARGB.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Picture {
     pub width: i32,
     pub height: i32,
@@ -385,6 +382,16 @@ mod tests {
         c.picture(&Picture { width: 3, height: 3, pixels: vec![0xff00_0000; 9] }, -1, 8);
         c.set(Rect::new(5, 5, 2, 20), 0);
         assert_eq!(c.pixels[9], 0xffff_ffff);
+        let numbered = Picture { width: 4, height: 4, pixels: (0..16).map(|i| 0xff00_0000 | i).collect() };
+        for (left, top) in [(-20, 0), (0, -20), (20, 0), (0, 20), (-1, -2), (8, 7), (3, 3)] {
+            let mut c = Canvas::new(10, 10);
+            c.picture(&numbered, left, top);
+            for (i, &pixel) in c.pixels.iter().enumerate() {
+                let (x, y) = (i as i32 % 10 - left, i as i32 / 10 - top);
+                let inside = (0..4).contains(&x) && (0..4).contains(&y);
+                assert_eq!(pixel, if inside { 0xff00_0000 | (y * 4 + x) as u32 } else { 0 }, "{left},{top}");
+            }
+        }
     }
 
     #[test]

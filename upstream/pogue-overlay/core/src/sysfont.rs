@@ -103,6 +103,16 @@ impl SystemFonts {
         }
     }
 
+    #[cfg(test)]
+    pub fn without_fontconfig(files: Vec<PathBuf>) -> Self {
+        Self { library: Some(None), files: Some(files) }
+    }
+
+    /// Whether `find` picks a font for the characters; without fontconfig it gives all there are.
+    pub fn knows_the_best(&self) -> bool {
+        matches!(self.library, Some(Some(_)))
+    }
+
     fn search_folders(&mut self, bold: bool) -> Vec<Found> {
         let files = self.files.get_or_insert_with(|| {
             let mut folders: Vec<PathBuf> = ["/usr/share/fonts", "/usr/local/share/fonts", "/run/host/fonts"].map(Into::into).into();

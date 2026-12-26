@@ -22,9 +22,6 @@ left_out() { # NAME: its patterns
     echo '.git*'
     awk -v name="$1" '/^[^#[:space:]]/ { on = $1 == name; next } on && /^[[:space:]]/ { sub(/^[[:space:]]+/, ""); print }' upstream.txt
 }
-sum() { # FOLDER: of all its files' names and contents
-    (cd "$1" && find . -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
-}
 record() { # NAME COMMIT
     [ -n "$check" ] || sed -i -E "s|^($1 [^ ]+) .*|\1 $2|" upstream.txt
 }
@@ -65,13 +62,6 @@ for path in pathlib.Path(sys.argv[1]).glob("*/.cargo-checksum.json"):
     if there != crate["files"]:
         path.write_text(json.dumps({**crate, "files": there}, separators=(",", ":")))
 END
-        pogue-overlay' '*)
-            [ -d "$url" ] || { echo "$url isn't there" >&2; exit 1; }
-            left_out "$name" > "$work/exclude"
-            rsync -rlE --exclude-from="$work/exclude" "$url/" "$work/new/"
-            is=sha256:$(sum "$work/new")
-            if [ -n "$check" ] && [ "$is" != "$commit" ]; then echo "  $url isn't the one upstream.txt has"; differs=1; fi
-            record "$name" "$is" ;;
         *' sha256:'*)
             curl -fsSL -o "$work/archive" "$url"
             sha256sum "$work/archive" | grep -q "^${commit#sha256:} " || { echo "$url isn't the one upstream.txt has" >&2; exit 1; }

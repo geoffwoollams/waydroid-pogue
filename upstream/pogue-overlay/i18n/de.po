@@ -150,3 +150,11 @@ msgstr "Lautstärke: {percent} %"
 #. After the game's name, on the page Volume opens
 msgid "Volume: muted"
 msgstr "Lautstärke: stumm"
+
+#. At the top of the menu, after the time: how long the player may still play. As short as it can be
+msgid "{minutes} min left"
+msgstr "Noch {minutes} Min."
+
+#. At the top of the menu, in place of the minutes left, for a player whose time has no limit
+msgid "Unlimited"
+msgstr "Unbegrenzt"

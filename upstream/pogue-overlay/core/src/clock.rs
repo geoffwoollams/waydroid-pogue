@@ -7,6 +7,33 @@ extern "C" {
     fn strftime_l(s: *mut c_char, max: usize, format: *const c_char, tm: *const libc::tm, locale: libc::locale_t) -> usize;
 }
 
+/// How long the player may still play.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Left {
+    Minutes(u64),
+    Unlimited,
+}
+
+/// The whole minutes until the moment a file names: milliseconds of the clock that counts from the computer's start, sleep
+/// included; or the word "unlimited". The file changes while the game runs; without it, or with anything else in it, there is nothing to show.
+pub fn time_left(file: &std::path::Path) -> Option<Left> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(file).ok()?.take(32).read_to_string(&mut text).ok()?;
+    if text.trim() == "unlimited" {
+        return Some(Left::Unlimited);
+    }
+    let until: u64 = text.trim().parse().ok()?;
+    // SAFETY: the time is plain data that the call fills in.
+    let now = unsafe {
+        let mut t: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut t);
+        t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
+    };
+    // (as a countdown is read: the last minute is 1)
+    Some(until.saturating_sub(now).div_ceil(60_000)).filter(|m| *m < 100_000).map(Left::Minutes)
+}
+
 pub struct Clock {
     locale: libc::locale_t,
     twelve_hours: bool,
@@ -101,6 +128,28 @@ fn write_time(hour: i32, minute: i32, half: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_time_that_is_left() {
+        let f = std::env::temp_dir().join(format!("pogue-overlay-left-{}", std::process::id()));
+        let now = || {
+            let up = std::fs::read_to_string("/proc/uptime").unwrap();
+            (up.split(' ').next().unwrap().parse::<f64>().unwrap() * 1000.0) as u64
+        };
+        let left = |text: String| {
+            std::fs::write(&f, text).unwrap();
+            time_left(&f)
+        };
+        assert_eq!(left(format!("{}\n", now() + 30 * 60_000 - 5_000)), Some(Left::Minutes(30)));
+        assert_eq!(left((now() + 1_000).to_string()), Some(Left::Minutes(1)));
+        assert_eq!(left("5".into()), Some(Left::Minutes(0)));
+        assert_eq!(left("unlimited\n".into()), Some(Left::Unlimited));
+        for nothing in ["", "soon", "-5", "99999999999999999999999999999999999999", &u64::MAX.to_string()] {
+            assert_eq!(left(nothing.into()), None, "{nothing}");
+        }
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(time_left(&f), None);
+    }
 
     #[test]
     fn times_are_written_as_people_do() {

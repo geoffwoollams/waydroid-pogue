@@ -28,6 +28,7 @@ static const char USAGE[] =
     "  --script FILE        does what the file says, for tests: see tests/\n"
     "  --validate           with Vulkan's validation layer\n"
     "  --late               the window has the desktop's title bar first, as in a program that wasn't made for this\n"
+    "  --frames             a line for each frame, for a test that waits for them\n"
     "The POGUE_OVERLAY_* variables work too: see README.md.\n";
 
 static SDL_Window *window;
@@ -364,7 +365,7 @@ int main(int argc, char **argv)
     PogueOverlayAction action;
     int width = 1280, height = 720, i;
     float scale = 0;
-    bool fullscreen = false, validate = false, late = false;
+    bool fullscreen = false, validate = false, late = false, tell_frames = false;
     Uint64 last;
 
     pogue_overlay_settings_init(&settings);
@@ -378,6 +379,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--fullscreen")) fullscreen = true;
         else if (!strcmp(argv[i], "--validate")) validate = true;
         else if (!strcmp(argv[i], "--late")) late = true;
+        else if (!strcmp(argv[i], "--frames")) tell_frames = true;
         else if (!strcmp(argv[i], "--language")) settings.language = value, i++;
         else if (!strcmp(argv[i], "--scale")) scale = (float)atof(value), i++;
         else if (!strcmp(argv[i], "--title")) settings.title = value, i++;
@@ -448,6 +450,7 @@ int main(int argc, char **argv)
         last = now;
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) SDL_Delay(16);
         else draw(update_ms);
+        if (tell_frames) say("frame");
     }
     drawer->stop();
     pogue_overlay_sdl3_detach(helper);

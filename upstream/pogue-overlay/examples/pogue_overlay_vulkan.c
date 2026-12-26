@@ -199,7 +199,7 @@ static void turn(PogueOverlayVulkan *vk, VkCommandBuffer commands, Texture *t, b
 
 void pogue_overlay_vulkan_prepare(PogueOverlayVulkan *vk, PogueOverlay *overlay, VkCommandBuffer commands, uint32_t frame)
 {
-    VkDeviceSize need = 0, offset = 0;
+    VkDeviceSize need = 0, whole = 0, offset = 0;
     Staging *staging;
     bool used[LAYERS] = { false };
     int i, y;
@@ -242,8 +242,15 @@ void pogue_overlay_vulkan_prepare(PogueOverlayVulkan *vk, PogueOverlay *overlay,
             l->changed_height = l->pixel_height;
         }
         need += (VkDeviceSize)l->changed_width * l->changed_height * 4;
+        whole += (VkDeviceSize)l->pixel_width * l->pixel_height * 4;
     }
-    if (!need || !make_staging(vk, staging, need)) return;
+    if (!need)
+    {
+        /* left from the menu, and more than what is shown now can need */
+        if (staging->size > whole) free_staging(vk, staging);
+        return;
+    }
+    if (!make_staging(vk, staging, need)) return;
     for (i = 0; i < vk->count; i++)
     {
         const PogueOverlayLayer *l = &vk->layers[i];

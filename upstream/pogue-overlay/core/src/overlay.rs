@@ -1,6 +1,7 @@
 //! The whole overlay: takes a host's events, keeps the menu's and the bar's from the game, and says what the host has to
 //! do. The rules for controllers and for Steam's keys are wine-pogue's (programs/pogueoverlay/main.c, LGPL-3.0-or-later).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
@@ -95,6 +96,26 @@ pub enum Source {
     Picture(Picture),
 }
 
+/// When a file was last written, and its size.
+type Written = Option<(std::time::SystemTime, u64)>;
+
+impl Source {
+    fn written(&self) -> Written {
+        let Self::File(path) = self else { return None };
+        let about = std::fs::metadata(path).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    }
+
+    /// Surely the same: what is in a file may have changed.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) => true,
+            (Self::Picture(a), Self::Picture(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 struct Pad {
     id: u32,
     buttons: u32,
@@ -159,6 +180,21 @@ pub enum Spot {
 
 type Log = Box<dyn Fn(&str)>;
 
+/// The picture of `source`, which is none from then on if it can't be read.
+fn load<'a>(source: &'a mut Source, log: &Log) -> Option<Cow<'a, Picture>> {
+    if let Source::File(path) = &*source {
+        match Picture::load(path) {
+            Ok(picture) => return Some(Cow::Owned(picture)),
+            Err(e) => log(&format!("can't read the picture {}: {e}", path.display())),
+        }
+        *source = Source::None;
+    }
+    match source {
+        Source::Picture(picture) => Some(Cow::Borrowed(picture)),
+        _ => None,
+    }
+}
+
 pub struct Overlay {
     settings: Settings,
     log: Log,
@@ -178,6 +214,9 @@ pub struct Overlay {
     logo: Source,
     gamerpic: Source,
     pictures: Pictures,
+    /// The sizes and files `pictures` were made for. They stay while the menu is closed, or each opening would read the
+    /// files again.
+    pictures_for: Option<([i32; 4], [Written; 3])>,
     menu: Option<Menu>,
     phase: Phase,
     bar: Option<Bar>,
@@ -185,6 +224,11 @@ pub struct Overlay {
     time_shown: String,
     time_checked: u64,
     drifted: u64,
+    /// How fast the stripes move, 0 to 1.
+    drift_speed: f32,
+    /// When the player last did something.
+    active_at: u64,
+    pointer: Option<(f32, f32)>,
     volume_before_mute: u32,
     /// A state being saved, or (true) loaded, and until when.
     busy: Option<(u32, bool, u64)>,
@@ -242,6 +286,7 @@ impl Overlay {
                 battery: None,
                 time: None,
                 gamertag: settings.gamertag.clone(),
+                left: None,
                 colour: settings.colour,
                 pad_style: PadStyle::Xbox,
             },
@@ -249,6 +294,7 @@ impl Overlay {
             logo: file(&settings.logo),
             gamerpic: file(&settings.gamerpic),
             pictures: Pictures { logo: None, icon: None, gamer: None },
+            pictures_for: None,
             menu: None,
             phase: Phase::Closed,
             bar: settings.bar.then(|| Bar::new(settings.menu)),
@@ -256,6 +302,9 @@ impl Overlay {
             time_shown: String::new(),
             time_checked: 0,
             drifted: 0,
+            drift_speed: 1.0,
+            active_at: 0,
+            pointer: None,
             volume_before_mute: 100,
             busy: None,
             keys_held: BTreeSet::new(),
@@ -297,6 +346,11 @@ impl Overlay {
         self.actions.pop_front()
     }
 
+    /// All of them, for when nothing else of the overlay can be used any more.
+    pub(crate) fn take_actions(&mut self) -> VecDeque<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
     // ---- the window
 
     /// The window's size in pixels, and the display's scale.
@@ -305,11 +359,11 @@ impl Overlay {
         let (width, height) = (width.clamp(0, 16384), height.clamp(0, 16384));
         if let Some(bar) = &mut self.bar {
             if (bar.scale, bar.width) != (scale, width) {
-                let rescaled = bar.scale != scale;
+                let fit = bar.scale != scale || bar.icon.is_none();
                 bar.scale = scale;
                 bar.width = width;
                 bar.redraw();
-                if rescaled {
+                if fit {
                     self.fit_bar_icon();
                 }
             }
@@ -364,10 +418,11 @@ impl Overlay {
             Theme::Auto => self.system_dark,
             theme => theme == Theme::Dark,
         };
-        let (title, inactive) = (self.state.title.clone(), !self.focus);
+        let (title, inactive) = (&self.state.title, !self.focus);
         if let Some(bar) = &mut self.bar {
-            if (bar.dark, bar.inactive, &bar.title) != (dark, inactive, &title) {
-                (bar.dark, bar.inactive, bar.title) = (dark, inactive, title);
+            if (bar.dark, bar.inactive, &bar.title) != (dark, inactive, title) {
+                (bar.dark, bar.inactive) = (dark, inactive);
+                bar.title.clone_from(title);
                 bar.redraw();
             }
         }
@@ -408,76 +463,70 @@ impl Overlay {
 
     // ---- what the menu shows
 
-    fn load(&mut self, which: fn(&mut Self) -> &mut Source) -> Option<Picture> {
-        match std::mem::take(which(self)) {
-            Source::None => None,
-            Source::File(path) => match Picture::load(&path) {
-                Ok(picture) => {
-                    *which(self) = Source::File(path);
-                    Some(picture)
-                }
-                Err(e) => {
-                    (self.log)(&format!("can't read the picture {}: {e}", path.display()));
-                    None
-                }
-            },
-            Source::Picture(picture) => {
-                *which(self) = Source::Picture(picture.clone());
-                Some(picture)
-            }
-        }
-    }
-
     fn fit_bar_icon(&mut self) {
-        if self.bar.is_none() {
-            return;
-        }
-        let icon = self.load(|o| &mut o.icon);
-        if let Some(bar) = &mut self.bar {
-            let size = (20.0 * bar.scale) as i32;
-            bar.icon = icon.map(|i| i.fitted(size, size));
-            bar.redraw();
-        }
+        let Some(bar) = &mut self.bar else { return };
+        let size = (20.0 * bar.scale) as i32;
+        bar.icon = load(&mut self.icon, &self.log).map(|i| i.fitted(size, size));
+        bar.redraw();
     }
 
     fn fit_pictures(&mut self) {
-        let s = Layout::new(self.width, self.picture_rect().bottom - self.picture_rect().top).s;
-        let unit = |v: f32| ((v * s) as i32).max(1);
-        let icon = self.load(|o| &mut o.icon);
-        let logo = self.load(|o| &mut o.logo);
-        let gamer = self.load(|o| &mut o.gamerpic);
-        let small = icon.as_ref().filter(|_| logo.is_some()).map(|i| i.fitted(unit(30.0), unit(30.0)));
+        let s = self.layout().s;
+        let sizes = [340.0, 132.0, 30.0, 26.0].map(|v| ((v * s) as i32).max(1));
+        let made_for = Some((sizes, [&self.icon, &self.logo, &self.gamerpic].map(Source::written)));
+        if self.pictures_for == made_for {
+            return;
+        }
+        self.pictures_for = made_for;
+        let [width, height, small, player] = sizes;
+        let icon = load(&mut self.icon, &self.log);
+        let logo = load(&mut self.logo, &self.log);
+        let gamer = load(&mut self.gamerpic, &self.log);
         self.pictures = Pictures {
-            logo: logo.or(icon).map(|l| l.fitted(unit(340.0), unit(132.0))),
-            icon: small,
-            gamer: gamer.map(|g| g.fitted(unit(26.0), unit(26.0))),
+            icon: icon.as_ref().filter(|_| logo.is_some()).map(|i| i.fitted(small, small)),
+            logo: logo.or(icon).map(|l| l.fitted(width, height)),
+            gamer: gamer.map(|g| g.fitted(player, player)),
         };
     }
 
     pub fn set_title(&mut self, title: &str) {
+        if self.state.title == title {
+            return;
+        }
         self.state.title = title.to_string();
         self.bar_changed();
         self.redraw();
     }
 
     pub fn set_icon(&mut self, icon: Source) {
+        if self.icon.is(&icon) {
+            return;
+        }
         self.icon = icon;
         self.fit_bar_icon();
         self.pictures_changed();
     }
 
     pub fn set_logo(&mut self, logo: Source) {
+        if self.logo.is(&logo) {
+            return;
+        }
         self.logo = logo;
         self.pictures_changed();
     }
 
     pub fn set_gamer(&mut self, tag: &str, picture: Source) {
+        if self.state.gamertag == tag && self.gamerpic.is(&picture) {
+            return;
+        }
         self.state.gamertag = tag.to_string();
         self.gamerpic = picture;
         self.pictures_changed();
     }
 
     fn pictures_changed(&mut self) {
+        self.pictures_for = None;
+        self.pictures = Pictures { logo: None, icon: None, gamer: None };
         if self.menu.is_some() {
             self.fit_pictures();
             self.redraw();
@@ -486,14 +535,18 @@ impl Overlay {
 
     /// How many states the host can save; 0: none, and no such items.
     pub fn set_state_slots(&mut self, count: usize) {
-        self.state.slots.resize(count.min(100), 0);
-        self.rebuild();
+        let count = count.min(100);
+        if count != self.state.slots.len() {
+            self.state.slots.resize(count, 0);
+            self.rebuild();
+        }
     }
 
     /// When a slot was saved, in seconds since 1970; 0: it is empty.
     pub fn set_slot(&mut self, slot: usize, saved: i64) {
-        if let Some(s) = self.state.slots.get_mut(slot) {
-            *s = saved.max(0);
+        let saved = saved.max(0);
+        if let Some(s) = self.state.slots.get_mut(slot).filter(|s| **s != saved) {
+            *s = saved;
             self.rebuild();
         }
     }
@@ -537,8 +590,10 @@ impl Overlay {
     }
 
     pub fn set_screenshot(&mut self, can: bool) {
-        self.state.screenshot = can;
-        self.rebuild();
+        if can != self.state.screenshot {
+            self.state.screenshot = can;
+            self.rebuild();
+        }
     }
 
     pub fn set_battery(&mut self, battery: Option<(u32, bool)>) {
@@ -549,8 +604,10 @@ impl Overlay {
     }
 
     pub fn set_time(&mut self, time: Option<&str>) {
-        self.state.time = time.map(str::to_string);
-        self.time_checked = 0;
+        if time != self.state.time.as_deref() {
+            self.state.time = time.map(str::to_string);
+            self.time_checked = 0;
+        }
     }
 
     pub fn set_pad_style(&mut self, style: PadStyle) {
@@ -563,6 +620,7 @@ impl Overlay {
     /// Adds an item of the host's before Volume, or changes it.
     pub fn set_host_item(&mut self, item: HostItem) {
         match self.state.host_items.iter_mut().find(|i| i.id == item.id) {
+            Some(old) if *old == item => return,
             Some(old) => *old = item,
             None => self.state.host_items.push(item),
         }
@@ -646,6 +704,8 @@ impl Overlay {
         self.menu = Some(Menu::new(self.layout(), &self.state, &self.catalogue, &self.clock));
         self.phase = if self.settings.motion { Phase::Opening(self.now) } else { Phase::Open };
         self.drifted = self.now;
+        self.drift_speed = 1.0;
+        self.active_at = self.now;
         self.time_checked = 0;
         self.check_time();
     }
@@ -672,7 +732,6 @@ impl Overlay {
     fn closed(&mut self) {
         self.phase = Phase::Closed;
         self.menu = None;
-        self.pictures = Pictures { logo: None, icon: None, gamer: None };
         self.fonts.forget();
     }
 
@@ -797,6 +856,7 @@ impl Overlay {
 
     /// Returns whether the key is the overlay's: the game must not see it then.
     pub fn key(&mut self, code: u32, down: bool, repeat: bool) -> bool {
+        self.active_at = self.now;
         if !down {
             self.keys_held.remove(&code);
             self.keys_stale.remove(&code);
@@ -908,6 +968,7 @@ impl Overlay {
         if light != self.pad_seen {
             self.pad_seen = light;
             self.pad_changed = Some(self.now);
+            self.active_at = self.now;
             // Steam typed these for it
             self.steam_keys.clear();
         }
@@ -968,6 +1029,10 @@ impl Overlay {
 
     /// The pointer in the window, in pixels. Returns whether it is the overlay's.
     pub fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
+        // some hosts tell where it is at every frame
+        if self.pointer.replace((x, y)) != Some((x, y)) {
+            self.active_at = self.now;
+        }
         // a drag begun in the game stays the game's, and doesn't bring the bar
         if self.mouse.iter().any(|m| m.1 == Holder::Game) {
             return false;
@@ -1000,6 +1065,7 @@ impl Overlay {
 
     /// A mouse button: 1 is the left, 3 the right.
     pub fn pointer_button(&mut self, button: u32, down: bool, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         if down {
             let on_bar = match &mut self.bar {
@@ -1052,12 +1118,14 @@ impl Overlay {
     /// The wheel: up is more than 0.
     pub fn wheel(&mut self, up: f32) -> bool {
         if self.has_input() && up != 0.0 {
+            self.active_at = self.now;
             self.step(if up > 0.0 { -1 } else { 1 });
         }
         self.has_input()
     }
 
     pub fn finger_down(&mut self, id: u64, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let mut finger = Finger { id, holder: Holder::Game, y, moved: false, edge: false };
         if let Some(bar) = &mut self.bar {
@@ -1083,6 +1151,7 @@ impl Overlay {
     }
 
     pub fn finger_moved(&mut self, id: u64, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let row = 48.0 * self.layout().s;
         let Some(finger) = self.fingers.iter_mut().find(|f| f.id == id) else { return self.has_input() };
@@ -1115,6 +1184,7 @@ impl Overlay {
 
     /// `cancelled`: the desktop took it over, so it does nothing.
     pub fn finger_up(&mut self, id: u64, x: f32, y: f32, cancelled: bool) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let Some(at) = self.fingers.iter().position(|f| f.id == id) else { return self.has_input() };
         let finger = self.fingers.remove(at);
@@ -1145,6 +1215,11 @@ impl Overlay {
         self.time_checked = self.now;
         if time != self.time_shown {
             self.time_shown = time;
+            self.redraw();
+        }
+        let left = self.settings.time_left.as_ref().and_then(|f| crate::clock::time_left(f));
+        if left != self.state.left {
+            self.state.left = left;
             self.redraw();
         }
     }
@@ -1190,18 +1265,29 @@ impl Overlay {
             self.check_time();
         }
         if self.drifting() && now - self.drifted >= menu::DRIFT_STEP {
-            let step = now - self.drifted;
+            // the time they stood still doesn't count
+            let step = if self.drift_speed == 0.0 { menu::DRIFT_STEP } else { now - self.drifted } as f32;
             self.drifted = now;
+            let before = self.drift_speed;
+            self.drift_speed = if self.is_idle() {
+                (before - step / menu::DRIFT_SLOWING as f32).max(0.0)
+            } else {
+                (before + step / menu::DRIFT_STARTING as f32).min(1.0)
+            };
             if let Some(menu) = &mut self.menu {
-                menu.drift = (menu.drift + 0.008 * step as f32) % 22.0;
+                menu.drift = (menu.drift + 0.008 * step * (before + self.drift_speed) / 2.0) % 22.0;
                 menu.dirty = true;
             }
         }
     }
 
-    /// The stripes move while the game doesn't.
+    /// The stripes move while the game doesn't, until the player has been away for a while.
     fn drifting(&self) -> bool {
-        self.state.paused && self.settings.motion && matches!(self.phase, Phase::Opening(_) | Phase::Open)
+        self.state.paused && self.settings.motion && self.has_input() && (self.drift_speed > 0.0 || !self.is_idle())
+    }
+
+    fn is_idle(&self) -> bool {
+        self.now - self.active_at >= menu::DRIFT_REST
     }
 
     /// Opens the menu if a controller that was there for a while is gone for a moment.
@@ -1283,10 +1369,11 @@ impl Overlay {
                 _ => (1.0, 1.0),
             };
             let whole = |c: &Canvas, changed: bool| if changed { Rect::new(0, 0, c.width, c.height) } else { Rect::new(0, 0, 0, 0) };
-            let changed = menu.dirty;
-            if changed {
-                menu.draw(&self.state, &self.pictures, &self.catalogue, &mut self.fonts, &self.time_shown);
-            }
+            let changed = if menu.dirty {
+                menu.draw(&self.state, &self.pictures, &self.catalogue, &mut self.fonts, &self.time_shown)
+            } else {
+                Rect::new(0, 0, 0, 0)
+            };
             let new_tint = std::mem::take(&mut menu.tint_is_new);
             let away = ((1.0 - amount) * menu.layout.panel_width() as f32) as i32;
             layers.push(Layer {
@@ -1305,7 +1392,7 @@ impl Overlay {
                 y: picture.top,
                 width: menu.panel.width,
                 height: menu.panel.height,
-                changed: whole(&menu.panel, changed),
+                changed,
                 canvas: &menu.panel,
                 opacity,
             });
@@ -1349,6 +1436,25 @@ mod tests {
 
     fn host() -> Host {
         host_with(|_| {})
+    }
+
+    #[test]
+    fn the_menu_shows_the_time_that_is_left() {
+        let f = std::env::temp_dir().join(format!("pogue-overlay-menu-left-{}", std::process::id()));
+        let mut h = host_with(|s| s.time_left = Some(f.clone()));
+        h.o.open();
+        h.run(1500);
+        assert_eq!(h.o.state.left, None);
+        // (more time is given while it is open)
+        std::fs::write(&f, "1").unwrap();
+        h.run(1500);
+        assert_eq!(h.o.state.left, Some(crate::clock::Left::Minutes(0)));
+        std::fs::write(&f, "unlimited").unwrap();
+        h.run(1500);
+        assert_eq!(h.o.state.left, Some(crate::clock::Left::Unlimited));
+        std::fs::remove_file(&f).unwrap();
+        h.run(1500);
+        assert_eq!(h.o.state.left, None);
     }
 
     impl Host {
@@ -1701,6 +1807,10 @@ mod tests {
         h.o.finger_up(1, x, y - 200.0, false);
         assert!(h.actions().is_empty(), "a drag chooses nothing");
         h.at("Slot 9");
+        h.o.finger_down(1, x, y);
+        h.o.finger_moved(1, x, -1e30);
+        h.o.finger_up(1, x, -1e30, false);
+        h.at("Slot 12");
         h.o.close();
         h.o.set_window_state(true, false, true);
         h.run(300);
@@ -1768,6 +1878,80 @@ mod tests {
     }
 
     #[test]
+    fn the_stripes_rest_while_nobody_is_there() {
+        let mut h = host();
+        h.open();
+        // how far they move in this time
+        let moved = |h: &mut Host, ms: u64| {
+            let (mut all, mut last) = (0.0, h.o.menu.as_ref().unwrap().drift);
+            for _ in 0..ms / 10 {
+                h.run(10);
+                let drift = h.o.menu.as_ref().unwrap().drift;
+                all += (drift - last).rem_euclid(22.0);
+                last = drift;
+            }
+            all
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1.2, "{a}, not {b}");
+        let rest = |h: &mut Host| {
+            h.run(menu::DRIFT_REST + 3000);
+            assert_eq!(moved(h, 5000), 0.0);
+        };
+        h.press(key::DOWN);
+        h.run(menu::DRIFT_REST - 2000);
+        near(moved(&mut h, 1000), 8.0);
+        h.run(1000);
+        // half as far as at full speed, each half second slower than the one before
+        let slower: Vec<f32> = (0..4).map(|_| moved(&mut h, 500)).collect();
+        near(slower.iter().sum(), 8.0);
+        assert!(slower.windows(2).all(|w| w[0] > w[1]), "{slower:?}");
+        h.run(200);
+        assert_eq!(moved(&mut h, 5000), 0.0);
+        // nothing but the clock wakes the host, and nothing is drawn
+        let drawn = |h: &mut Host| h.o.layers().iter().any(|l| l.changed.right > 0);
+        h.o.set_time(Some("12:00"));
+        h.run(1000);
+        assert!(drawn(&mut h));
+        h.run(500);
+        assert!(!drawn(&mut h));
+        assert!(h.o.next_change().unwrap() > 66);
+        // where the pointer is, told again, and a stick that isn't quite still are nobody
+        h.o.pointer_moved(600.0, 300.0);
+        rest(&mut h);
+        h.o.pointer_moved(600.0, 300.0);
+        h.o.pad(1, 0, 900, -700);
+        assert_eq!(moved(&mut h, 1000), 0.0);
+        // the host slept for a second: no jump, and up to speed in another
+        let input: [fn(&mut Overlay); 8] = [
+            |o| _ = o.pointer_moved(601.0, 300.0),
+            |o| _ = o.pointer_button(2, true, 600.0, 300.0),
+            |o| _ = o.wheel(1.0),
+            |o| _ = o.key(key::DOWN, true, false),
+            |o| _ = o.pad(1, 0, 0, 32000),
+            |o| _ = o.finger_down(1, 1200.0, 300.0),
+            |o| _ = o.finger_moved(1, 1200.0, 301.0),
+            |o| _ = o.finger_up(1, 1200.0, 301.0, true),
+        ];
+        for wake in input {
+            rest(&mut h);
+            let before = h.o.menu.as_ref().unwrap().drift;
+            wake(&mut h.o);
+            assert_eq!(h.o.next_change(), Some(0));
+            h.now += 1000;
+            h.o.tick(h.now);
+            assert!((h.o.menu.as_ref().unwrap().drift - before).rem_euclid(22.0) < 0.1);
+            near(moved(&mut h, 1000), 4.0);
+            near(moved(&mut h, 1000), 8.0);
+        }
+        // opened again they move at once
+        rest(&mut h);
+        h.o.close();
+        h.run(300);
+        h.open();
+        near(moved(&mut h, 1000), 8.0);
+    }
+
+    #[test]
     fn every_size_can_be_drawn() {
         for (w, h_, scale) in [(1, 1, 1.0), (10, 300, 1.0), (320, 240, 1.0), (640, 512, 2.0), (3840, 2160, 2.0), (600, 1200, 1.0), (0, 0, 1.0), (5120, 1440, f32::NAN)] {
             let mut h = host();
@@ -1796,5 +1980,135 @@ mod tests {
         o.open();
         assert_eq!(lines.borrow().len(), 1, "{:?}", lines.borrow());
         assert!(lines.borrow()[0].contains("/nowhere/logo.png"));
+    }
+
+    /// A picture of one colour, in a file of its own.
+    fn picture_file(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("pogue-overlay-{name}-{}.png", std::process::id()));
+        let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 64, 64);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[200; 64 * 64 * 4]).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_bar_has_the_icon_at_every_scale() {
+        let file = picture_file("bar-icon");
+        for scale in [1.0, 1.5, 2.0] {
+            let mut h = host_with(|s| s.icon = Some(file.clone()));
+            h.o.set_size(1280, 752, scale);
+            let icon = h.o.bar.as_ref().unwrap().icon.as_ref().map(|i| i.width);
+            assert_eq!(icon, Some((20.0 * scale) as i32), "at {scale}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn pictures_are_read_once_for_one_size() {
+        let file = picture_file("menu-icon");
+        let mut h = host_with(|s| (s.icon, s.bar) = (Some(file.clone()), false));
+        h.open();
+        assert!(h.o.pictures.logo.is_some());
+        h.o.close();
+        h.run(300);
+        // (it can't be read again, but looks as it did)
+        let (written, size) = Source::File(file.clone()).written().unwrap();
+        std::fs::write(&file, vec![0; size as usize]).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
+        h.open();
+        assert!(h.o.pictures.logo.is_some());
+        h.o.close();
+        h.run(300);
+        // another picture in its place is read the next time
+        let mut encoder = png::Encoder::new(std::fs::File::create(&file).unwrap(), 16, 64);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[90; 16 * 64 * 4]).unwrap();
+        h.open();
+        assert_eq!(h.o.pictures.logo.as_ref().map(|l| l.height / l.width), Some(4));
+        std::fs::remove_file(&file).unwrap();
+        h.o.set_icon(Source::Picture(Picture { width: 1, height: 2, pixels: vec![0; 2] }));
+        assert_eq!(h.o.pictures.logo.as_ref().map(|l| l.height / l.width), Some(2));
+        h.o.close();
+        h.run(300);
+        h.o.set_icon(Source::None);
+        h.open();
+        assert!(h.o.pictures.logo.is_none());
+    }
+
+    #[test]
+    fn being_told_the_same_again_draws_nothing() {
+        let mut h = host();
+        let item = || HostItem { id: 7, text: "Change Disc".into(), choices: vec!["Disc 1".into()], ..Default::default() };
+        let tell = |h: &mut Host| {
+            h.o.set_title("A Game");
+            h.o.set_gamer("Player", Source::None);
+            h.o.set_state_slots(3);
+            h.o.set_slot(1, 1_700_000_000);
+            h.o.set_volume(Some(50));
+            h.o.set_screenshot(true);
+            h.o.set_battery(Some((50, false)));
+            h.o.set_host_item(item());
+            h.o.set_size(1280, 752, 1.0);
+            h.o.set_window_state(false, false, true);
+            h.o.set_system_dark(true);
+        };
+        tell(&mut h);
+        h.open();
+        h.o.layers();
+        tell(&mut h);
+        assert!(h.o.layers().iter().all(|l| l.changed.right == 0));
+        h.o.set_host_item(HostItem { disabled: true, ..item() });
+        assert!(h.o.layers().iter().any(|l| l.changed.right > 0));
+    }
+
+    /// What a host is told has changed is all it has to copy.
+    #[test]
+    fn nothing_changes_outside_of_what_is_told() {
+        let mut h = host();
+        h.o.set_state_slots(12);
+        h.o.set_battery(Some((50, false)));
+        let mut copy: Vec<u32> = Vec::new();
+        let mut generation = 0;
+        let mut look = |h: &mut Host| {
+            let layers = h.o.layers();
+            let l = layers.iter().find(|l| l.id == LayerId::Panel).unwrap();
+            let c = l.changed;
+            if l.canvas.generation != generation {
+                assert_eq!(c, Rect::new(0, 0, l.canvas.width, l.canvas.height));
+                (generation, copy) = (l.canvas.generation, vec![0; l.canvas.pixels.len()]);
+            }
+            for y in c.top..c.bottom {
+                let row = y as usize * l.canvas.width as usize;
+                let part = row + c.left as usize..row + c.right as usize;
+                copy[part.clone()].copy_from_slice(&l.canvas.pixels[part]);
+            }
+            assert!(copy == l.canvas.pixels);
+            c.right < l.canvas.width
+        };
+        h.o.open();
+        assert!(!look(&mut h), "a new picture");
+        h.run(70);
+        assert!(look(&mut h), "only what is drawn");
+        // something that reaches past the edge has to come and go
+        let logo = |width| Some(Picture { width, height: 4, pixels: vec![0xffff_ffff; width as usize * 4] });
+        h.o.pictures.logo = logo(3000);
+        for all in [true, true, false] {
+            h.o.menu.as_mut().unwrap().dirty = true;
+            assert_eq!(look(&mut h), !all);
+            if h.o.pictures.logo.as_ref().unwrap().width == 3000 {
+                h.o.pictures.logo = logo(30);
+            }
+        }
+        for code in [key::DOWN, key::DOWN, key::ENTER, key::UP, key::UP] {
+            h.run(70);
+            h.press(code);
+            look(&mut h);
+        }
+        for (width, height, scale) in [(500, 900, 1.0), (1920, 1080, 1.5), (320, 200, 1.0)] {
+            h.o.set_size(width, height, scale);
+            look(&mut h);
+            h.run(70);
+            look(&mut h);
+        }
     }
 }

@@ -115,8 +115,9 @@ static void title_pressed(PogueOverlaySDL3 *h)
     float d = density(h);
     Uint64 now = SDL_GetTicks();
 
-    /* SDL can tell of one press twice on X11, from two of its events */
-    if (h->on_title && now - h->pressed_at > 30)
+    /* SDL can tell of one press twice on X11, from two of its events. On Wayland there is one, and two may be a double
+     * click that waited for a slow frame */
+    if (h->on_title && (h->wayland || now - h->pressed_at > 30))
         pogue_overlay_title_pressed(h->overlay, h->title_at.x * d, h->title_at.y * d);
     h->pressed_at = now;
 }

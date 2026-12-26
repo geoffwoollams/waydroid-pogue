@@ -31,7 +31,7 @@ fn frames(o: &mut Overlay, now: &mut u64, count: u32, step: u64) -> (f64, f64) {
 fn main() {
     for (w, h, scale) in [(1280, 720, 1.0), (1920, 1080, 1.0), (3840, 2160, 2.0)] {
         let before = memory_kb();
-        let settings = Settings { title: "Crash Bandicoot".into(), language: "en".into(), ..Settings::default() };
+        let settings = Settings { title: "A Made-up Game".into(), language: "en".into(), ..Settings::default() };
         let mut o = Overlay::new(settings, |_| None, Box::new(|l| eprintln!("{l}")));
         o.set_window_state(true, false, true);
         o.set_size(w, h, scale);

@@ -5,6 +5,7 @@ use crate::draw::{fade, over, premultiply, Canvas};
 use crate::sysfont::{map, SystemFonts};
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
 use harfrust::{Buffer, Direction, Font, GlyphId, Language, ShapeOptions, ShaperFont};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -14,6 +15,8 @@ const ASCENT: f32 = 1.069;
 const DESCENT: f32 = 0.293;
 /// A text that doesn't fit is made this small, before it ends in "…".
 const SMALLEST: f32 = 0.7;
+/// The menu has some fifty lines. More than this many are of a title or time that keeps changing.
+const MOST_LINES: usize = 500;
 
 struct Face {
     font: Font,
@@ -70,6 +73,8 @@ pub struct Fonts {
     system: SystemFonts,
     /// What was found for a character: a font, or none that has it.
     found: HashMap<(char, bool), Option<usize>>,
+    /// Whether a font can draw a character, for those asked about.
+    known: RefCell<HashMap<(usize, char), bool>>,
     language: &'static str,
     lines: HashMap<LineKey, Rc<Line>>,
     glyphs: HashMap<(usize, u32, u32, u8), Glyph>,
@@ -110,6 +115,7 @@ impl Fonts {
             extra: None,
             system: SystemFonts::default(),
             found: HashMap::new(),
+            known: RefCell::default(),
             language,
             lines: HashMap::new(),
             glyphs: HashMap::new(),
@@ -157,6 +163,10 @@ impl Fonts {
     }
 
     fn has(&self, face: usize, c: char) -> bool {
+        *self.known.borrow_mut().entry((face, c)).or_insert_with(|| self.look_for(face, c))
+    }
+
+    fn look_for(&self, face: usize, c: char) -> bool {
         let font = &self.faces[face].font;
         let Some(glyph) = font.charmap().map_unicode(c).filter(|g| g.to_u32() != 0) else { return false };
         // a font of colour pictures has the character, but no outline for us to draw
@@ -190,6 +200,7 @@ impl Fonts {
                 if have.is_empty() {
                     if face == known {
                         self.faces.pop();
+                        self.known.get_mut().retain(|(f, _), _| *f != face);
                     }
                     continue;
                 }
@@ -199,6 +210,10 @@ impl Fonts {
                 if left.is_empty() {
                     break;
                 }
+            }
+            if !self.system.knows_the_best() {
+                // every font there is has been asked for every character
+                break;
             }
             if !used {
                 // the best font for all of them has none: each on its own, once
@@ -280,6 +295,9 @@ impl Fonts {
             return line.clone();
         }
         let line = Rc::new(self.shape(text, size, bold));
+        if self.lines.len() >= MOST_LINES {
+            self.lines.clear();
+        }
         self.lines.insert(key, line.clone());
         line
     }
@@ -394,11 +412,10 @@ impl Fonts {
                     continue;
                 }
                 let first = px + glyph.left;
-                let line = canvas.row(y);
-                for (j, coverage) in row.iter().enumerate() {
-                    let x = first + j as i32;
-                    if *coverage > 0 && x >= 0 && (x as usize) < line.len() {
-                        line[x as usize] = over(colours[*coverage as usize], line[x as usize]);
+                let (hidden, first) = ((-first).max(0) as usize, first.max(0) as usize);
+                for (coverage, pixel) in row.iter().skip(hidden).zip(canvas.row(y).iter_mut().skip(first)) {
+                    if *coverage > 0 {
+                        *pixel = over(colours[*coverage as usize], *pixel);
                     }
                 }
             }
@@ -409,6 +426,7 @@ impl Fonts {
     pub fn forget(&mut self) {
         self.lines = HashMap::new();
         self.glyphs = HashMap::new();
+        self.known = RefCell::default();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -688,5 +706,44 @@ mod tests {
             assert!(map(&f.path).is_ok());
         }
         assert!(map(Path::new("/nonexistent")).is_err());
+    }
+
+    #[test]
+    fn every_font_is_asked_without_fontconfig() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+        for files in [["ko-regular.otf", "latin-regular.ttf"], ["latin-regular.ttf", "ko-regular.otf"]] {
+            let mut f = fonts("en");
+            let builtin = f.faces.len();
+            f.system = SystemFonts::without_fontconfig(files.map(|n| folder.join(n)).into());
+            f.look_up(&['\u{f8f0}', 'Ж', '오', '\u{f8f1}'], false);
+            let from = |c: char| f.found[&(c, false)].map(|i| f.faces[i].path.file_name().unwrap().to_str().unwrap());
+            assert_eq!([from('Ж'), from('오')], [Some("latin-regular.ttf"), Some("ko-regular.otf")]);
+            assert_eq!([from('\u{f8f0}'), from('\u{f8f1}')], [None, None]);
+            assert_eq!(f.faces.len(), builtin + 2);
+            // a font that was put away again leaves nothing behind for the next in its place
+            f.look_up(&['\u{f8f2}'], false);
+            assert!(f.known.borrow().keys().all(|(face, _)| *face < f.faces.len()));
+        }
+    }
+
+    #[test]
+    fn what_a_font_has_is_looked_at_once() {
+        let mut f = fonts("en");
+        assert!(f.has(0, 'a') && !f.has(0, '\u{f8f0}'));
+        assert_eq!(f.known.borrow().len(), 2);
+        assert!(f.has(0, 'a') && !f.has(0, '\u{f8f0}'));
+        assert_eq!(f.known.borrow().len(), 2);
+        f.forget();
+        assert!(f.is_empty() && f.known.borrow().is_empty());
+    }
+
+    /// A title that keeps changing doesn't fill the memory.
+    #[test]
+    fn lines_are_not_kept_without_end() {
+        let mut f = fonts("en");
+        for i in 0..2 * MOST_LINES {
+            f.line(&format!("{i} fps"), 14.0, false);
+        }
+        assert!(f.lines.len() <= MOST_LINES);
     }
 }

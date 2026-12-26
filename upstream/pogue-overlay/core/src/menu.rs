@@ -1,7 +1,7 @@
 //! The in-game menu: its pages, and how they are drawn. Sizes are in units of 1/720 of the picture's height, as in
 //! wine-pogue's (programs/pogueoverlay/main.c, LGPL-3.0-or-later), which the look, wording and timings are from.
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Left};
 use crate::draw::{over, premultiply, Canvas, Picture, Point, Rect};
 use crate::i18n::Catalogue;
 use crate::text::{Align, Fonts, Style};
@@ -11,6 +11,10 @@ pub const SLIDE_OUT: u64 = 180;
 pub const FADE_IN: u64 = 96;
 /// The stripes move 8 units a second, 15 times a second.
 pub const DRIFT_STEP: u64 = 66;
+/// Without any input for this long they slow to a stop, and with the next they come up to speed again.
+pub const DRIFT_REST: u64 = 5 * 60 * 1000;
+pub const DRIFT_SLOWING: u64 = 2000;
+pub const DRIFT_STARTING: u64 = 1000;
 const WHITE: u32 = 0xffffff;
 /// More items than this scroll.
 const MOST_ROWS: usize = 8;
@@ -57,7 +61,7 @@ pub struct Item {
 }
 
 /// An item of the host's own.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostItem {
     pub id: u32,
     pub text: String,
@@ -99,6 +103,8 @@ pub struct State {
     pub battery: Option<(u32, bool)>,
     pub time: Option<String>,
     pub gamertag: String,
+    /// How long the player may still play, where somebody gives them time.
+    pub left: Option<Left>,
     pub colour: u32,
     pub pad_style: PadStyle,
 }
@@ -185,6 +191,8 @@ pub struct Menu {
     pub tint: Canvas,
     pub dirty: bool,
     pub tint_is_new: bool,
+    /// Whether the panel beside its edge is as in `background`. Nothing is drawn there, but a very long text can reach it.
+    beside_is_plain: bool,
 }
 
 impl Menu {
@@ -203,6 +211,7 @@ impl Menu {
             tint: tint(&layout),
             dirty: true,
             tint_is_new: true,
+            beside_is_plain: false,
         };
         menu.build(state, catalogue, clock);
         menu
@@ -215,6 +224,7 @@ impl Menu {
             self.panel = Canvas::new(layout.panel_width(), layout.height);
             self.tint = tint(&layout);
             self.tint_is_new = true;
+            self.beside_is_plain = false;
             self.dirty = true;
         }
     }
@@ -322,7 +332,7 @@ impl Menu {
     /// Moves a long list by `rows`, as a finger does.
     pub fn scroll(&mut self, rows: i32) {
         let most = self.items.len() - self.rows();
-        self.first = (self.first as i32 + rows).clamp(0, most as i32) as usize;
+        self.first = (self.first as i32).saturating_add(rows).clamp(0, most as i32) as usize;
         self.selected = self.selected.clamp(self.first, self.first + self.rows() - 1);
         self.hover = None;
         self.dirty = true;
@@ -370,7 +380,8 @@ impl Menu {
         }
     }
 
-    pub fn draw(&mut self, state: &State, pictures: &Pictures, catalogue: &Catalogue, fonts: &mut Fonts, time: &str) {
+    /// Draws the panel, and returns the part of it that may have changed: the lines beside its edge stay as they are.
+    pub fn draw(&mut self, state: &State, pictures: &Pictures, catalogue: &Catalogue, fonts: &mut Fonts, time: &str) -> Rect {
         let l = self.layout;
         let s = l.s;
         self.panel.pixels.copy_from_slice(&self.background.pixels);
@@ -466,6 +477,13 @@ impl Menu {
         }
         self.draw_hints(state, catalogue, fonts);
         self.dirty = false;
+        let (width, height) = (self.panel.width, self.panel.height);
+        let edge = (l.edge(0.0).ceil() as i32 + 1).min(width);
+        let (drawn, before) = (self.panel.pixels.chunks_exact(width as usize), self.background.pixels.chunks_exact(width as usize));
+        let plain = drawn.zip(before).all(|(a, b)| a[edge as usize..] == b[edge as usize..]);
+        let changed = Rect::new(0, 0, if plain && self.beside_is_plain { edge } else { width }, height);
+        self.beside_is_plain = plain;
+        changed
     }
 
     /// The panel's faint diagonal stripes, 20 degrees off upright, moved along by `drift`.
@@ -479,7 +497,8 @@ impl Menu {
             let mut from = (self.drift * s - y as f32 * slope).rem_euclid(period) - period;
             while from < edge {
                 let (a, b) = (from.ceil().max(0.0) as usize, (from + thick).min(edge).ceil().max(0.0) as usize);
-                for pixel in row.iter_mut().take(b).skip(a) {
+                let b = b.min(row.len());
+                for pixel in row.get_mut(a..b).into_iter().flatten() {
                     *pixel = over(white, *pixel);
                 }
                 from += period;
@@ -568,7 +587,7 @@ fn status(page: Page, note: Option<Note>, state: &State, catalogue: &Catalogue) 
     }
 }
 
-/// Top left: the time, the battery (green while charging, red when low), and the player.
+/// Top left: the time, how long the player has left, the battery (green while charging, red when low), and the player.
 fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictures, catalogue: &Catalogue, fonts: &mut Fonts, time: &str) {
     let s = l.s;
     let cy = l.unit(38.0) as f32 + l.unit(34.0) as f32 / 2.0;
@@ -577,6 +596,15 @@ fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictur
     fonts.draw(canvas, &line, x, cy, Align::Left, Style { size: 24.0 * s, bold: true, rgb: WHITE, alpha: 0.95 });
     x += line.width + 22.0 * s;
     let small = |alpha| Style { size: 17.0 * s, bold: false, rgb: WHITE, alpha };
+    if let Some(left) = state.left {
+        let (rgb, text) = match left {
+            Left::Minutes(m) => (if m <= 5 { 0xffb340 } else { WHITE }, catalogue.with("{minutes} min left", "minutes", m)),
+            Left::Unlimited => (WHITE, catalogue.text("Unlimited").to_string()),
+        };
+        let line = fonts.fit(&text, 19.0 * s, true, l.edge(cy) - 34.0 * s - x, false);
+        fonts.draw(canvas, &line, x, cy, Align::Left, Style { size: 19.0 * s, bold: true, rgb, alpha: 0.95 });
+        x += line.width + 22.0 * s;
+    }
     if let Some((percent, charging)) = state.battery {
         let (width, height, t) = (l.unit(30.0), l.unit(15.0), l.unit(2.0).max(1));
         let (bx, by) = (x as i32, cy as i32 - height / 2);
@@ -598,8 +626,9 @@ fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictur
         fonts.draw(canvas, &text, after, cy, Align::Left, small(0.8));
         x = after + text.width.max(38.0 * s) + 22.0 * s;
     }
-    if !state.gamertag.is_empty() && fonts.can_draw(&state.gamertag) {
-        let size = l.unit(26.0);
+    // (nothing of the player where the rest left no room)
+    let size = l.unit(26.0);
+    if !state.gamertag.is_empty() && fonts.can_draw(&state.gamertag) && (x + size as f32) < l.edge(cy) - 34.0 * s {
         if let Some(picture) = &pictures.gamer {
             canvas.picture(picture, x as i32, cy as i32 - picture.height / 2);
         } else {
