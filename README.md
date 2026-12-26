@@ -10,9 +10,9 @@ Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no A
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
-directly: one 5 MB static binary and the driver for NVIDIA's cards, with no LXC, Python or Waydroid install needed.
+directly: one 5 MB static binary and Android's driver for NVIDIA cards, with no LXC, Python or Waydroid install needed.
 
-**NVIDIA's own driver works.** Games are drawn by the graphics card, at your screen's full refresh rate. Where a computer has two cards, the NVIDIA
+**NVIDIA cards work.** With NVIDIA's driver installed on your computer, games are drawn by the graphics card, at your screen's full refresh rate. Where a computer has two cards, the NVIDIA
 one is used. It is for GeForce GTX 900 and newer, with driver version 535 or later; with a driver newer than it knows, Android uses
 another card, or else the processor, which is slower.
 
@@ -21,7 +21,7 @@ keyboard and touch.
 
 | | waydroid-pogue | Waydroid |
 |---|---|---|
-| **NVIDIA's own driver** | ✅ drawn by the card | ❌ drawn by the processor |
+| **NVIDIA cards, with NVIDIA's driver** | ✅ drawn by the card | ❌ drawn by the processor |
 | **X11 desktops** | ✅ | ❌ needs a Wayland session |
 | **Wayland desktops** | ✅ | ✅ |
 | **AMD and Intel cards** | ✅ | ✅ |
@@ -62,7 +62,7 @@ The wiki has the rest:
 ## Thanks
 
 - To [Shiro836](https://github.com/Shiro836) and everyone behind [nvidia-prolapse](https://github.com/Shiro836/nvidia-prolapse) and
-  [waydroid-nvidia](https://github.com/Shiro836/waydroid-nvidia), who got Android drawing on NVIDIA's own driver.
+  [waydroid-nvidia](https://github.com/Shiro836/waydroid-nvidia), who got Android drawing on NVIDIA cards.
 - To the [Waydroid](https://github.com/waydroid/waydroid) developers, whose Android images and display driver this is built on.
 - To [LineageOS](https://lineageos.org), and to [Mesa](https://www.mesa3d.org) and its NVK driver.
 
