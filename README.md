@@ -48,8 +48,8 @@ waydroid-pogue report                      # a text file about your computer, fo
 
 It runs as the player, without root: only `setup` needs it, once, on computers that lack something Android needs.
 
-The menu (pause, volume, screenshot, quit) opens with View+B on a controller, Shift+Esc or the title bar's menu button. Controllers only work
-in the menu: they don't reach the games yet.
+**Controllers work** in games that support them, also when plugged in while playing. The menu (pause, volume, screenshot, quit) opens with View+B on
+a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
 
 The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
 

@@ -14,7 +14,7 @@ use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
 use crate::menu::{key_for, Menu};
-use crate::pads::Pads;
+use crate::pads::{Pads, Shared};
 use crate::paths::{Display, Paths, Session};
 use crate::wire::*;
 use crate::x11;
@@ -100,13 +100,22 @@ pub fn main(args: &[String]) -> Result<i32> {
     });
     let early = setup.clone();
     std::thread::spawn(move || early.dark());
+    // Android's controllers, from when it first shows itself: its folder of devices is there by then.
+    let mut shared: Option<Shared> = None;
     loop {
-        let mut fds = [poll_in(listener.as_raw_fd()), poll_in(pidfd)];
-        unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        let news = shared.as_ref().and_then(|s| s.fd());
+        let wait = shared.as_ref().and_then(|s| s.wait()).map_or(-1, |d| d.as_millis() as i32 + 1);
+        // (poll leaves out one that is -1)
+        let mut fds = [listener.as_raw_fd(), pidfd, news.unwrap_or(-1)].map(poll_in);
+        unsafe { libc::poll(fds.as_mut_ptr(), 3, wait) };
         if fds[1].revents != 0 {
             return Ok(0);
         }
+        if let Some(s) = &mut shared {
+            s.look(fds[2].revents != 0);
+        }
         if fds[0].revents != 0 {
+            shared.get_or_insert_with(|| Shared::new("/dev/input", container)).look(false);
             let (client, _) = listener.accept()?;
             let setup = setup.clone();
             std::thread::spawn(move || {
@@ -1342,7 +1351,7 @@ impl Conn {
         self.bars.iter().any(|b| b.menu.is_some())
     }
 
-    /// Only the menu reads the controllers: without one, nobody would, and what they say would wake us again and again.
+    /// Only the menu reads the controllers: without one, what they say would wake us again and again.
     fn pad_fds(&self) -> impl Iterator<Item = RawFd> + '_ {
         self.pads.fds().filter(|_| self.has_menu())
     }
@@ -1475,6 +1484,7 @@ impl Conn {
             }
             self.draw_menu(i, out);
         }
+        self.pads.keep(self.bars.iter().any(|b| b.menu.as_ref().is_some_and(|m| m.overlay.has_input())));
     }
 
     /// The menu opened: the game lets go of everything.

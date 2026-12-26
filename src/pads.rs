@@ -1,5 +1,7 @@
-//! The controllers, read for the menu alone: Android's side doesn't have them.
+//! The controllers. Android reads them itself, by the links to them made here; the menu's part is read here. While the
+//! menu is open, it alone has them.
 
+use crate::container::log;
 use crate::notify::Files;
 use pogue_overlay::overlay::pad;
 use std::collections::HashMap;
@@ -7,8 +9,8 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 /// How often to look for new ones where Linux doesn't tell of them.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
@@ -18,6 +20,7 @@ const EV_SYN: u16 = 0;
 const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
+const KEY_A: u16 = 30;
 const BTN_SOUTH: u16 = 0x130;
 const KEYS: [(u16, u32); 9] = [
     (BTN_SOUTH, pad::A),
@@ -38,6 +41,9 @@ const ABS_HAT0Y: u16 = 0x11;
 const fn read_ioctl(number: libc::c_ulong, size: usize) -> libc::c_ulong {
     2 << 30 | (size as libc::c_ulong) << 16 | (b'E' as libc::c_ulong) << 8 | number
 }
+
+/// _IOW('E', 0x90, int)
+const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
 
 #[derive(Default)]
 struct State {
@@ -76,6 +82,8 @@ struct Device {
     file: File,
     id: u32,
     state: State,
+    /// Whether Android is kept from it.
+    held: bool,
 }
 
 impl Device {
@@ -108,7 +116,7 @@ pub struct Pads {
     news: Option<Files>,
     devices: HashMap<PathBuf, Device>,
     /// Those that are none, or not ours to read, by when they came.
-    others: HashMap<PathBuf, std::time::SystemTime>,
+    others: HashMap<PathBuf, SystemTime>,
     next: u32,
     looked: Option<Instant>,
 }
@@ -123,6 +131,17 @@ impl Pads {
 
     pub fn fds(&self) -> impl Iterator<Item = RawFd> + '_ {
         self.news.iter().map(|n| n.as_raw_fd()).chain(self.devices.values().map(|d| d.file.as_raw_fd()))
+    }
+
+    /// Keeps them from Android, or no longer. Each is taken once nothing on it is held, or Android would never hear of its
+    /// being let go.
+    pub fn keep(&mut self, on: bool) {
+        for (path, d) in self.devices.iter_mut().filter(|(_, d)| d.held != on) {
+            // (looked at through another file: Linux drops what a file has yet to tell of the buttons when it is asked)
+            if (!on || File::open(path).is_ok_and(|f| at_rest(&f))) && unsafe { libc::ioctl(d.file.as_raw_fd(), EVIOCGRAB, on as libc::c_int) } == 0 {
+                d.held = on;
+            }
+        }
     }
 
     /// How long until `read` has something to do without being told.
@@ -143,7 +162,7 @@ impl Pads {
         }
         if self.looked.is_none() {
             // (before looking, so that none is missed in between)
-            self.news = Files::new().filter(|n| n.watch(&self.folder, libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB | libc::IN_MOVED_TO));
+            self.news = watch(&self.folder);
         }
         if self.news.as_ref().is_some_and(|n| n.changed()) || due {
             self.looked = Some(Instant::now());
@@ -180,15 +199,8 @@ impl Pads {
     }
 
     fn look(&mut self, changes: &mut Vec<Change>) {
-        let Ok(dir) = std::fs::read_dir(&self.folder) else { return };
         let mut there = Vec::new();
-        for e in dir.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("event")) {
-            let path = e.path();
-            // (its time changes when the player is given the right to read it)
-            let since = std::fs::metadata(&path).ok().map(|m| {
-                use std::os::unix::fs::MetadataExt;
-                std::time::UNIX_EPOCH + Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32)
-            });
+        for (path, since) in events(&self.folder) {
             there.push(path.clone());
             let Some(since) = since else { continue };
             if self.devices.contains_key(&path) || self.others.get(&path) == Some(&since) {
@@ -198,7 +210,7 @@ impl Pads {
                 Some((file, state)) => {
                     self.next += 1;
                     changes.push((self.next, Some((state.buttons, state.x, state.y))));
-                    self.devices.insert(path, Device { file, id: self.next, state });
+                    self.devices.insert(path, Device { file, id: self.next, state, held: false });
                 }
                 None => {
                     self.others.insert(path, since);
@@ -209,17 +221,113 @@ impl Pads {
     }
 }
 
+/// The controllers as Android gets them: links in its folder of devices, which it watches.
+pub struct Shared {
+    folder: PathBuf,
+    /// Android's folder of devices, and what `folder` is called there.
+    android: PathBuf,
+    there: PathBuf,
+    news: Option<Files>,
+    /// By when they came.
+    links: HashMap<PathBuf, SystemTime>,
+    looked: Option<Instant>,
+}
+
+impl Shared {
+    /// `container`: Android's first process.
+    pub fn new(folder: impl Into<PathBuf>, container: i32) -> Shared {
+        Shared::between(folder.into(), format!("/proc/{container}/root/dev/input").into(), "/dev/pads/input".into())
+    }
+
+    fn between(folder: PathBuf, android: PathBuf, there: PathBuf) -> Shared {
+        let news = watch(&folder);
+        Shared { folder, android, there, news, links: HashMap::new(), looked: None }
+    }
+
+    /// What tells of a new one.
+    pub fn fd(&self) -> Option<RawFd> {
+        self.news.as_ref().map(|n| n.as_raw_fd())
+    }
+
+    /// How long until `look` has something to do without being told.
+    pub fn wait(&self) -> Option<Duration> {
+        self.looked.filter(|_| self.news.is_none()).map(|t| (t + LOOK_EVERY).saturating_duration_since(Instant::now()))
+    }
+
+    pub fn look(&mut self, told: bool) {
+        let news = told && self.news.as_ref().is_some_and(|n| n.changed());
+        if !news && self.looked.is_some() && self.wait() != Some(Duration::ZERO) {
+            return;
+        }
+        self.looked = Some(Instant::now());
+        let there: HashMap<PathBuf, SystemTime> = events(&self.folder).into_iter().filter_map(|(path, since)| Some((path, since?))).collect();
+        // (or another came under its name: Android notices when the link is a new one)
+        let gone: Vec<PathBuf> = self.links.iter().filter(|(p, since)| there.get(*p) != Some(*since)).map(|(p, _)| p.clone()).collect();
+        for path in gone {
+            self.links.remove(&path);
+            let _ = std::fs::remove_file(self.link(&path));
+        }
+        for (path, since) in there {
+            if self.links.contains_key(&path) || open(&path).is_none() {
+                continue;
+            }
+            match std::os::unix::fs::symlink(self.there.join(path.file_name().unwrap_or_default()), self.link(&path)) {
+                Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => log::warn(&format!("games don't get a controller: {e}")),
+                _ => drop(self.links.insert(path, since)),
+            }
+        }
+    }
+
+    fn link(&self, device: &Path) -> PathBuf {
+        self.android.join(device.file_name().unwrap_or_default())
+    }
+}
+
+fn watch(folder: &Path) -> Option<Files> {
+    Files::new().filter(|n| n.watch(folder, libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB | libc::IN_MOVED_TO))
+}
+
+/// The devices in this folder, and since when each is as it is: that changes when the player is given the right to read it.
+fn events(folder: &Path) -> Vec<(PathBuf, Option<SystemTime>)> {
+    use std::os::unix::fs::MetadataExt;
+    let since = |m: std::fs::Metadata| std::time::UNIX_EPOCH + Duration::new(m.ctime().max(0) as u64, m.ctime_nsec() as u32);
+    let events = std::fs::read_dir(folder).into_iter().flatten().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("event"));
+    events.map(|e| (e.path(), std::fs::metadata(e.path()).ok().map(since))).collect()
+}
+
 /// The device, if it is a controller.
-fn open(path: &std::path::Path) -> Option<(File, State)> {
+fn open(path: &Path) -> Option<(File, State)> {
     let file = File::options().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(path).ok()?;
     let mut keys = [0u8; 0x300 / 8];
     // EVIOCGBIT(EV_KEY)
     let asked = unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x20 + EV_KEY as libc::c_ulong, keys.len()), keys.as_mut_ptr()) };
-    if asked < 0 || !has(&keys, BTN_SOUTH) {
+    // (a made-up keyboard can have every key there is, but its letters give it away)
+    if asked < 0 || !has(&keys, BTN_SOUTH) || has(&keys, KEY_A) {
         return None;
     }
     let state = now(&file);
     Some((file, state))
+}
+
+/// Whether nothing on it is held: no button, stick or trigger.
+fn at_rest(file: &File) -> bool {
+    let mut held = [0u8; 0x300 / 8];
+    let asked = unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x18, held.len()), held.as_mut_ptr()) }; // EVIOCGKEY
+    asked >= 0 && held.iter().all(|b| *b == 0) && (0..=ABS_HAT0Y).all(|axis| absolute(file, axis).is_none_or(|(at, low, high)| rests(at, low, high)))
+}
+
+/// Whether an axis is about in its middle, or, of one that has nothing below zero, at its low end, as a trigger.
+fn rests(at: i32, low: i32, high: i32) -> bool {
+    let (at, whole) = (at as i64 - low as i64, (high as i64 - low as i64).max(1));
+    (at * 2 - whole).abs() * 4 <= whole || low >= 0 && at * 8 <= whole
+}
+
+/// Where this axis is, its lowest and its highest, if there is one.
+fn absolute(file: &File, axis: u16) -> Option<(i32, i32, i32)> {
+    // struct input_absinfo: value, minimum, maximum, fuzz, flat, resolution
+    let mut info = [0i32; 6];
+    let asked = unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x40 + axis as libc::c_ulong, 24), info.as_mut_ptr()) };
+    (asked >= 0 && info[2] > info[1]).then_some((info[0], info[1], info[2]))
 }
 
 fn has(bits: &[u8], code: u16) -> bool {
@@ -232,13 +340,11 @@ fn now(file: &File) -> State {
     unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x18, held.len()), held.as_mut_ptr()) }; // EVIOCGKEY
     let mut state = State::default();
     for axis in [ABS_X, ABS_Y, ABS_HAT0X, ABS_HAT0Y] {
-        // struct input_absinfo: value, minimum, maximum, fuzz, flat, resolution
-        let mut info = [0i32; 6];
-        if unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x40 + axis as libc::c_ulong, 24), info.as_mut_ptr()) } >= 0 {
+        if let Some((at, low, high)) = absolute(file, axis) {
             if let Some(range) = state.range.get_mut(axis as usize) {
-                *range = (info[1], info[2]);
+                *range = (low, high);
             }
-            state.event(EV_ABS, axis, info[0]);
+            state.event(EV_ABS, axis, at);
         }
     }
     for (code, _) in KEYS {
@@ -281,7 +387,7 @@ mod tests {
     fn after_events_were_lost_the_rest_is_not_used() {
         let event = |kind: u16, code: u16, value: i32| [&[0; 16][..], &kind.to_ne_bytes(), &code.to_ne_bytes(), &value.to_ne_bytes()].concat();
         let press = [event(EV_KEY, BTN_SOUTH, 1), event(EV_SYN, 0, 0)].concat();
-        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default() };
+        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default(), held: false };
         let mut changes = vec![];
         assert!(d.events(&press, &mut changes));
         assert_eq!(changes, [(3, Some((pad::A, 0, 0)))]);
@@ -298,7 +404,7 @@ mod tests {
         pads.read(false);
         // One that can no longer be read (a folder can't), and nothing more to be told of.
         pads.others.clear();
-        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default() });
+        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default(), held: false });
         assert_eq!(pads.read(true), [(1, None)]);
         assert!(pads.devices.is_empty() && pads.others.len() == 1);
         std::fs::remove_dir_all(dir).unwrap();
@@ -309,6 +415,30 @@ mod tests {
         let mut pads = Pads::new("/nonexistent");
         pads.read(false);
         assert!(pads.fds().count() == 0 && pads.wait().is_some_and(|w| w > Duration::ZERO && w <= LOOK_EVERY));
+    }
+
+    #[test]
+    fn android_has_links_to_controllers_alone() {
+        let (dir, android) = (crate::sys::test_dir("shared"), crate::sys::test_dir("android"));
+        std::fs::write(dir.join("event7"), "").unwrap();
+        let mut shared = Shared::between(dir.clone(), android.clone(), "/dev/pads/input".into());
+        shared.look(false);
+        assert!(shared.links.is_empty() && shared.wait().is_none() && std::fs::read_dir(&android).unwrap().count() == 0);
+        // one that went
+        shared.links.insert(dir.join("event8"), SystemTime::now());
+        std::fs::write(android.join("event8"), "").unwrap();
+        std::fs::remove_file(dir.join("event7")).unwrap();
+        shared.look(true);
+        assert!(shared.links.is_empty() && !android.join("event8").exists());
+        for d in [dir, android] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
+    }
+
+    #[test]
+    fn sticks_and_triggers_at_rest() {
+        assert!(rests(1200, -32768, 32767) && rests(0, -1, 1) && rests(130, 0, 255) && rests(0, 0, 1023));
+        assert!(!rests(-32768, -32768, 32767) && !rests(20000, -32768, 32767) && !rests(1, -1, 1) && !rests(255, 0, 255));
     }
 
     #[test]

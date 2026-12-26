@@ -17,6 +17,8 @@ init: every change of a persist.* setting waits for the disk twice, and all othe
   only a power cut at that moment could lose the latest settings.
 init.rc: leaves out start-up self-tests of the encryption library, and vold's checkpoint checks (for
   undoing a failed system update, which never happens here).
+Generic.kcm, Virtual.kcm: a controller's middle button would go to the home screen, and so end the game, in every game
+  that has no use for it. Now it does nothing there.
 """
 import re
 import subprocess
@@ -203,16 +205,22 @@ def init_rc(data, path):
     return {m.start(): b"#" * len(m[0]) for m in lines}
 
 
+def controller_keys(data, path):
+    m = once(rb"(?m)^key BUTTON_MODE \{\n +base: +(fallback HOME|none {9})\n\}", data, path)
+    return {m.start(1): b"none".ljust(13)}
+
+
 vndk = "system/apex/com.android.vndk.current"
 FILES = {f"{d}/libhidlbase.so": hidl for d in ("system/lib", "system/lib64", f"{vndk}/lib", f"{vndk}/lib64")}
 FILES |= {"system/lib64/libbinder.so": binder, "system/bin/init": init,
-          "system/etc/init/hw/init.rc": init_rc}
+          "system/etc/init/hw/init.rc": init_rc,
+          "system/usr/keychars/Generic.kcm": controller_keys, "system/usr/keychars/Virtual.kcm": controller_keys}
 
 root = Path(sys.argv[1])
 for name, fix in FILES.items():
     path = root / name
     data = path.read_bytes()
-    if path.suffix != ".rc" and data[:4] != b"\x7fELF":
+    if path.suffix not in (".rc", ".kcm") and data[:4] != b"\x7fELF":
         sys.exit(f"{path}: not a program")
     changes = {at: new for at, new in fix(data, path).items() if data[at:at + len(new)] != new}
     with open(path, "r+b") as f:

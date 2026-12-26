@@ -644,6 +644,16 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     std::fs::create_dir_all(&input)?;
     std::fs::set_permissions(&input, std::os::unix::fs::PermissionsExt::from_mode(0o775))?;
     std::os::unix::fs::chown(&input, Some(1000), Some(1004)).context("giving Android its input folder")?;
+    // The controllers: pads.rs puts links to them in there. The way to them is open to the system user alone, who is the
+    // player and can read what the player can.
+    let pads = dev.join("pads");
+    std::fs::create_dir(&pads)?;
+    if Path::new("/dev/input").is_dir() {
+        std::fs::create_dir(pads.join("input"))?;
+        sys::bind(Path::new("/dev/input"), &pads.join("input"), false)?;
+    }
+    std::fs::set_permissions(&pads, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
+    std::os::unix::fs::chown(&pads, Some(1000), Some(1000)).context("closing the controllers to games")?;
     if Path::new("/dev/net/tun").exists() {
         sys::bind_file(Path::new("/dev/net/tun"), &dev.join("tun"))?;
     }

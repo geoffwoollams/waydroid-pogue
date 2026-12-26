@@ -49,7 +49,7 @@ impl Menu {
         let mut settings = Settings::from_environment(get, say);
         // The bar is bar.rs's own.
         settings.bar = false;
-        // Android's games don't have the controllers.
+        // Most of Android's games are played without one.
         settings.disconnect = Disconnect::Nothing;
         if !settings.menu {
             return None;
