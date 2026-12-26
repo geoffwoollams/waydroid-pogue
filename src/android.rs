@@ -84,8 +84,13 @@ impl Android {
         let t0 = Instant::now();
         while t0.elapsed() < timeout {
             // Booted, and user 0's storage unlocked: only then can ordinary apps start.
-            let ready = self.sh("echo $(getprop sys.boot_completed)$(getprop sys.user.0.ce_available)");
-            if ready.map_or(false, |v| v.trim() == "1true") {
+            // (looked at from in there: entering Android each time takes longer than looking)
+            let ready = self.sh(
+                "for i in $(seq 25); do \
+                 [ \"$(getprop sys.boot_completed)$(getprop sys.user.0.ce_available)\" = 1true ] && echo ready && exit; \
+                 sleep 0.02; done",
+            );
+            if ready.map_or(false, |v| v.trim() == "ready") {
                 return Ok(t0.elapsed());
             }
             if ending::asked() {
@@ -97,7 +102,7 @@ impl Android {
             if container::running(&self.paths).is_none() {
                 bail!("Android stopped while starting; see {}", self.paths.log().display());
             }
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(Duration::from_millis(20));
         }
         bail!("Android did not finish starting within {} s", timeout.as_secs())
     }
