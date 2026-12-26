@@ -51,11 +51,9 @@ It runs as the player, without root: only `setup` needs it, once, on computers t
 **Controllers work** in games that support them, also when plugged in while playing. The menu (pause, volume, screenshot, quit) opens with View+B on
 a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
 
-The ARM64 version works in emulation, but hasn't been tried on a real ARM computer yet.
-
 The wiki has the rest:
 - [Using it without Pogue](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders
-- [ARM games](https://github.com/geoffwoollams/waydroid-pogue/wiki/ARM-games): which translator fits, and ARM64 computers
+- [ARM games](https://github.com/geoffwoollams/waydroid-pogue/wiki/ARM-games): which translator fits
 - [Settings](https://github.com/geoffwoollams/waydroid-pogue/wiki/Settings): the title bar, the window, the menu
 - [Troubleshooting](https://github.com/geoffwoollams/waydroid-pogue/wiki/Troubleshooting)
 
