@@ -114,7 +114,7 @@ fn write_time(hour: i32, minute: i32, half: &str) -> String {
         return format!("{hour}:{minute:02}");
     }
     let twelve = if hour % 12 == 0 { 12 } else { hour % 12 };
-    if half.is_ascii() {
+    if half.eq_ignore_ascii_case("am") || half.eq_ignore_ascii_case("pm") {
         format!("{twelve}:{minute:02} {}", half.to_ascii_lowercase())
     } else if half.chars().all(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c)) {
         format!("{half} {twelve}:{minute:02}")
@@ -158,6 +158,8 @@ mod tests {
         assert_eq!(write_time(12, 5, "pm"), "12:05 pm");
         assert_eq!(write_time(15, 7, "오후"), "오후 3:07");
         assert_eq!(write_time(15, 7, "下午"), "下午3:07");
+        assert_eq!(write_time(15, 7, "CH"), "3:07 CH");
+        assert_eq!(write_time(15, 7, "م"), "3:07 م");
         let clock = Clock::new();
         let now = Clock::now();
         assert!(clock.time(now).contains(':'));

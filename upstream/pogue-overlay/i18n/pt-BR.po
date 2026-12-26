@@ -77,7 +77,7 @@ msgstr "Selecionar"
 
 #. At the bottom of the menu, after an up and a down arrow: they move through its items
 msgid "Move"
-msgstr "Mover"
+msgstr "Navegar"
 
 #. One of the numbered places Save State keeps moments in
 msgid "Slot {number}"

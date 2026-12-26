@@ -17,7 +17,7 @@ msgstr "Spiel pausieren"
 
 #. Beside Pause Game
 msgid "On"
-msgstr "An"
+msgstr "Ein"
 
 #. Beside Pause Game
 msgid "Off"
@@ -25,11 +25,11 @@ msgstr "Aus"
 
 #. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
 msgid "Save State"
-msgstr "Spielstand speichern"
+msgstr "Savestate speichern"
 
 #. A menu item and the title of its page: goes back to a moment kept with Save State
 msgid "Load State"
-msgstr "Spielstand laden"
+msgstr "Savestate laden"
 
 #. A menu item: the game's sound volume
 msgid "Volume"
@@ -45,7 +45,7 @@ msgstr "Stummschalten"
 
 #. A menu item: turns the sound back on
 msgid "Unmute"
-msgstr "Stummschaltung aufheben"
+msgstr "Ton einschalten"
 
 #. A menu item: a little more volume
 msgid "Louder"
@@ -77,7 +77,7 @@ msgstr "Auswählen"
 
 #. At the bottom of the menu, after an up and a down arrow: they move through its items
 msgid "Move"
-msgstr "Bewegen"
+msgstr "Navigieren"
 
 #. One of the numbered places Save State keeps moments in
 msgid "Slot {number}"
@@ -153,7 +153,7 @@ msgstr "Lautstärke: stumm"
 
 #. At the top of the menu, after the time: how long the player may still play. As short as it can be
 msgid "{minutes} min left"
-msgstr "Noch {minutes} Min."
+msgstr "Noch {minutes} Min."
 
 #. At the top of the menu, in place of the minutes left, for a player whose time has no limit
 msgid "Unlimited"

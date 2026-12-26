@@ -1,0 +1,160 @@
+# pogue-overlay: the in-game menu in Hindi.
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: hi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. The first item of the in-game menu: back to the game. Also what B and Esc do there
+msgid "Resume"
+msgstr "गेम जारी रखें"
+
+#. A menu item with On or Off beside it: whether the game waits while the menu is open
+msgid "Pause Game"
+msgstr "गेम रोकें"
+
+#. Beside Pause Game
+msgid "On"
+msgstr "चालू"
+
+#. Beside Pause Game
+msgid "Off"
+msgstr "बंद"
+
+#. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
+msgid "Save State"
+msgstr "स्टेट सेव करें"
+
+#. A menu item and the title of its page: goes back to a moment kept with Save State
+msgid "Load State"
+msgstr "स्टेट लोड करें"
+
+#. A menu item: the game's sound volume
+msgid "Volume"
+msgstr "वॉल्यूम"
+
+#. Beside Volume, instead of a percentage
+msgid "Muted"
+msgstr "म्यूट"
+
+#. A menu item: turns the sound off
+msgid "Mute"
+msgstr "म्यूट करें"
+
+#. A menu item: turns the sound back on
+msgid "Unmute"
+msgstr "अनम्यूट करें"
+
+#. A menu item: a little more volume
+msgid "Louder"
+msgstr "आवाज़ बढ़ाएँ"
+
+#. A menu item: a little less volume
+msgid "Quieter"
+msgstr "आवाज़ घटाएँ"
+
+#. A menu item: takes a picture of the game
+msgid "Screenshot"
+msgstr "स्क्रीनशॉट"
+
+#. The last item of the menu; it asks first
+msgid "Quit Game"
+msgstr "गेम बंद करें"
+
+#. A button: doesn't quit after all
+msgid "Cancel"
+msgstr "रद्द करें"
+
+#. A menu item: to the page before. Also what B and Esc do there
+msgid "Back"
+msgstr "वापस"
+
+#. At the bottom of the menu, after the picture of a button: what it does
+msgid "Select"
+msgstr "चुनें"
+
+#. At the bottom of the menu, after an up and a down arrow: they move through its items
+msgid "Move"
+msgstr "ऊपर-नीचे जाएँ"
+
+#. One of the numbered places Save State keeps moments in
+msgid "Slot {number}"
+msgstr "स्लॉट {number}"
+
+#. Beside a slot with nothing in it
+msgid "Empty"
+msgstr "खाली"
+
+#. A menu item for a game on several discs, with the one in use beside it
+msgid "Change Disc"
+msgstr "डिस्क बदलें"
+
+#. One of a game's discs
+msgid "Disc {number}"
+msgstr "डिस्क {number}"
+
+#. After the game's name: it waits while the menu is open
+msgid "Paused"
+msgstr "गेम रुका है"
+
+#. After the game's name: it goes on while the menu is open
+msgid "Still running"
+msgstr "गेम चल रहा है"
+
+#. After the game's name, above Cancel and Quit Game
+msgid "Quit? What isn't saved is lost"
+msgstr "गेम बंद करें? जो सेव नहीं किया, वह चला जाएगा"
+
+#. After the game's name: the menu opened by itself, as the controller lost its connection
+msgid "Controller disconnected"
+msgstr "कंट्रोलर डिस्कनेक्ट हो गया"
+
+#. After the game's name, while it is being saved
+msgid "Saving to slot {number}…"
+msgstr "स्लॉट {number} में सेव हो रहा है…"
+
+#. After the game's name
+msgid "Saved to slot {number}"
+msgstr "स्लॉट {number} में सेव हो गया"
+
+#. After the game's name
+msgid "Couldn't save to slot {number}"
+msgstr "स्लॉट {number} में सेव नहीं हो सका"
+
+#. After the game's name, while a saved moment is being brought back
+msgid "Loading slot {number}…"
+msgstr "स्लॉट {number} लोड हो रहा है…"
+
+#. After the game's name
+msgid "Couldn't load slot {number}"
+msgstr "स्लॉट {number} लोड नहीं हो सका"
+
+#. After the game's name
+msgid "Screenshot saved"
+msgstr "स्क्रीनशॉट सेव हो गया"
+
+#. After the game's name
+msgid "Couldn't take a screenshot"
+msgstr "स्क्रीनशॉट नहीं लिया जा सका"
+
+#. The battery's charge, and the volume beside Volume: with the language's own sign and space
+msgid "{percent}%"
+msgstr "{percent}%"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: {percent}%"
+msgstr "वॉल्यूम: {percent}%"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: muted"
+msgstr "वॉल्यूम: म्यूट"
+
+#. At the top of the menu, after the time: how long the player may still play. As short as it can be
+msgid "{minutes} min left"
+msgstr "{minutes} मिनट बाकी"
+
+#. At the top of the menu, in place of the minutes left, for a player whose time has no limit
+msgid "Unlimited"
+msgstr "कोई सीमा नहीं"

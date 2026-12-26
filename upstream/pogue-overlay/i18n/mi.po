@@ -33,7 +33,7 @@ msgstr "Utaina te Tūnga"
 
 #. A menu item: the game's sound volume
 msgid "Volume"
-msgstr "Rōrahi"
+msgstr "Kahaoro"
 
 #. Beside Volume, instead of a percentage
 msgid "Muted"
@@ -57,7 +57,7 @@ msgstr "Whakaiti"
 
 #. A menu item: takes a picture of the game
 msgid "Screenshot"
-msgstr "Hopumata"
+msgstr "Kapomata"
 
 #. The last item of the menu; it asks first
 msgid "Quit Game"
@@ -133,11 +133,11 @@ msgstr "Kāore i taea te uta mai i te wāhi {number}"
 
 #. After the game's name
 msgid "Screenshot saved"
-msgstr "Kua tiakina te hopumata"
+msgstr "Kua tiakina te kapomata"
 
 #. After the game's name
 msgid "Couldn't take a screenshot"
-msgstr "Kāore i taea te tango hopumata"
+msgstr "Kāore i taea te tango kapomata"
 
 #. The battery's charge, and the volume beside Volume: with the language's own sign and space
 msgid "{percent}%"
@@ -145,11 +145,11 @@ msgstr "{percent}%"
 
 #. After the game's name, on the page Volume opens
 msgid "Volume: {percent}%"
-msgstr "Rōrahi: {percent}%"
+msgstr "Kahaoro: {percent}%"
 
 #. After the game's name, on the page Volume opens
 msgid "Volume: muted"
-msgstr "Rōrahi: kua whakangūtia"
+msgstr "Kahaoro: kua whakangūtia"
 
 #. At the top of the menu, after the time: how long the player may still play. As short as it can be
 msgid "{minutes} min left"

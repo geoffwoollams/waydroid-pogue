@@ -17,11 +17,11 @@ msgstr "게임 일시 정지"
 
 #. Beside Pause Game
 msgid "On"
-msgstr "켜기"
+msgstr "켬"
 
 #. Beside Pause Game
 msgid "Off"
-msgstr "끄기"
+msgstr "끔"
 
 #. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
 msgid "Save State"

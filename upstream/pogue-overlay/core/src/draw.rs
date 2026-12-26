@@ -7,6 +7,8 @@ pub struct Canvas {
     pub width: i32,
     pub height: i32,
     pub pixels: Vec<u32>,
+    /// Drawn from the right: what is said to be at the left is put at the right. Text and pictures are only moved.
+    pub mirrored: bool,
     /// Changes with every new canvas, so a host knows to make a new texture.
     pub generation: u32,
 }
@@ -78,12 +80,25 @@ impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
         let (width, height) = (width.max(1), height.max(1));
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        Self { width, height, pixels: vec![0; width as usize * height as usize], generation }
+        Self { width, height, pixels: vec![0; width as usize * height as usize], mirrored: false, generation }
     }
 
     pub fn row(&mut self, y: i32) -> &mut [u32] {
         let start = y as usize * self.width as usize;
         &mut self.pixels[start..start + self.width as usize]
+    }
+
+    /// Where a rectangle is among the pixels.
+    pub fn place(&self, r: Rect) -> Rect {
+        if self.mirrored { Rect::new(self.width - r.right, r.top, self.width - r.left, r.bottom) } else { r }
+    }
+
+    /// Turns the pixels themselves round.
+    pub fn mirror(&mut self) {
+        for row in self.pixels.chunks_exact_mut(self.width as usize) {
+            row.reverse();
+        }
+        self.mirrored = true;
     }
 
     fn clip(&self, r: Rect) -> Rect {
@@ -92,7 +107,7 @@ impl Canvas {
 
     /// Opaque pixels, whatever was there.
     pub fn set(&mut self, rect: Rect, rgb: u32) {
-        let r = self.clip(rect);
+        let r = self.clip(self.place(rect));
         for y in r.top..r.bottom {
             if r.left < r.right {
                 self.row(y)[r.left as usize..r.right as usize].fill(0xff00_0000 | rgb);
@@ -102,6 +117,7 @@ impl Canvas {
 
     /// A rectangle whose opacity goes from `from` at its left to `to` at its right.
     pub fn gradient(&mut self, rect: Rect, rgb: u32, from: f32, to: f32) {
+        let (rect, from, to) = if self.mirrored { (self.place(rect), to, from) } else { (rect, from, to) };
         let r = self.clip(rect);
         if r.left >= r.right {
             return;
@@ -134,7 +150,8 @@ impl Canvas {
                 }
                 if hits > 0 {
                     let colour = premultiply(rgb, alpha * hits as f32 / 16.0);
-                    let pixel = &mut self.row(y)[x as usize];
+                    let at = if self.mirrored { self.width - 1 - x } else { x };
+                    let pixel = &mut self.row(y)[at as usize];
                     *pixel = over(colour, *pixel);
                 }
             }
@@ -185,6 +202,7 @@ impl Canvas {
     }
 
     pub fn picture(&mut self, picture: &Picture, left: i32, top: i32) {
+        let left = if self.mirrored { self.width - left - picture.width } else { left };
         let (from, to) = ((-left).max(0), picture.width.min(self.width - left));
         if from >= to {
             return;
@@ -392,6 +410,29 @@ mod tests {
                 assert_eq!(pixel, if inside { 0xff00_0000 | (y * 4 + x) as u32 } else { 0 }, "{left},{top}");
             }
         }
+    }
+
+    #[test]
+    fn a_mirrored_canvas_is_the_other_way_round() {
+        let draw = |mirrored: bool| {
+            let mut c = Canvas::new(40, 20);
+            c.mirrored = mirrored;
+            c.gradient(Rect::new(-3, 2, 20, 9), 0xffffff, 0.8, 0.1);
+            c.set(Rect::new(30, 1, 50, 3), 0x123456);
+            c.triangle(9.0, 12.0, 9.0, Point::Left, 0xff0000, 0.7);
+            c.line(25.0, 5.0, 33.0, 17.0, 2.0, 0x00ff00, 1.0);
+            c.picture(&Picture { width: 3, height: 2, pixels: vec![0xff00_00ff; 6] }, 38, 10);
+            c
+        };
+        let (mut left, right) = (draw(false), draw(true));
+        assert!(left.pixels != right.pixels);
+        left.mirror();
+        assert!(left.pixels == right.pixels);
+        // pictures themselves aren't turned round
+        let mut c = Canvas::new(10, 1);
+        c.mirrored = true;
+        c.picture(&Picture { width: 2, height: 1, pixels: vec![0xff00_0001, 0xff00_0002] }, 1, 0);
+        assert_eq!(c.pixels[7..9], [0xff00_0001, 0xff00_0002]);
     }
 
     #[test]

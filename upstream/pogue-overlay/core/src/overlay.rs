@@ -657,7 +657,7 @@ impl Overlay {
 
     fn layout(&self) -> Layout {
         let picture = self.picture_rect();
-        Layout::new(picture.right - picture.left, picture.bottom - picture.top)
+        Layout::new(picture.right - picture.left, picture.bottom - picture.top, self.catalogue.language.rtl)
     }
 
     fn lay_out(&mut self) {
@@ -833,10 +833,10 @@ impl Overlay {
         }
     }
 
-    /// Left and right set the volume while its item is selected.
-    fn sideways(&mut self, up: bool) {
+    /// Left and right set the volume while its item is selected: it rises the way the language is written.
+    fn sideways(&mut self, right: bool) {
         if self.menu.as_ref().is_some_and(|m| m.items[m.selected].arrows) {
-            self.change_volume(up);
+            self.change_volume(right != self.catalogue.language.rtl);
         }
     }
 
@@ -1388,7 +1388,7 @@ impl Overlay {
             });
             layers.push(Layer {
                 id: LayerId::Panel,
-                x: picture.left - away,
+                x: picture.left + menu.layout.panel_left(away),
                 y: picture.top,
                 width: menu.panel.width,
                 height: menu.panel.height,
@@ -2063,8 +2063,41 @@ mod tests {
 
     /// What a host is told has changed is all it has to copy.
     #[test]
+    fn an_arabic_menu_is_mirrored() {
+        let mut h = host_with(|s| s.language = "ar".into());
+        h.o.set_volume(Some(50));
+        h.o.open();
+        h.run(20);
+        let place = |h: &mut Host| h.o.layers().iter().find(|l| l.id == LayerId::Panel).map(|l| (l.x, l.x + l.width)).unwrap();
+        assert!(place(&mut h).1 > 1280, "it comes from the right");
+        h.run(300);
+        h.actions();
+        assert_eq!(place(&mut h).1, 1280);
+        // the items are at the right too, and the game at the left
+        let volume = h.o.catalogue.text("Volume").to_string();
+        let menu = h.o.menu.as_ref().unwrap();
+        let y = (0..720).find(|&y| menu.item_at(1080.0, y as f32).is_some_and(|i| menu.items[i].text == volume)).unwrap() as f32;
+        assert!(menu.item_at(200.0, y).is_none() && menu.is_beside(200.0, y) && !menu.is_beside(1080.0, y));
+        h.o.pointer_moved(1080.0, y + 40.0);
+        assert_eq!(h.selected(), volume);
+        // the slider rises to the left
+        h.press(key::LEFT);
+        assert_eq!(h.actions(), [Action::SetVolume(60)]);
+        h.press(key::RIGHT);
+        assert_eq!(h.actions(), [Action::SetVolume(50)]);
+        h.o.pointer_button(1, true, 200.0, 400.0);
+        h.o.pointer_button(1, false, 200.0, 400.0);
+        assert!(h.actions().contains(&Action::MenuClosed));
+    }
+
+    #[test]
     fn nothing_changes_outside_of_what_is_told() {
-        let mut h = host();
+        nothing_changes_outside("en");
+        nothing_changes_outside("ar");
+    }
+
+    fn nothing_changes_outside(language: &str) {
+        let mut h = host_with(|s| s.language = language.into());
         h.o.set_state_slots(12);
         h.o.set_battery(Some((50, false)));
         let mut copy: Vec<u32> = Vec::new();
@@ -2083,7 +2116,7 @@ mod tests {
                 copy[part.clone()].copy_from_slice(&l.canvas.pixels[part]);
             }
             assert!(copy == l.canvas.pixels);
-            c.right < l.canvas.width
+            c.right - c.left < l.canvas.width
         };
         h.o.open();
         assert!(!look(&mut h), "a new picture");

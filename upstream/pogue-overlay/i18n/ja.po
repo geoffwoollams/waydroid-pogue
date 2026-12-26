@@ -81,7 +81,7 @@ msgstr "移動"
 
 #. One of the numbered places Save State keeps moments in
 msgid "Slot {number}"
-msgstr "スロット{number}"
+msgstr "スロット {number}"
 
 #. Beside a slot with nothing in it
 msgid "Empty"
@@ -93,7 +93,7 @@ msgstr "ディスクを入れ替える"
 
 #. One of a game's discs
 msgid "Disc {number}"
-msgstr "ディスク{number}"
+msgstr "ディスク {number}"
 
 #. After the game's name: it waits while the menu is open
 msgid "Paused"
@@ -113,23 +113,23 @@ msgstr "コントローラーが切断されました"
 
 #. After the game's name, while it is being saved
 msgid "Saving to slot {number}…"
-msgstr "スロット{number}に保存しています…"
+msgstr "スロット {number} に保存しています…"
 
 #. After the game's name
 msgid "Saved to slot {number}"
-msgstr "スロット{number}に保存しました"
+msgstr "スロット {number} に保存しました"
 
 #. After the game's name
 msgid "Couldn't save to slot {number}"
-msgstr "スロット{number}に保存できませんでした"
+msgstr "スロット {number} に保存できませんでした"
 
 #. After the game's name, while a saved moment is being brought back
 msgid "Loading slot {number}…"
-msgstr "スロット{number}を読み込んでいます…"
+msgstr "スロット {number} を読み込んでいます…"
 
 #. After the game's name
 msgid "Couldn't load slot {number}"
-msgstr "スロット{number}を読み込めませんでした"
+msgstr "スロット {number} を読み込めませんでした"
 
 #. After the game's name
 msgid "Screenshot saved"
@@ -153,7 +153,7 @@ msgstr "音量：ミュート中"
 
 #. At the top of the menu, after the time: how long the player may still play. As short as it can be
 msgid "{minutes} min left"
-msgstr "残り{minutes}分"
+msgstr "残り {minutes} 分"
 
 #. At the top of the menu, in place of the minutes left, for a player whose time has no limit
 msgid "Unlimited"

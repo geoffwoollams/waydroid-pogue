@@ -321,7 +321,7 @@ impl Bar {
             }
             let room = first_button as f32 - 8.0 * s - x;
             if room > 0.0 && fonts.can_draw(&self.title) {
-                let line = fonts.fit(&self.title, 14.0 * s, false, room, false);
+                let line = fonts.fit_name(&self.title, 14.0 * s, false, room, false);
                 let style = Style { size: 14.0 * s, bold: false, rgb: pal.text, alpha: 1.0 };
                 fonts.draw(canvas, &line, x, height as f32 / 2.0, Align::Left, style);
             }

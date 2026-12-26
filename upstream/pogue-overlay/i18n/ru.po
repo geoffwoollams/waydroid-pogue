@@ -109,7 +109,7 @@ msgstr "Выйти? Всё несохранённое будет потерян�
 
 #. After the game's name: the menu opened by itself, as the controller lost its connection
 msgid "Controller disconnected"
-msgstr "Геймпад отключён"
+msgstr "Контроллер отключён"
 
 #. After the game's name, while it is being saved
 msgid "Saving to slot {number}…"

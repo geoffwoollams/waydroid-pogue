@@ -1,0 +1,160 @@
+# pogue-overlay: the in-game menu in Chinese (Traditional, Taiwan).
+# Licence: LGPL-3.0-or-later.
+msgid ""
+msgstr ""
+"Language: zh-TW\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. The first item of the in-game menu: back to the game. Also what B and Esc do there
+msgid "Resume"
+msgstr "繼續遊戲"
+
+#. A menu item with On or Off beside it: whether the game waits while the menu is open
+msgid "Pause Game"
+msgstr "暫停遊戲"
+
+#. Beside Pause Game
+msgid "On"
+msgstr "開啟"
+
+#. Beside Pause Game
+msgid "Off"
+msgstr "關閉"
+
+#. A menu item and the title of its page: keeps the exact moment the game is at, in one of several slots
+msgid "Save State"
+msgstr "儲存即時存檔"
+
+#. A menu item and the title of its page: goes back to a moment kept with Save State
+msgid "Load State"
+msgstr "載入即時存檔"
+
+#. A menu item: the game's sound volume
+msgid "Volume"
+msgstr "音量"
+
+#. Beside Volume, instead of a percentage
+msgid "Muted"
+msgstr "已靜音"
+
+#. A menu item: turns the sound off
+msgid "Mute"
+msgstr "靜音"
+
+#. A menu item: turns the sound back on
+msgid "Unmute"
+msgstr "取消靜音"
+
+#. A menu item: a little more volume
+msgid "Louder"
+msgstr "提高音量"
+
+#. A menu item: a little less volume
+msgid "Quieter"
+msgstr "降低音量"
+
+#. A menu item: takes a picture of the game
+msgid "Screenshot"
+msgstr "螢幕截圖"
+
+#. The last item of the menu; it asks first
+msgid "Quit Game"
+msgstr "結束遊戲"
+
+#. A button: doesn't quit after all
+msgid "Cancel"
+msgstr "取消"
+
+#. A menu item: to the page before. Also what B and Esc do there
+msgid "Back"
+msgstr "返回"
+
+#. At the bottom of the menu, after the picture of a button: what it does
+msgid "Select"
+msgstr "選擇"
+
+#. At the bottom of the menu, after an up and a down arrow: they move through its items
+msgid "Move"
+msgstr "移動"
+
+#. One of the numbered places Save State keeps moments in
+msgid "Slot {number}"
+msgstr "位置 {number}"
+
+#. Beside a slot with nothing in it
+msgid "Empty"
+msgstr "空白"
+
+#. A menu item for a game on several discs, with the one in use beside it
+msgid "Change Disc"
+msgstr "更換光碟"
+
+#. One of a game's discs
+msgid "Disc {number}"
+msgstr "光碟 {number}"
+
+#. After the game's name: it waits while the menu is open
+msgid "Paused"
+msgstr "已暫停"
+
+#. After the game's name: it goes on while the menu is open
+msgid "Still running"
+msgstr "仍在執行"
+
+#. After the game's name, above Cancel and Quit Game
+msgid "Quit? What isn't saved is lost"
+msgstr "要結束嗎？未儲存的內容將會遺失"
+
+#. After the game's name: the menu opened by itself, as the controller lost its connection
+msgid "Controller disconnected"
+msgstr "控制器已中斷連線"
+
+#. After the game's name, while it is being saved
+msgid "Saving to slot {number}…"
+msgstr "正在儲存到位置 {number}…"
+
+#. After the game's name
+msgid "Saved to slot {number}"
+msgstr "已儲存到位置 {number}"
+
+#. After the game's name
+msgid "Couldn't save to slot {number}"
+msgstr "無法儲存到位置 {number}"
+
+#. After the game's name, while a saved moment is being brought back
+msgid "Loading slot {number}…"
+msgstr "正在載入位置 {number}…"
+
+#. After the game's name
+msgid "Couldn't load slot {number}"
+msgstr "無法載入位置 {number}"
+
+#. After the game's name
+msgid "Screenshot saved"
+msgstr "已儲存螢幕截圖"
+
+#. After the game's name
+msgid "Couldn't take a screenshot"
+msgstr "無法擷取螢幕截圖"
+
+#. The battery's charge, and the volume beside Volume: with the language's own sign and space
+msgid "{percent}%"
+msgstr "{percent}%"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: {percent}%"
+msgstr "音量：{percent}%"
+
+#. After the game's name, on the page Volume opens
+msgid "Volume: muted"
+msgstr "音量：靜音"
+
+#. At the top of the menu, after the time: how long the player may still play. As short as it can be
+msgid "{minutes} min left"
+msgstr "剩餘 {minutes} 分鐘"
+
+#. At the top of the menu, in place of the minutes left, for a player whose time has no limit
+msgid "Unlimited"
+msgstr "不限時"

@@ -101,7 +101,7 @@ msgstr "En pausa"
 
 #. After the game's name: it goes on while the menu is open
 msgid "Still running"
-msgstr "Sigue en marcha"
+msgstr "Sigue en ejecución"
 
 #. After the game's name, above Cancel and Quit Game
 msgid "Quit? What isn't saved is lost"
@@ -109,7 +109,7 @@ msgstr "¿Salir? Se perderá lo que no se haya guardado"
 
 #. After the game's name: the menu opened by itself, as the controller lost its connection
 msgid "Controller disconnected"
-msgstr "Mando desconectado"
+msgstr "Control desconectado"
 
 #. After the game's name, while it is being saved
 msgid "Saving to slot {number}…"

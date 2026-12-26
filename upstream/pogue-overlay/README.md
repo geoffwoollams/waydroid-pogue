@@ -6,7 +6,7 @@
 
 An in-game menu and a title bar for programs that show one game: emulators and other runners.
 [Pogue](https://github.com/geoffwoollams/pogue)'s runners use it. They look and behave like wine-pogue's, by controller,
-keyboard, mouse and touch, in 15 languages.
+keyboard, mouse and touch, in 21 languages.
 
 ![The menu over the demo](.github/menu.png)
 
@@ -31,7 +31,7 @@ These variables change it:
 | `POGUE_OVERLAY_LOGO` | the launcher's logo, at the top of the menu; without one the game's picture is there |
 | `POGUE_OVERLAY_COLOR` | the accent, `#4aa3ff` |
 | `POGUE_OVERLAY_GAMERTAG`, `POGUE_OVERLAY_GAMERPIC` | the player's name and picture |
-| `POGUE_OVERLAY_LANGUAGE` | `en`, `mi`, `zh-CN`, `fr`, `ru`, `es`, `pt-BR`, `de`, `ja`, `ko`, `it`, `pl`, `uk`, `tr` or `en-x-pirate`; else the desktop's |
+| `POGUE_OVERLAY_LANGUAGE` | `en`, `mi`, `zh-CN`, `zh-TW`, `fr`, `ru`, `es`, `pt-BR`, `de`, `ja`, `ko`, `it`, `pl`, `uk`, `tr`, `hi`, `id`, `vi`, `th`, `ar` or `en-x-pirate`; else the desktop's |
 | `POGUE_OVERLAY_PAUSE` | `0`: opening the menu doesn't pause the game (the player can change it) |
 | `POGUE_OVERLAY_DISCONNECT` | when a controller is lost: `1` opens the menu, `pause` also pauses the game, `0` does nothing |
 | `POGUE_OVERLAY_THEME` | the bar: `light`, `dark` or `auto` |

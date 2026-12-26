@@ -109,7 +109,7 @@ msgstr "Вийти? Усе незбережене буде втрачено"
 
 #. After the game's name: the menu opened by itself, as the controller lost its connection
 msgid "Controller disconnected"
-msgstr "Геймпад від'єднано"
+msgstr "Контролер від'єднано"
 
 #. After the game's name, while it is being saved
 msgid "Saving to slot {number}…"
@@ -141,11 +141,11 @@ msgstr "Не вдалося зробити знімок екрана"
 
 #. The battery's charge, and the volume beside Volume: with the language's own sign and space
 msgid "{percent}%"
-msgstr "{percent} %"
+msgstr "{percent}%"
 
 #. After the game's name, on the page Volume opens
 msgid "Volume: {percent}%"
-msgstr "Гучність: {percent} %"
+msgstr "Гучність: {percent}%"
 
 #. After the game's name, on the page Volume opens
 msgid "Volume: muted"

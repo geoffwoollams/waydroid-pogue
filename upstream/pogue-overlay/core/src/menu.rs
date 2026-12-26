@@ -124,13 +124,15 @@ pub struct Layout {
     /// The width the panel is a share of: the picture's, but at least a 16:10 one's, so that a narrow window's panel has
     /// room for the items.
     wide: f32,
+    /// The panel is at the right, and all in it the other way round. The numbers here still count from the panel's side.
+    pub mirrored: bool,
 }
 
 impl Layout {
-    pub fn new(width: i32, height: i32) -> Self {
+    pub fn new(width: i32, height: i32, mirrored: bool) -> Self {
         let (w, h) = (width.max(1) as f32, height.max(1) as f32);
         let s = (h / 720.0).min(w / 720.0);
-        Self { width: width.max(1), height: height.max(1), s, wide: w.max(1152.0 * s) }
+        Self { width: width.max(1), height: height.max(1), s, wide: w.max(1152.0 * s), mirrored }
     }
 
     /// The panel's slanted right edge on line `y`.
@@ -141,6 +143,22 @@ impl Layout {
     /// The panel with the lines along its edge.
     pub fn panel_width(&self) -> i32 {
         (self.edge(0.0) + self.wide * 0.045).ceil() as i32 + 2
+    }
+
+    /// How far a point is from the panel's side of the picture.
+    fn across(&self, x: f32) -> f32 {
+        if self.mirrored { self.width as f32 - x } else { x }
+    }
+
+    /// Where the panel's left is while `away` pixels of it are out of the picture.
+    pub fn panel_left(&self, away: i32) -> i32 {
+        if self.mirrored { self.width - self.panel_width() + away } else { -away }
+    }
+
+    fn empty_panel(&self) -> Canvas {
+        let mut canvas = Canvas::new(self.panel_width(), self.height);
+        canvas.mirrored = self.mirrored;
+        canvas
     }
 
     fn unit(&self, v: f32) -> i32 {
@@ -207,7 +225,7 @@ impl Menu {
             layout,
             drift: 0.0,
             background: background(&layout, state.colour),
-            panel: Canvas::new(layout.panel_width(), layout.height),
+            panel: layout.empty_panel(),
             tint: tint(&layout),
             dirty: true,
             tint_is_new: true,
@@ -221,7 +239,7 @@ impl Menu {
         if layout != self.layout {
             self.layout = layout;
             self.background = background(&layout, state.colour);
-            self.panel = Canvas::new(layout.panel_width(), layout.height);
+            self.panel = layout.empty_panel();
             self.tint = tint(&layout);
             self.tint_is_new = true;
             self.beside_is_plain = false;
@@ -362,12 +380,13 @@ impl Menu {
     }
 
     pub fn item_at(&self, x: f32, y: f32) -> Option<usize> {
+        let x = self.layout.across(x);
         (0..self.rows()).find(|&row| self.layout.item(row, self.rows()).contains(x, y)).map(|row| row + self.first)
     }
 
     /// On the game beside the panel, where a tap goes back.
     pub fn is_beside(&self, x: f32, y: f32) -> bool {
-        x > self.layout.edge(y) + 40.0 * self.layout.s
+        self.layout.across(x) > self.layout.edge(y) + 40.0 * self.layout.s
     }
 
     pub fn point_at(&mut self, item: Option<usize>) {
@@ -401,7 +420,7 @@ impl Menu {
         } else if !title.is_empty() {
             let cy = box_top as f32 + box_height as f32 / 2.0;
             let room = l.edge(cy) - 40.0 * s - left as f32;
-            let line = fonts.fit(title, 48.0 * s, true, room, true);
+            let line = fonts.fit_name(title, 48.0 * s, true, room, true);
             fonts.draw(canvas, &line, left as f32, cy, Align::Left, style(48.0, true, WHITE, 1.0));
             named = true;
         }
@@ -422,7 +441,7 @@ impl Menu {
         let gap = 26.0 * s;
         let room = right - x - status_line.width - gap;
         if !named && !title.is_empty() && room > 110.0 * s {
-            let line = fonts.fit(title, 18.0 * s, false, room, false);
+            let line = fonts.fit_name(title, 18.0 * s, false, room, false);
             fonts.draw(canvas, &line, x, cy, Align::Left, grey);
             x += line.width;
             let dot = fonts.line("·", 18.0 * s, false);
@@ -480,8 +499,10 @@ impl Menu {
         let (width, height) = (self.panel.width, self.panel.height);
         let edge = (l.edge(0.0).ceil() as i32 + 1).min(width);
         let (drawn, before) = (self.panel.pixels.chunks_exact(width as usize), self.background.pixels.chunks_exact(width as usize));
-        let plain = drawn.zip(before).all(|(a, b)| a[edge as usize..] == b[edge as usize..]);
+        let beside = if l.mirrored { 0..(width - edge) as usize } else { edge as usize..width as usize };
+        let plain = drawn.zip(before).all(|(a, b)| a[beside.clone()] == b[beside.clone()]);
         let changed = Rect::new(0, 0, if plain && self.beside_is_plain { edge } else { width }, height);
+        let changed = self.panel.place(changed);
         self.beside_is_plain = plain;
         changed
     }
@@ -493,11 +514,13 @@ impl Menu {
         let white = premultiply(WHITE, 0.035);
         for y in 0..self.layout.height {
             let edge = self.layout.edge(y as f32);
+            let mirrored = self.layout.mirrored;
             let row = self.panel.row(y);
             let mut from = (self.drift * s - y as f32 * slope).rem_euclid(period) - period;
             while from < edge {
                 let (a, b) = (from.ceil().max(0.0) as usize, (from + thick).min(edge).ceil().max(0.0) as usize);
                 let b = b.min(row.len());
+                let (a, b) = if mirrored { (row.len() - b, row.len().saturating_sub(a)) } else { (a, b) };
                 for pixel in row.get_mut(a..b).into_iter().flatten() {
                     *pixel = over(white, *pixel);
                 }
@@ -646,7 +669,7 @@ fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictur
         x += size as f32 + 8.0 * s;
         let room = l.edge(cy) - 34.0 * s - x;
         if room > 30.0 * s {
-            let line = fonts.fit(&state.gamertag, 17.0 * s, false, room, false);
+            let line = fonts.fit_name(&state.gamertag, 17.0 * s, false, room, false);
             fonts.draw(canvas, &line, x, cy, Align::Left, small(0.9));
         }
     }
@@ -661,6 +684,9 @@ fn tint(l: &Layout) -> Canvas {
             let diagonal = l.diagonal((x as f32 + 0.5) * across, (y as f32 + 0.5) * down);
             *pixel = premultiply(0x05070c, 0.82 - 0.37 * diagonal);
         }
+    }
+    if l.mirrored {
+        canvas.mirror();
     }
     canvas
 }
@@ -688,6 +714,9 @@ fn background(l: &Layout, accent: u32) -> Canvas {
                 *pixel = over(premultiply(accent, alpha * cover), *pixel);
             }
         }
+    }
+    if l.mirrored {
+        canvas.mirror();
     }
     canvas
 }

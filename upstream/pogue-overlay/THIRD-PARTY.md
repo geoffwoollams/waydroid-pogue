@@ -41,8 +41,9 @@ combined with GPL-2.0-only programs. A program that has the overlay in it passes
 
 The Rust standard library is in it too: MIT or Apache-2.0, used under MIT. Copyright (c) The Rust Project Contributors.
 
-**Fonts**, in `core/fonts`, cut down to the characters needed: Noto Sans (Copyright 2015 Google LLC)
-and Noto Sans CJK (Copyright 2014-2021 Adobe). SIL Open Font License 1.1: `core/fonts/OFL.txt`. It lets any program
+**Fonts**, in `core/fonts`, cut down to the characters needed: Noto Sans (Copyright 2015 Google LLC),
+Noto Sans Devanagari (Copyright 2015 Google Inc.), Noto Sans Thai (Copyright 2016 Google Inc.), Noto Sans Arabic
+(Copyright 2015-2020 Google LLC) and Noto Sans CJK (Copyright 2014-2021 Adobe). SIL Open Font License 1.1: `core/fonts/OFL.txt`. It lets any program
 include them; the fonts themselves stay under it.
 
 **SDL3** is not in it: the helper uses the host's. The demo has it built in (Zlib licence).

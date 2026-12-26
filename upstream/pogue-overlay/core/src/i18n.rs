@@ -6,19 +6,25 @@ pub struct Language {
     pub code: &'static str,
     /// Its name for itself, as a list of languages shows it.
     pub name: &'static str,
+    /// Written from right to left: the menu is mirrored.
+    pub rtl: bool,
     po: &'static str,
 }
 
 macro_rules! language {
     ($code:literal, $name:literal) => {
-        Language { code: $code, name: $name, po: include_str!(concat!("../../i18n/", $code, ".po")) }
+        language!($code, $name, false)
+    };
+    ($code:literal, $name:literal, $rtl:literal) => {
+        Language { code: $code, name: $name, rtl: $rtl, po: include_str!(concat!("../../i18n/", $code, ".po")) }
     };
 }
 
 pub static LANGUAGES: &[Language] = &[
-    Language { code: "en", name: "English", po: "" },
+    Language { code: "en", name: "English", rtl: false, po: "" },
     language!("mi", "Te Reo Māori"),
     language!("zh-CN", "简体中文"),
+    language!("zh-TW", "繁體中文"),
     language!("fr", "Français"),
     language!("ru", "Русский"),
     language!("es", "Español"),
@@ -30,20 +36,36 @@ pub static LANGUAGES: &[Language] = &[
     language!("pl", "Polski"),
     language!("uk", "Українська"),
     language!("tr", "Türkçe"),
+    language!("hi", "हिन्दी"),
+    language!("id", "Bahasa Indonesia"),
+    language!("vi", "Tiếng Việt"),
+    language!("th", "ไทย"),
+    language!("ar", "العربية", true),
     language!("en-x-pirate", "Pirate"),
 ];
 
-/// The best of the languages for a code or a POSIX locale ("pt-BR", "pt_BR.UTF-8", "zh_TW"): that one, or the same
-/// language of another country.
+/// The best of the languages for a code or a POSIX locale ("pt-BR", "pt_BR.UTF-8", "zh_HK"): that one, or the same
+/// language of another country. Chinese goes by its writing.
 pub fn find(wanted: &str) -> Option<&'static Language> {
     let wanted = wanted.split(['.', '@']).next()?.replace('_', "-");
     if let Some(l) = LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(&wanted)) {
         return Some(l);
     }
-    let base = wanted.split('-').next()?;
+    let mut parts = wanted.split('-');
+    let base = match parts.next()?.to_ascii_lowercase().as_str() {
+        "zh" => {
+            let parts: Vec<_> = parts.map(str::to_ascii_lowercase).collect();
+            let has = |names: &[&str]| parts.iter().any(|p| names.contains(&p.as_str()));
+            let traditional = has(&["hant"]) || (has(&["tw", "hk", "mo"]) && !has(&["hans"]));
+            return find(if traditional { "zh-TW" } else { "zh-CN" });
+        }
+        // Indonesian's old code
+        "in" => "id".to_string(),
+        base => base.to_string(),
+    };
     LANGUAGES
         .iter()
-        .find(|l| l.code != "en-x-pirate" && l.code.split('-').next().is_some_and(|b| b.eq_ignore_ascii_case(base)))
+        .find(|l| l.code != "en-x-pirate" && l.code.split('-').next().is_some_and(|b| b.eq_ignore_ascii_case(&base)))
 }
 
 /// The desktop's language, from the usual variables.
@@ -152,8 +174,11 @@ pub mod tests {
     #[test]
     fn languages_are_found() {
         for (wanted, code) in [
-            ("pt_BR.UTF-8", "pt-BR"), ("pt_PT", "pt-BR"), ("zh_TW.UTF-8", "zh-CN"), ("en_NZ.UTF-8", "en"),
+            ("pt_BR.UTF-8", "pt-BR"), ("pt_PT", "pt-BR"), ("zh_TW.UTF-8", "zh-TW"), ("en_NZ.UTF-8", "en"),
             ("mi_NZ", "mi"), ("de", "de"), ("en-x-pirate", "en-x-pirate"), ("uk_UA@latin", "uk"),
+            ("zh_HK", "zh-TW"), ("zh-MO", "zh-TW"), ("zh-Hant", "zh-TW"), ("zh-Hant-HK", "zh-TW"), ("zh", "zh-CN"),
+            ("zh_SG.UTF-8", "zh-CN"), ("zh-Hans", "zh-CN"), ("zh-Hans-HK", "zh-CN"), ("in_ID", "id"), ("id_ID.UTF-8", "id"),
+            ("hi_IN", "hi"), ("vi_VN.UTF-8", "vi"), ("th_TH", "th"), ("ar_EG.UTF-8", "ar"), ("ar", "ar"),
         ] {
             assert_eq!(find(wanted).map(|l| l.code), Some(code), "{wanted}");
         }

@@ -1,6 +1,9 @@
 Noto Sans: Copyright 2015 Google LLC. All Rights Reserved.
+Noto Sans Devanagari: Copyright 2015 Google Inc. All Rights Reserved.
+Noto Sans Thai: Copyright 2016 Google Inc. All Rights Reserved.
+Noto Sans Arabic: Copyright 2015-2020 Google LLC. All Rights Reserved.
 Noto Sans CJK: Copyright 2014-2021 Adobe (http://www.adobe.com/).
-Both cut down by scripts/fonts.py to the characters pogue-overlay needs.
+All cut down by scripts/fonts.py to the characters pogue-overlay needs.
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

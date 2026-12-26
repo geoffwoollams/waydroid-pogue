@@ -13,7 +13,7 @@ msgstr "Back to the Game"
 
 #. A menu item with On or Off beside it: whether the game waits while the menu is open
 msgid "Pause Game"
-msgstr "Drop Anchor"
+msgstr "Pause the Game"
 
 #. Beside Pause Game
 msgid "On"
@@ -73,7 +73,7 @@ msgstr "Back"
 
 #. At the bottom of the menu, after the picture of a button: what it does
 msgid "Select"
-msgstr "Choose"
+msgstr "Pick"
 
 #. At the bottom of the menu, after an up and a down arrow: they move through its items
 msgid "Move"
@@ -81,11 +81,11 @@ msgstr "Move"
 
 #. One of the numbered places Save State keeps moments in
 msgid "Slot {number}"
-msgstr "Hold {number}"
+msgstr "Chest {number}"
 
 #. Beside a slot with nothing in it
 msgid "Empty"
-msgstr "Bare"
+msgstr "Empty"
 
 #. A menu item for a game on several discs, with the one in use beside it
 msgid "Change Disc"
@@ -97,7 +97,7 @@ msgstr "Disc {number}"
 
 #. After the game's name: it waits while the menu is open
 msgid "Paused"
-msgstr "At anchor"
+msgstr "Paused at anchor"
 
 #. After the game's name: it goes on while the menu is open
 msgid "Still running"
@@ -105,31 +105,31 @@ msgstr "Still under sail"
 
 #. After the game's name, above Cancel and Quit Game
 msgid "Quit? What isn't saved is lost"
-msgstr "Abandon ship? What ain't stowed goes to the deep"
+msgstr "Abandon ship? What ain't saved be lost"
 
 #. After the game's name: the menu opened by itself, as the controller lost its connection
 msgid "Controller disconnected"
-msgstr "Yer controller's gone overboard"
+msgstr "Lost contact with yer controller"
 
 #. After the game's name, while it is being saved
 msgid "Saving to slot {number}…"
-msgstr "Stowin' in hold {number}…"
+msgstr "Stowin' in chest {number}…"
 
 #. After the game's name
 msgid "Saved to slot {number}"
-msgstr "Stowed in hold {number}"
+msgstr "Stowed in chest {number}"
 
 #. After the game's name
 msgid "Couldn't save to slot {number}"
-msgstr "Blimey, couldn't stow in hold {number}"
+msgstr "Blimey, couldn't stow in chest {number}"
 
 #. After the game's name, while a saved moment is being brought back
 msgid "Loading slot {number}…"
-msgstr "Haulin' up hold {number}…"
+msgstr "Haulin' back chest {number}…"
 
 #. After the game's name
 msgid "Couldn't load slot {number}"
-msgstr "Blimey, couldn't haul up hold {number}"
+msgstr "Blimey, couldn't haul back chest {number}"
 
 #. After the game's name
 msgid "Screenshot saved"
@@ -153,7 +153,7 @@ msgstr "Volume: silent as the deep"
 
 #. At the top of the menu, after the time: how long the player may still play. As short as it can be
 msgid "{minutes} min left"
-msgstr "{minutes} min o' sand left"
+msgstr "{minutes} min left"
 
 #. At the top of the menu, in place of the minutes left, for a player whose time has no limit
 msgid "Unlimited"
