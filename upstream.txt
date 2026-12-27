@@ -1,4 +1,4 @@
-# Whose source is in upstream/, which is built from as it is, passt with patches/passt: a name, where from, and the commit. Under each is what was left
+# Whose source is in upstream/, which is built from as it is, passt and alsa-plugins with what is in patches/: a name, where from, and the commit. Under each is what was left
 # out of it, in .gitignore's way of writing. .git* is left out of all of them, as those files would steer this repository's git.
 # scripts/update-source.sh writes the folder from this file, and the commits here.
 # Android itself isn't here: the images are made from Waydroid's own (image/), and image/sources.txt lists the source of
@@ -11,6 +11,30 @@ pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 087f3bf14640197
 crates https://crates.io Cargo.lock
     # only its own tests read it
     /zlib-rs-*/src/deflate/test-data/paper-100k.pdf
+# ALSA's PulseAudio plugin, through which Android plays its sound (image/sound/), at the versions of Waydroid's images. Of the two libraries it uses,
+# only their headers are needed.
+sound/alsa-plugins https://github.com/waydroid/android_external_alsa-plugins fcc0a2c3002ab0e68694896ded9c76dcd4cc1352
+    /*
+    !/COPYING
+    !/pulse/
+    /pulse/*
+    !/pulse/pcm_pulse.c
+    !/pulse/pulse.c
+    !/pulse/pulse.h
+sound/alsa-lib https://github.com/waydroid/android_external_alsa-lib 8a1eff33a2430b29ea2fc11f32a0a349e90c1c93
+    /*
+    !/COPYING
+    !/include/
+    /include/sound/
+sound/pulseaudio https://github.com/waydroid/android_external_pulseaudio c680b1eec38d618062c0e903cbeacda37297a0b2
+    /*
+    !/LICENSE
+    !/LGPL
+    !/src/
+    /src/*
+    !/src/pulse/
+    /src/pulse/*
+    !/src/pulse/*.h
 # The driver for NVIDIA's cards (image/nvidia/): Android's side of NVIDIA's own driver, and the display driver that goes with it.
 # Android's headers and libraries, which these are built against, and the compilers are downloaded when it is built.
 nvidia/prolapse https://github.com/Shiro836/nvidia-prolapse 4225eec515b5cc8da97c6a15e56c2fc1af1000d0

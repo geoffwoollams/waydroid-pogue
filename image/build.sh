@@ -1,14 +1,15 @@
 #!/bin/bash
 # Build waydroid-pogue's Android image from Waydroid's official LineageOS 20 (Android 13) one.
-# usage: image/build.sh <system.img> <vendor.img> <out dir> [nvidia.zip]
+# usage: image/build.sh <system.img> <vendor.img> <out dir> [nvidia.zip [sound dir]]
 #   (the official images unzipped: Waydroid's VANILLA system and MAINLINE vendor, both x86_64 or both arm64; image/nvidia/build.sh's
-#   file: its display driver, which every card can use, is put in the vendor image. x86_64 only)
+#   file: its display driver, which every card can use, is put in the vendor image; image/sound/build.sh's folder:
+#   the plugin that plays Android's sound, too. x86_64 only)
 # Writes <out>/system.img and vendor.img (EROFS), their .xz downloads and SHA256SUMS.
 # Needs root (mounts, and keeping file owners), erofs-utils, e2fsprogs, unzip, openssl and python3.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
-system=$1 vendor=$2 out=$3 driver=${4:-}
+system=$1 vendor=$2 out=$3 driver=${4:-} sound=${5:-}
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -34,6 +35,7 @@ chmod 644 "$work/overlay/system/framework/services.jar"
 
 OVERLAY="$work/overlay" "$here/trim.sh" "$system" "$out/system.img"
 [ -z "$driver" ] || unzip -q "$driver" vendor/lib64/hw/hwcomposer.waydroid.so -d "$work/driver"
+[ -z "$sound" ] || { mkdir -p "$work/driver"; cp -r "$sound/vendor" "$work/driver/"; }
 REMOVE="$here/remove-vendor.txt" OVERLAY="$work/driver/vendor" "$here/trim.sh" "$vendor" "$out/vendor.img"
 
 cd "$out"

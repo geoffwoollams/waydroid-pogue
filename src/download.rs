@@ -31,7 +31,8 @@ fn here(name: &str) -> String {
 
 /// The version of Android that `run` gets.
 pub fn version() -> &'static str {
-    find(LIST, &here("system")).map_or("", |i| i.version)
+    // (a release that changes only one of the two images leaves the other's line as it was)
+    ["system", "vendor"].iter().filter_map(|name| find(LIST, &here(name))).map(|i| i.version).max_by_key(|v| (v.len(), *v)).unwrap_or("")
 }
 
 /// Downloads Android and the add-ons this computer needs, and those asked for: "arm" is the translator for its processor.

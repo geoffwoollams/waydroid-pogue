@@ -19,5 +19,7 @@ pids=()
 while read -r name _ url commit; do fetch "$name" "$url" "$commit" & pids+=($!); done < <(grep -vE '^(#|$)' "$repo/image/sources.txt")
 for p in "${pids[@]}"; do wait "$p"; done
 cp "$repo/image/sources.txt" "$repo/image/phone.py" "$work/sources/" # (phone.py changes one name in alsa-plugins' library)
+cp -r "$repo/patches/alsa-plugins" "$work/sources/alsa-plugins-patches" # (x86_64's is built with these, by image/sound)
+cp -r "$repo/image/sound" "$work/sources/alsa-plugins-build"
 tar -C "$work" --owner=0 --group=0 --mtime=@0 --sort=name -cf - sources | xz -T0 -6 > "$out/third-party-sources.tar.xz"
 ls -la "$out/third-party-sources.tar.xz"

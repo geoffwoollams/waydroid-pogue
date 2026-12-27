@@ -8,7 +8,8 @@ the runtime's `nvidia/licenses`.
 
 **Parts under the GPL, LGPL or MPL**, such as iptables, e2fsprogs, PulseAudio's and ALSA's libraries: their exact source is
 listed in [image/sources.txt](image/sources.txt) and published with each release as `third-party-sources.tar.xz`. One is
-changed: the name ALSA's PulseAudio plugin gives itself in the volume mixer, by `image/phone.py`.
+changed: ALSA's PulseAudio plugin (LGPL-2.1-or-later), whose sound driver no longer runs without a pause after some starts
+(`patches/alsa-plugins`), and which has another name in the volume mixer (`image/phone.py`).
 
 **WebView**, in `system.img.xz`, is LineageOS's build of Chromium 153.0.8010.36, unchanged: BSD-3-Clause, with parts under the
 LGPL and other licences. Source: [Chromium at that version](https://chromium.googlesource.com/chromium/src/+/refs/tags/153.0.8010.36)
@@ -28,7 +29,7 @@ changes in `patches/passt`, whose source is in the same release, and Rust librar
 `licenses` folder. pogue-overlay (LGPL-3.0-or-later) draws the menu: its source is in the same release, and its fonts are
 under the SIL Open Font License. glibc (LGPL-2.1-or-later) is linked in statically.
 
-**In this repository,** `upstream/` has the source of passt, pogue-overlay, the Rust libraries and the driver for NVIDIA's cards, each with its own licence.
+**In this repository,** `upstream/` has the source of passt, pogue-overlay, the Rust libraries, ALSA's PulseAudio plugin and the driver for NVIDIA's cards, each with its own licence.
 [upstream.txt](upstream.txt) says where they are from.
 
 **Not here:** the ARM translators, libhoudini and libndk_translation, are proprietary. `downloads_waydroid.txt` only

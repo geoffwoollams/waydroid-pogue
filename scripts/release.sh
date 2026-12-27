@@ -6,6 +6,7 @@
 #   without the last, nothing for ARM64 computers is built (the ARM64 system image has the libraries that ARM games need)
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
 #   kinds of computer, all of the same build date.
+#   KEEP_SYSTEM=1: the system image is as it was in the last release, so players needn't download it again: its line stays
 # Then publish dist/<tag>/* as the GitHub release <tag> and commit downloads_waydroid.txt.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -25,9 +26,12 @@ pack passt "passt-$passt-source.tar.xz" "$work" # (with our changes)
 make -C "$work/passt" static VERSION="$passt-pogue" >/dev/null
 
 "$repo/scripts/sources.sh" "$out"
-"$repo/image/nvidia/build.sh" "$system" "$vendor" "$work"
-"$repo/image/build.sh" "$system" "$vendor" "$work/image" "$work/nvidia.zip"
+"$repo/image/nvidia/build.sh" "$system" "$vendor" "$work" "$work/nvidia-build"
+"$repo/image/sound/build.sh" "$vendor" "$work/sound" "$work/nvidia-build/prolapse/build/android-work/ndk/android-ndk-r29"
+rm -rf "$work/nvidia-build"
+"$repo/image/build.sh" "$system" "$vendor" "$work/image" "$work/nvidia.zip" "$work/sound"
 mv "$work/image/system.img.xz" "$work/image/vendor.img.xz" "$out/"
+[ -z "${KEEP_SYSTEM:-}" ] || rm "$out/system.img.xz"
 if [ -n "$arm_vendor" ]; then
   "$repo/image/build.sh" "$arm_system" "$arm_vendor" "$work/image-arm64"
   for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
@@ -43,7 +47,7 @@ list() {
     sed -n '1,/^# ---- entries/p' "$repo/downloads_waydroid.txt"
     echo
     line runtime "$tag" waydroid-pogue-x86_64.tar.xz
-    line system "$tag" system.img.xz
+    if [ -n "${KEEP_SYSTEM:-}" ]; then grep '^system ' "$repo/downloads_waydroid.txt"; else line system "$tag" system.img.xz; fi
     line vendor "$tag" vendor.img.xz
     line runtime/arm64 "$tag" waydroid-pogue-aarch64.tar.xz
     line system/arm64 "$tag" system-arm64.img.xz

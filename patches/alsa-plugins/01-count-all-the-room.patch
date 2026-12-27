@@ -1,0 +1,69 @@
+--- a/pulse/pcm_pulse.c
++++ b/pulse/pcm_pulse.c
+@@ -5,6 +5,9 @@
+  *
+  * Copyright (c) 2006 by Pierre Ossman <ossman@cendio.se>
+  *
++ * Changed for waydroid-pogue in December 2026: the pointer counts all the room
++ * that the server offers
++ *
+  * This library is free software; you can redistribute it and/or modify
+  * it under the terms of the GNU Lesser General Public License as
+  * published by the Free Software Foundation; either version 2.1 of
+@@ -36,7 +39,7 @@
+ 	char *device;
+ 
+ 	/* Since ALSA expects a ring buffer we must do some voodoo. */
+-	size_t last_size;
++	ssize_t last_size;
+ 	size_t ptr;
+ 	int underrun;
+ 	int handle_underrun;
+@@ -96,8 +99,8 @@
+ 	if (size > pcm->buffer_attr.tlength - pcm->frame_size)
+ 		size = pcm->buffer_attr.tlength - pcm->frame_size;
+ 
+-	if (size > pcm->last_size) {
+-		pcm->ptr += size - pcm->last_size;
++	if ((ssize_t) size > pcm->last_size) {
++		pcm->ptr += (ssize_t) size - pcm->last_size;
+ 		pcm->ptr %= pcm->buffer_attr.tlength;
+ 	}
+ 
+@@ -430,7 +433,8 @@
+ 	snd_pcm_pulse_t *pcm = io->private_data;
+ 	const char *buf;
+ 	snd_pcm_sframes_t ret = 0;
+-	size_t writebytes;
++	size_t writebytes, room;
++	ssize_t uncounted;
+ 
+ 	assert(pcm);
+ 
+@@ -452,6 +456,17 @@
+ 	    (char *) areas->addr + (areas->first +
+ 				    areas->step * offset) / 8;
+ 
++	/* What update_ptr() left out, so that the pointer can't go round the
++	 * whole buffer at once. It has to be counted after the write, or the
++	 * pointer stays behind for good: then there is always room here, but
++	 * never enough for ALSA, which polls without a pause. */
++	room = pa_stream_writable_size(pcm->stream);
++	if (room == (size_t) -1) {
++		ret = -EIO;
++		goto finish;
++	}
++	uncounted = (ssize_t) room - pcm->last_size;
++
+ 	writebytes = size * pcm->frame_size;
+ 	ret = pa_stream_write(pcm->stream, buf, writebytes, NULL, 0, 0);
+ 	if (ret < 0) {
+@@ -460,7 +475,7 @@
+ 	}
+ 
+ 	/* Make sure the buffer pointer is in sync */
+-	pcm->last_size -= writebytes;
++	pcm->last_size = (ssize_t) (room > writebytes ? room - writebytes : 0) - uncounted;
+ 	pcm->written += writebytes;
+ 	ret = update_ptr(pcm);
+ 	if (ret < 0)
