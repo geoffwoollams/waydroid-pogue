@@ -8,6 +8,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
 use crate::draw::Picture;
+use crate::letters::Drawn;
 use crate::menu::{HostItem, PadStyle};
 use crate::overlay::{Action, LayerId, Overlay, Source, Spot};
 use crate::settings::{self, Disconnect, Settings, Theme};
@@ -436,6 +437,11 @@ pub unsafe extern "C" fn pogue_overlay_text(
 ) -> usize {
     let english = text(english).unwrap_or_default();
     let result = with(overlay, english.clone(), |o| o.catalogue().with(&english, "number", number));
+    give(&result, buffer, size)
+}
+
+/// SAFETY: `buffer` is null or has room for `size` bytes.
+unsafe fn give(result: &str, buffer: *mut c_char, size: usize) -> usize {
     if !buffer.is_null() && size > 0 {
         let mut n = result.len().min(size - 1);
         while !result.is_char_boundary(n) {
@@ -445,6 +451,47 @@ pub unsafe extern "C" fn pogue_overlay_text(
         *buffer.add(n) = 0;
     }
     result.len()
+}
+
+/// # Safety
+/// `overlay` is null or from pogue_overlay_new; `original` is a text; `buffer` has room for `size` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn pogue_overlay_prepare(
+    overlay: *mut PogueOverlay, original: *const c_char, across: f32, buffer: *mut c_char, size: usize,
+) -> usize {
+    let original = text(original).unwrap_or_default();
+    let result = with(overlay, original.clone(), |o| o.prepare(&original, across));
+    give(&result, buffer, size)
+}
+
+#[repr(C)]
+pub struct PogueOverlayLetter {
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+    advance: f32,
+}
+
+/// # Safety
+/// `overlay` is null or from pogue_overlay_new; `letter` is null or has room for one; `coverage` is null or has room for
+/// `room` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn pogue_overlay_letter(
+    overlay: *mut PogueOverlay, character: u32, size: f32, letter: *mut PogueOverlayLetter, coverage: *mut u8, room: usize,
+) -> bool {
+    let Some(drawn) = with(overlay, None, |o| o.letter(character, size)) else { return false };
+    if !letter.is_null() {
+        let Drawn { left, top, width, height, advance, .. } = drawn;
+        letter.write(PogueOverlayLetter { left, top, width, height, advance });
+    }
+    if !coverage.is_null() {
+        if room < drawn.coverage.len() {
+            return false;
+        }
+        std::ptr::copy_nonoverlapping(drawn.coverage.as_ptr(), coverage, drawn.coverage.len());
+    }
+    true
 }
 
 #[cfg(test)]
@@ -550,6 +597,29 @@ mod tests {
             assert_eq!(n, "Диск 2".len());
             pogue_overlay_text(o, c"Disc {number}".as_ptr(), 2, buffer.as_mut_ptr(), 4);
             assert_eq!(CStr::from_ptr(buffer.as_ptr()).to_str().unwrap(), "Д");
+            pogue_overlay_free(o);
+        }
+    }
+
+    #[test]
+    fn a_hosts_text_is_drawn_a_line_at_a_time() {
+        unsafe {
+            let mut settings = std::mem::zeroed();
+            pogue_overlay_settings_init(&mut settings);
+            settings.language = c"th".as_ptr();
+            let o = pogue_overlay_new(&settings);
+            let mut buffer = [1 as c_char; 16];
+            assert_eq!(pogue_overlay_prepare(o, c"ตกลง".as_ptr(), 0.0, buffer.as_mut_ptr(), 16), 3);
+            assert_eq!(CStr::from_ptr(buffer.as_ptr()).to_str().unwrap(), "\u{e000}");
+            let mut letter: PogueOverlayLetter = std::mem::zeroed();
+            let none = std::ptr::null_mut();
+            assert!(pogue_overlay_letter(o, 0xe000, 20.0, &mut letter, none, 0));
+            assert!(letter.width > 0 && letter.height > 0 && letter.top < 0 && letter.advance > 0.0);
+            let mut coverage = vec![0; (letter.width * letter.height) as usize];
+            assert!(!pogue_overlay_letter(o, 0xe000, 20.0, &mut letter, coverage.as_mut_ptr(), coverage.len() - 1));
+            assert!(pogue_overlay_letter(o, 0xe000, 20.0, &mut letter, coverage.as_mut_ptr(), coverage.len()));
+            assert!(coverage.iter().any(|c| *c > 0));
+            assert!(!pogue_overlay_letter(o, 'a' as u32, 20.0, &mut letter, none, 0));
             pogue_overlay_free(o);
         }
     }

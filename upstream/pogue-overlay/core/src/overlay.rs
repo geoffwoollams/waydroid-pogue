@@ -9,6 +9,7 @@ use crate::bar::{Bar, BarEvent, Button, ZONE};
 use crate::clock::Clock;
 use crate::draw::{Canvas, Picture, Rect};
 use crate::i18n::{self, Catalogue};
+use crate::letters::{Drawn, Letters};
 use crate::menu::{self, Act, HostItem, Layout, Menu, Note, PadStyle, Page, Pictures, State};
 use crate::settings::{Disconnect, Settings, Theme};
 use crate::text::Fonts;
@@ -209,6 +210,7 @@ pub struct Overlay {
     catalogue: Catalogue,
     clock: Clock,
     fonts: Fonts,
+    letters: Letters,
     state: State,
     icon: Source,
     logo: Source,
@@ -275,6 +277,7 @@ impl Overlay {
             catalogue: Catalogue::new(language),
             clock: Clock::new(),
             fonts: Fonts::new(language.code, settings.font.as_deref(), &log),
+            letters: Letters::default(),
             state: State {
                 title: settings.title.clone(),
                 slots: Vec::new(),
@@ -331,6 +334,15 @@ impl Overlay {
 
     pub fn has_bar(&self) -> bool {
         self.bar.is_some()
+    }
+
+    /// One of the host's own texts, for `letter` to draw.
+    pub fn prepare(&mut self, text: &str, across: f32) -> String {
+        self.letters.prepare(&mut self.fonts, text, across)
+    }
+
+    pub fn letter(&mut self, letter: u32, size: f32) -> Option<Drawn> {
+        self.letters.draw(&mut self.fonts, letter, size)
     }
 
     pub fn catalogue(&self) -> &Catalogue {

@@ -101,7 +101,7 @@ msgstr "หยุดชั่วคราว"
 
 #. After the game's name: it goes on while the menu is open
 msgid "Still running"
-msgstr "เกมยังเดินอยู่"
+msgstr "เกมยังทำงานอยู่"
 
 #. After the game's name, above Cancel and Quit Game
 msgid "Quit? What isn't saved is lost"

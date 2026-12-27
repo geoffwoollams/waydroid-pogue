@@ -5,6 +5,7 @@ mod capi;
 pub mod clock;
 pub mod draw;
 pub mod i18n;
+mod letters;
 pub mod menu;
 pub mod overlay;
 pub mod settings;

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 /// Above and below the baseline, of the size: Noto Sans's, which the lines are centred by.
-const ASCENT: f32 = 1.069;
+pub const ASCENT: f32 = 1.069;
 const DESCENT: f32 = 0.293;
 /// A text that doesn't fit is made this small, before it ends in "…".
 const SMALLEST: f32 = 0.7;
@@ -84,7 +84,7 @@ pub struct Fonts {
 }
 
 /// Characters of Chinese, Japanese and Korean writing, whose shapes differ by country.
-fn is_cjk(c: char) -> bool {
+pub fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x1100..=0x11ff | 0x2e80..=0x9fff | 0xa960..=0xa97f | 0xac00..=0xd7ff | 0xf900..=0xfaff | 0xfe30..=0xfe4f | 0xff00..=0xffef | 0x20000..=0x3ffff)
 }
 
@@ -111,7 +111,7 @@ fn script(c: char) -> u32 {
 }
 
 /// Characters written on the one before: a cut never comes between them.
-fn is_mark(c: char) -> bool {
+pub fn is_mark(c: char) -> bool {
     follows(c) || matches!(c as u32, 0x300..=0x36f | 0x591..=0x5c7 | 0x610..=0x61a | 0x64b..=0x65f | 0x670 | 0x6d6..=0x6ed
         | 0x900..=0x903 | 0x93a..=0x93c | 0x93e..=0x94f | 0x951..=0x957 | 0x962..=0x963
         | 0xe31 | 0xe33..=0xe3a | 0xe47..=0xe4e)
@@ -333,6 +333,10 @@ impl Fonts {
         (out, chosen)
     }
 
+    pub fn is_rtl(&self) -> bool {
+        self.rtl
+    }
+
     /// Whether any of `text` can be read with the fonts there are.
     pub fn can_draw(&mut self, text: &str) -> bool {
         let (out, _) = self.choose(text, false);
@@ -461,7 +465,11 @@ impl Fonts {
     pub fn draw(&mut self, canvas: &mut Canvas, line: &Line, x: f32, cy: f32, align: Align, style: Style) {
         let left = if align == Align::Right { x - line.width } else { x };
         let left = if canvas.mirrored { canvas.width as f32 - left - line.width } else { left };
-        let baseline = (cy + (ASCENT - DESCENT) / 2.0 * line.size).round();
+        self.draw_from(canvas, line, left, (cy + (ASCENT - DESCENT) / 2.0 * line.size).round(), style);
+    }
+
+    /// A line from its left end, on its baseline.
+    pub fn draw_from(&mut self, canvas: &mut Canvas, line: &Line, left: f32, baseline: f32, style: Style) {
         let colours: Vec<u32> = (0..=255).map(|c| fade(premultiply(style.rgb, style.alpha), c)).collect();
         for placed in &line.glyphs {
             // four places within a pixel across, one down: even spacing, and sharp lines
@@ -614,11 +622,12 @@ fn rasterise(font: &Font, glyph: u32, size: f32, shift: f32) -> Glyph {
     let stride = width + 2;
     let mut area = vec![0f32; stride * height];
     for &[ax, ay, bx, by] in &outline.lines {
+        let (ax, ay, bx, by) = (ax - x0, ay - y0, bx - x0, by - y0);
+        // (only now: what little one that is almost level rises can be lost in the subtraction)
         if ay == by {
             continue;
         }
         let (direction, ax, ay, bx, by) = if ay < by { (1.0, ax, ay, bx, by) } else { (-1.0, bx, by, ax, ay) };
-        let (ax, ay, bx, by) = (ax - x0, ay - y0, bx - x0, by - y0);
         let slope = (bx - ax) / (by - ay);
         for row in ay as usize..(by.ceil() as usize).min(height) {
             let (top, bottom) = (ay.max(row as f32), by.min(row as f32 + 1.0));
@@ -817,6 +826,22 @@ mod tests {
             let exact = area(400.0, 0.0);
             for (size, shift) in [(20.0, 0.0), (20.0, 0.75), (33.0, 0.5), (90.0, 0.25)] {
                 assert!((area(size, shift) / exact - 1.0).abs() < 0.03, "{c} at {size}+{shift}");
+            }
+        }
+    }
+
+    /// Curves that are almost level, of which Chinese characters have many, at sizes between whole ones.
+    #[test]
+    fn almost_level_lines_fill_nothing() {
+        let f = fonts("zh-CN");
+        for face in &f.faces {
+            for c in "创玩".chars() {
+                let Some(glyph) = face.font.charmap().map_unicode(c) else { continue };
+                for tenth in 100..600 {
+                    let g = rasterise(&face.font, glyph.to_u32(), tenth as f32 / 10.0, 0.0);
+                    let full = g.coverage.chunks_exact(g.width as usize).any(|row| row.iter().all(|&c| c == 255));
+                    assert!(!full, "{c} at {tenth}/10");
+                }
             }
         }
     }

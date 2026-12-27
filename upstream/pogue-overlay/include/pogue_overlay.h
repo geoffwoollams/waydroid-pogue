@@ -229,6 +229,22 @@ void pogue_overlay_remove_item(PogueOverlay *overlay, uint32_t id);
  * Others come back as they are. Returns how many bytes it has; writes no more than `size`, with a 0 at the end. */
 size_t pogue_overlay_text(PogueOverlay *overlay, const char *english, int32_t number, char *buffer, size_t size);
 
+/* For a host's own texts, where it draws one character at a time and can't join letters or order them (Arabic, Hindi, Thai),
+ * or has no font for them: each line of the text becomes one character of the private use area, which pogue_overlay_letter
+ * draws. Text that any font for Europe's languages has comes back as it is. Lines wider than `across` times the letters' size
+ * are broken, also at U+200B; 0: only where the text has line breaks. Returns how many bytes it has; writes no more than
+ * `size`, with a 0 at the end. The same text gives the same characters. */
+size_t pogue_overlay_prepare(PogueOverlay *overlay, const char *text, float across, char *buffer, size_t size);
+typedef struct PogueOverlayLetter {
+    int32_t left, top;                       /* from where the letter begins on the baseline; y down */
+    int32_t width, height;
+    float advance;                           /* to where the next one begins */
+} PogueOverlayLetter;
+/* Such a character, with letters of `size` pixels: how much of each pixel it covers, width * height bytes. A null `coverage`
+ * only measures. False: it isn't one, or `room` is too small. */
+bool pogue_overlay_letter(PogueOverlay *overlay, uint32_t character, float size, PogueOverlayLetter *letter,
+                          uint8_t *coverage, size_t room);
+
 #ifdef __cplusplus
 }
 #endif
