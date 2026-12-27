@@ -10,7 +10,7 @@ Runs Android games for [Pogue](https://github.com/geoffwoollams/pogue) with no A
 status bar, settings or boot logo. The game opens in its own window, and Android stops when the game ends.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)) and a small runtime that starts it
-directly: one 5 MB static binary and Android's driver for NVIDIA cards, with no LXC, Python or Waydroid install needed.
+directly: one 6 MB static binary and Android's driver for NVIDIA cards, with no LXC, Python or Waydroid install needed.
 
 **NVIDIA cards work.** With NVIDIA's driver installed on your computer, games are drawn by the graphics card, at your screen's full refresh rate. Where a computer has two cards, the NVIDIA
 one is used. It is for GeForce GTX 900 and newer, with driver version 535 or later; with a driver newer than it knows, Android uses
