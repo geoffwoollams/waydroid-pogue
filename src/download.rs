@@ -10,6 +10,8 @@ use std::process::{Command, Stdio};
 
 /// The files of this version, and what each must hash to.
 const LIST: &str = include_str!("../downloads_waydroid.txt");
+/// The same list as it is today: a file that has moved is found without a new waydroid-pogue.
+const ONLINE: &str = "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/downloads_waydroid.txt";
 
 struct Item<'a> {
     version: &'a str,
@@ -31,8 +33,47 @@ fn here(name: &str) -> String {
 
 /// The version of Android that `run` gets.
 pub fn version() -> &'static str {
-    // (a release that changes only one of the two images leaves the other's line as it was)
-    ["system", "vendor"].iter().filter_map(|name| find(LIST, &here(name))).map(|i| i.version).max_by_key(|v| (v.len(), *v)).unwrap_or("")
+    find(LIST, &here("system")).map_or("", |i| i.version)
+}
+
+/// Today's list, or the built-in one where it can't be had.
+fn list() -> String {
+    let mut c = Command::new("curl");
+    c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "10", "--max-time", "30", "--max-filesize", "1000000"]);
+    let got = c.arg("--").arg(ONLINE).stdin(Stdio::null()).stderr(Stdio::null()).output().ok().filter(|o| o.status.success());
+    let online = got.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+    if !usable(&online) {
+        log::info("today's list of downloads can't be had: going by the one that came with this version");
+        return LIST.into();
+    }
+    let latest = find(&online, &here("system")).map_or("", |i| i.version);
+    if number(latest) > number(version()) {
+        log::info(&format!("{latest} is out: https://github.com/geoffwoollams/waydroid-pogue/releases"));
+    }
+    choose(&online, LIST, &here("system"))
+}
+
+/// Both images are in it, with a checksum and an address each.
+fn usable(list: &str) -> bool {
+    ["system", "vendor"].iter().all(|n| {
+        find(list, &here(n)).is_some_and(|i| i.sha256.len() == 64 && i.sha256.bytes().all(|b| b.is_ascii_hexdigit()) && i.sources.iter().all(|s| s.starts_with("https://")))
+    })
+}
+
+/// The number at the end of a version: waydroid-pogue5
+fn number(version: &str) -> u32 {
+    version.rsplit_once("-pogue").and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+}
+
+/// Today's list where it is for this version. Another version's images may need another runtime: this one's own files stay then,
+/// from where today's list has them.
+fn choose(online: &str, own: &str, system: &str) -> String {
+    let version = |list| find(list, system).map(|i| i.version);
+    if version(online) == version(own) {
+        return online.into();
+    }
+    let moved = |l: &str| online.lines().find(|o| o.split_whitespace().next() == l.split_whitespace().next() && o.split_whitespace().nth(2) == l.split_whitespace().nth(2));
+    own.lines().filter(|l| !l.starts_with('#')).filter(|l| !l.is_empty()).map(|l| moved(l).unwrap_or(l)).collect::<Vec<_>>().join("\n")
 }
 
 /// Downloads Android and the add-ons this computer needs, and those asked for: "arm" is the translator for its processor.
@@ -53,6 +94,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     addons.sort();
     addons.dedup();
 
+    let list = list();
     let folder = paths.root.join("downloads");
     ensure_dir(&folder)?;
     let noted = paths.root.join("downloaded.json");
@@ -67,7 +109,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
 
     ensure_dir(&paths.images())?;
     for name in ["system", "vendor"] {
-        let item = find(LIST, &here(name)).with_context(|| format!("no {name} image for this kind of computer yet"))?;
+        let item = find(&list, &here(name)).with_context(|| format!("no {name} image for this kind of computer yet"))?;
         let image = paths.images().join(format!("{name}.img"));
         if current(name, image.exists() || container::unpacked(paths, &image), item.sha256) {
             log::info(&format!("{name}: already here"));
@@ -85,7 +127,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         done(name, item.sha256.into())?;
     }
     for name in addons {
-        let Some(item) = find(LIST, &format!("addon/{name}")) else {
+        let Some(item) = find(&list, &format!("addon/{name}")) else {
             log::info(&format!("add-on {name}: this version has none to download"));
             continue;
         };
@@ -154,5 +196,22 @@ mod tests {
             let i = find(LIST, name).unwrap();
             assert!(i.sha256.len() == 64 && i.sources.iter().all(|s| s.starts_with("https://")), "{name}");
         }
+        assert!(usable(LIST) && !usable("") && !usable("<html>404</html>") && !usable(&LIST.replace("https://", "http://")));
+        assert!(number("waydroid-pogue10") > number("waydroid-pogue9") && number("x") == 0);
+    }
+
+    #[test]
+    fn todays_list() {
+        let own = "# own\nsystem waydroid-pogue5 aa 0 https://old/s\nvendor waydroid-pogue5 bb 0 https://old/v\naddon/ndk 1 cc 0 https://old/n\n";
+        let source = |list: &str, name: &str| find(list, name).map(|i| (i.sha256.to_string(), i.sources[0].to_string())).unwrap();
+        // the same version: all of today's list
+        let same = own.replace("https://old/", "https://new/").replace(" cc ", " dd ");
+        let l = choose(&same, own, "system");
+        assert_eq!((source(&l, "system").1.as_str(), source(&l, "addon/ndk").0.as_str()), ("https://new/s", "dd"));
+        // a newer version: this one's files, from where they are now
+        let newer = "system waydroid-pogue6 ee 0 https://new/s6\nvendor waydroid-pogue6 bb 0 https://new/v\naddon/ndk 1 cc 0 https://new/n\n";
+        let l = choose(newer, own, "system");
+        assert_eq!(source(&l, "system"), ("aa".into(), "https://old/s".into()));
+        assert_eq!((source(&l, "vendor").1.as_str(), source(&l, "addon/ndk").1.as_str()), ("https://new/v", "https://new/n"));
     }
 }
