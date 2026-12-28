@@ -52,7 +52,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             in the menu of programs, a double click on Android files, and all it needs to download
   uninstall [--all]         undo that. Games and saves stay, unless --all: then they are deleted, and Android too
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
-                            Leaves Android running, as every command but launch does: see stop
+                            Leaves Android running, as every command but launch and open does: see stop
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
@@ -182,7 +182,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "install" if args.len() == 1 => program::install(&session, &paths),
         "install" => {
-            println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..], true)?)?);
+            println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..], true, None)?)?);
             Ok(0)
         }
         "download" => {
@@ -313,8 +313,8 @@ fn run(args: &[String]) -> Result<i32> {
 }
 
 /// Installs the files and returns the games that were in them.
-fn install(session: &Session, paths: &Paths, files: &[String], older: bool) -> Result<Vec<android::App>> {
-    let a = start(session, paths, None, Asked::default())?;
+fn install(session: &Session, paths: &Paths, files: &[String], older: bool, network: Option<bool>) -> Result<Vec<android::App>> {
+    let a = start(session, paths, network, Asked::default())?;
     // The clock is the computer's, so this tells which games are the new ones.
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     for f in files {

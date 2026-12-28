@@ -77,8 +77,17 @@ pub fn install(session: &Session, paths: &Paths) -> Result<i32> {
 
 /// Android, and what runs games made for ARM phones, which most are.
 pub fn get(paths: &Paths) -> Result<()> {
-    let arm: Vec<String> = addon::translator_for_cpu().iter().map(|_| "arm".to_string()).collect();
-    download::run(paths, &arm)
+    download::run(paths, &[])?;
+    if addon::translator_for_cpu().is_some() {
+        if let Err(e) = download::run(paths, &["arm".into()]) {
+            // (it comes from somewhere else, and the other games run without it)
+            if window::closed() {
+                return Err(e);
+            }
+            log::warn(&format!("games made only for ARM phones won't run yet ({e:#}): `waydroid-pogue download arm` tries again"));
+        }
+    }
+    Ok(())
 }
 
 /// Copies the program. The one that was there stays until the new one is whole.

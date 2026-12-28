@@ -70,7 +70,7 @@ msgid "This file isn't signed, so Android can't tell whether it belongs to the g
 msgstr ""
 
 #. Why the file wasn't opened. {remove} and {backup} are lines to type, such as waydroid-pogue uninstall com.example.game
-msgid "This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal: {remove}\nThis keeps a copy of it: {backup}"
+msgid "This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal:\n{remove}\n\nTo keep a copy of it before that:\n{backup}"
 msgstr ""
 
 #. Why the game wasn't installed. The end is a line to type

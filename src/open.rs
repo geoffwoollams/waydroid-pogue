@@ -65,7 +65,7 @@ fn plan(new: &Apk, old: Option<&Apk>, whole: bool) -> Result<Plan> {
 fn others(package: &str) -> String {
     let places = [("remove", format!("waydroid-pogue uninstall {package}")), ("backup", format!("waydroid-pogue backup {package}"))];
     let places: Vec<_> = places.iter().map(|(n, v)| (*n, v.as_str())).collect();
-    with("This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal: {remove}\nThis keeps a copy of it: {backup}", &places)
+    with("This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal:\n{remove}\n\nTo keep a copy of it before that:\n{backup}", &places)
 }
 
 /// What Android's reasons mean. Its own words where it is none of these.
@@ -93,7 +93,7 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<()> {
     let desktop = unsafe { libc::isatty(2) } != 1;
     let file = match args.iter().find(|a| !a.starts_with("--")) {
         Some(f) => PathBuf::from(f),
-        None if desktop => match choose() {
+        None if desktop => match choose(session) {
             Some(f) => f,
             None => return Ok(()),
         },
@@ -147,12 +147,13 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     if desktop && !(working && window::open(&title)) {
         tell(file, &if plan == Plan::Keep { with("A newer version of {game} is installed: that one starts.", &[("game", &title)]) } else { String::new() });
     }
+    let network = !args.iter().any(|a| a == "--no-network");
     // (being asked to end stops Android from here on)
     ending::expect();
     let package = match plan {
         Plan::Install | Plan::Update => {
             window::step(if plan == Plan::Install { text("Installing the game…") } else { text("Updating the game. Its saves stay…") });
-            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false);
+            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false, Some(network));
             match installed {
                 Ok(apps) => apps[0].package.clone(),
                 Err(e) if format!("{e:#}").contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => bail!(others(&package)),
@@ -172,20 +173,20 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         return Ok(());
     }
     window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
-    crate::launch(session, paths, &package, !args.iter().any(|a| a == "--no-network"), Asked::of(args), false)
+    crate::launch(session, paths, &package, network, Asked::of(args), false)
 }
 
 /// Asks for a file with the desktop's own window for that.
-fn choose() -> Option<PathBuf> {
+fn choose(session: &Session) -> Option<PathBuf> {
     let kinds = "*.apk *.xapk *.apks *.apkm";
     let title = text("Choose an Android game");
     let mut zenity = Command::new("zenity");
     zenity.args(["--file-selection", "--title", &title, "--file-filter", &format!("APK | {kinds}")]);
     let mut kdialog = Command::new("kdialog");
-    kdialog.args(["--title", &title, "--getopenfilename", "~", &format!("APK ({kinds})")]);
+    kdialog.args(["--title", &title, "--getopenfilename", &session.home.to_string_lossy(), &format!("APK ({kinds})")]);
     let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
     for c in if kde { [&mut kdialog, &mut zenity] } else { [&mut zenity, &mut kdialog] } {
-        if let Ok(out) = c.stdin(Stdio::null()).stderr(Stdio::null()).output() {
+        if let Ok(out) = c.current_dir(&session.home).stdin(Stdio::null()).stderr(Stdio::null()).output() {
             let said = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
             return Some(PathBuf::from(said)).filter(|p| p.is_absolute());
         }
