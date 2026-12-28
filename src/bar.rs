@@ -15,6 +15,7 @@ use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
 use crate::menu::{key_for, Menu};
 use crate::pads::{Pads, Shared};
+use crate::show::Show;
 use crate::paths::{Display, Paths, Session};
 use crate::wire::*;
 use crate::x11;
@@ -65,7 +66,7 @@ const POOL: usize = MENUS + MENU_ROOM * MAX_BARS;
 pub struct Start<'a> {
     pub container: i32,
     pub display: &'a Display,
-    pub windowed: bool,
+    pub show: Show,
 }
 
 /// Starts the process that stands between Android and the desktop on `listener`, and gives Android the controllers. Without
@@ -73,11 +74,7 @@ pub struct Start<'a> {
 pub fn spawn(listener: Option<UnixListener>, start: Start, log: std::process::Stdio) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(match (&listener, start.windowed) {
-        (None, _) => "none",
-        (_, true) => "windowed",
-        (_, false) => "fullscreen",
-    });
+    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(if listener.is_some() { start.show.to_arg() } else { "none" });
     c.stdin(listener.map_or(std::process::Stdio::null(), |l| OwnedFd::from(l).into())).stdout(std::process::Stdio::null()).stderr(log).current_dir("/");
     unsafe {
         c.pre_exec(|| {
@@ -105,7 +102,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     let setup = std::sync::Arc::new(Setup {
         paths,
         display: Display::from_arg(display),
-        windowed: mode == "windowed",
+        show: Show::from_arg(mode),
         dark: std::sync::OnceLock::new(),
     });
     let early = setup.clone();
@@ -167,11 +164,17 @@ fn controllers(container: i32) -> Result<i32> {
 struct Setup {
     paths: Paths,
     display: Display,
-    windowed: bool,
+    show: Show,
     dark: std::sync::OnceLock<bool>,
 }
 
 impl Setup {
+    /// How the game that is starting is to be shown.
+    fn show(&self) -> Show {
+        let show = self.show.now(&self.paths);
+        Show { windowed: show.windowed && !game_mode(), ..show }
+    }
+
     /// The desktop. On X11, a thread of ours stands in for a Wayland one.
     fn connect(&self) -> Result<UnixStream> {
         match &self.display {
@@ -653,7 +656,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
     }
 }
 
-/// Steam's game mode has no windows, so no title bar either. The menu is there.
+/// Steam's game mode has no windows, so no title bar either.
 pub fn game_mode() -> bool {
     pogue_overlay::settings::in_gamescope(|name| std::env::var(name).ok())
 }
@@ -822,7 +825,8 @@ impl Conn {
     fn add_bar(&mut self, toplevel: u32, xdg: u32, parent: u32, package: &str, out: &mut Vec<u8>) {
         let Some(place) = (0..MAX_BARS).find(|p| self.bars.iter().all(|b| b.place != *p)) else { return };
         let art = std::fs::read(self.setup.paths.icons().join(format!("{package}.bar"))).ok().and_then(|b| Art::read(&b));
-        let menu = Menu::new(&self.setup.paths, package);
+        let show = self.setup.show();
+        let menu = show.menu.then(|| Menu::new(&self.setup.paths, package)).flatten();
         let sheets = if menu.is_some() { self.add_sheets(place, parent, out) } else { vec![] };
         let (surface, sub) = (self.id(), self.id());
         put(out, self.g.compositor, 0, &[surface]);
@@ -849,8 +853,8 @@ impl Conn {
             put(out, self.g.icons, 2, &[toplevel, object]);
             icon = Some((buffer, object));
         }
-        put(out, toplevel, if self.setup.windowed { 12 } else { 11 }, if self.setup.windowed { &[] } else { &[0] });
-        let start = Mode { fullscreen: !self.setup.windowed, maximized: false, active: true };
+        put(out, toplevel, if show.windowed { 12 } else { 11 }, if show.windowed { &[] } else { &[0] });
+        let start = Mode { fullscreen: !show.windowed, maximized: false, active: true };
         self.bars.push(Bar {
             toplevel,
             xdg,
@@ -1034,7 +1038,7 @@ impl Conn {
                 let states = a.bytes(2).0;
                 let has = |s: u32| states.chunks_exact(4).any(|c| c == s.to_ne_bytes());
                 let mode = Mode { fullscreen: has(2), maximized: has(1), active: has(4) };
-                let (screen, windowed) = (self.screen, self.setup.windowed);
+                let (screen, setup) = (self.screen, self.setup.clone());
                 match self.bar_of(id) {
                     Some(b) => {
                         b.next = mode;
@@ -1054,7 +1058,7 @@ impl Conn {
                     }
                     None if w > 0 && h > 0 => {
                         // (only the first is the screen's: later ones follow from our answer to it)
-                        if !self.screen_known || !windowed {
+                        if !self.screen_known || !setup.show().windowed {
                             (self.screen, self.screen_known) = ((w, h), true);
                         }
                         // (this first one, the hidden home screen's, sets the size Android draws at)

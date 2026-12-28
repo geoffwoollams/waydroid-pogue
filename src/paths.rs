@@ -155,6 +155,10 @@ impl Paths {
     pub fn playing(&self) -> PathBuf {
         self.run.join("playing")
     }
+    /// How the game being played was asked to be shown (show.rs)
+    pub fn shown(&self) -> PathBuf {
+        self.run.join("shown")
+    }
     /// There once the player has closed the game's window
     pub fn closing(&self) -> PathBuf {
         self.run.join("closing")

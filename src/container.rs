@@ -6,6 +6,7 @@
 //! mounted on the host.
 
 use crate::paths::{ensure_dir, Display, Paths, Session};
+use crate::show::Show;
 use crate::{bar, binder, gpu, props, sandbox, setup, sys, userns, watcher, x11};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -77,7 +78,7 @@ fn lock(paths: &Paths) -> Result<std::fs::File> {
     Ok(file)
 }
 
-pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) -> Result<State> {
+pub fn start(session: &Session, paths: &Paths, network: bool, show: Show) -> Result<State> {
     let _lock = lock(paths)?;
     if let Some(s) = running(paths) {
         return Ok(s);
@@ -169,7 +170,6 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     let (watcher_read, watcher_write) = std::os::unix::net::UnixStream::pair()?;
     // Android's window goes by way of the title bar's process, which has the menu too. On X11, as in
     // Steam's game mode, there is no other way.
-    let windowed = windowed && !bar::game_mode();
     let bar = wanted.then(|| {
         let socket = paths.run.join("window");
         let _ = std::fs::remove_file(&socket);
@@ -177,7 +177,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
         Some((l, socket))
     });
     let bar = bar.flatten();
-    for old in [x11::unshared(paths), paths.playing()] {
+    for old in [x11::unshared(paths), paths.playing(), paths.shown()] {
         let _ = std::fs::remove_file(old);
     }
     let args = ChildArgs {
@@ -204,7 +204,7 @@ pub fn start(session: &Session, paths: &Paths, network: bool, windowed: bool) ->
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
-    bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, windowed }, log_file(paths))?;
+    bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, show }, log_file(paths))?;
 
     let result = (|| -> Result<PathBuf> {
         ids.apply(pid).context("giving Android its user ids")?;

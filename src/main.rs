@@ -21,6 +21,7 @@ mod report;
 mod sandbox;
 mod setup;
 mod shortcut;
+mod show;
 mod sys;
 mod userns;
 mod watcher;
@@ -30,6 +31,7 @@ mod x11_input;
 
 use anyhow::{bail, Context, Result};
 use paths::{Paths, Session};
+use show::Asked;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "usage: waydroid-pogue <command>
@@ -38,7 +40,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   download [arm]            download Android and what this computer needs for it (about 460 MB), or newer
                             versions; with arm also what runs ARM-only games
   setup                     (as root, once) add what `check` lists under setup
-  start [--no-network] [--windowed]
+  start [--no-network] [--fullscreen] [--menu]
                             start Android and wait until it is ready
   stop [--now]              stop Android. A game that is running is closed first, so that it can save, unless --now
   status                    whether Android is running (JSON)
@@ -48,10 +50,13 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
   list                      installed packages, asked of Android (JSON)
-  launch <package> [--no-network] [--windowed] [--keep-running]
+  launch <package> [--no-network] [--fullscreen] [--menu] [--keep-running]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
-  shortcut <package> [--no-network] [--windowed]
+                            The game is in a window; its maximise button makes it full screen.
+                            --fullscreen: so from the start. --menu: a menu over the game (pause, volume,
+                            screenshot, quit) with View+B, Shift+Esc or the title bar's button
+  shortcut <package> [--no-network] [--fullscreen] [--menu]
                             put the game, with its icon, on the desktop and in its menu
   shortcut --remove <package>
                             take it away again (uninstall does too)
@@ -135,7 +140,7 @@ fn run(args: &[String]) -> Result<i32> {
         },
         "start" => {
             let t0 = Instant::now();
-            start(&session, &paths, Some(!args.iter().any(|a| a == "--no-network")), args.iter().any(|a| a == "--windowed"))?;
+            start(&session, &paths, Some(!args.iter().any(|a| a == "--no-network")), Asked::of(args))?;
             container::log::info(&format!("Android ready in {} ms", t0.elapsed().as_millis()));
             Ok(0)
         }
@@ -191,7 +196,7 @@ fn run(args: &[String]) -> Result<i32> {
                 let path = std::path::Path::new(file);
                 open::tell(path, "");
                 let was_running = container::running(&paths).is_some();
-                let r = install(&session, &paths, &args[1..2]).and_then(|apps| launch(&session, &paths, &apps[0].package, true, false, was_running));
+                let r = install(&session, &paths, &args[1..2]).and_then(|apps| launch(&session, &paths, &apps[0].package, true, Asked::of(args), was_running));
                 if let Err(e) = &r {
                     open::tell(path, &format!("{e:#}"));
                     if !was_running {
@@ -217,7 +222,7 @@ fn run(args: &[String]) -> Result<i32> {
         "restore" => {
             let file = std::path::Path::new(args.get(1).context("restore which file?")?);
             let package = backup::package(file)?;
-            let a = start(&session, &paths, None, false)?;
+            let a = start(&session, &paths, None, Asked::default())?;
             a.install_backup(file)?;
             a.force_stop(&package)?;
             backup::put_back(&session, &paths, &package, file)?;
@@ -235,7 +240,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "apps" => {
             let apps = if args.iter().any(|a| a == "--refresh") {
-                start(&session, &paths, None, false)?.refresh_apps()?
+                start(&session, &paths, None, Asked::default())?.refresh_apps()?
             } else {
                 android::known_apps(&paths)?
             };
@@ -243,14 +248,14 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "uninstall" => {
-            let a = start(&session, &paths, None, false)?;
+            let a = start(&session, &paths, None, Asked::default())?;
             a.uninstall(args.get(1).context("uninstall which package?")?)?;
             a.refresh_apps()?;
             shortcut::remove(&session, &args[1]);
             Ok(0)
         }
         "list" => {
-            let a = start(&session, &paths, None, false)?;
+            let a = start(&session, &paths, None, Asked::default())?;
             println!("{}", serde_json::to_string_pretty(&a.list()?)?);
             Ok(0)
         }
@@ -261,7 +266,7 @@ fn run(args: &[String]) -> Result<i32> {
             let files = match options[..] {
                 ["--remove"] => shortcut::remove(&session, package),
                 _ => {
-                    if let Some(o) = options.iter().find(|o| !["--no-network", "--windowed"].contains(o)) {
+                    if let Some(o) = options.iter().find(|o| **o != "--no-network" && !show::OPTIONS.contains(o)) {
                         bail!("{o} is not an option of shortcut");
                     }
                     let apps = android::known_apps(&paths)?;
@@ -276,10 +281,9 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "launch" => {
             let pkg = args.get(1).context("launch which package?")?;
-            let windowed = args.iter().any(|a| a == "--windowed");
             let network = !args.iter().any(|a| a == "--no-network");
             let keep = args.iter().any(|a| a == "--keep-running");
-            launch(&session, &paths, pkg, network, windowed, keep)?;
+            launch(&session, &paths, pkg, network, Asked::of(args), keep)?;
             Ok(0)
         }
         "shell" => {
@@ -309,7 +313,7 @@ fn install(session: &Session, paths: &Paths, files: &[String]) -> Result<Vec<and
     if files.is_empty() {
         bail!("install what?");
     }
-    let a = start(session, paths, None, false)?;
+    let a = start(session, paths, None, Asked::default())?;
     // The clock is the computer's, so this tells which games are the new ones.
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     for f in files {
@@ -326,12 +330,13 @@ fn install(session: &Session, paths: &Paths, files: &[String]) -> Result<Vec<and
 }
 
 /// Runs a game until it ends. Android stops then, unless it was running before or is to be kept.
-fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, windowed: bool, keep: bool) -> Result<()> {
+fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, show: Asked, keep: bool) -> Result<()> {
     let was_running = container::running(paths).is_some();
     let t0 = Instant::now();
     ending::expect();
     let play = || -> Result<()> {
-        let a = start(session, paths, Some(network), windowed)?;
+        let a = start(session, paths, Some(network), show)?;
+        show.note(paths);
         ending::listen();
         let since = a.launch(pkg)?;
         container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
@@ -358,7 +363,7 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, windowed: 
 
 /// Starts Android if it is not running, and waits until it is ready. `network`: whether it must
 /// have one, or None when that doesn't matter.
-fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool) -> Result<android::Android> {
+fn start(session: &Session, paths: &Paths, network: Option<bool>, show: Asked) -> Result<android::Android> {
     let was = container::running(paths);
     if let (Some(s), Some(n)) = (&was, network) {
         if s.network != n {
@@ -367,7 +372,7 @@ fn start(session: &Session, paths: &Paths, network: Option<bool>, windowed: bool
     }
     let was = was.is_some();
     let boot = || {
-        container::start(session, paths, network.unwrap_or(true), windowed)?;
+        container::start(session, paths, network.unwrap_or(true), show.complete())?;
         let a = android::Android::attach(paths)?;
         // (at once when it is ready; another command may have only just started it)
         let t = a.wait_boot(Duration::from_secs(90))?;
