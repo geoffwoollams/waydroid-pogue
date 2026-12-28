@@ -89,7 +89,7 @@ mod tests {
     #[test]
     fn the_list_for_translators_is_whole() {
         let listed = parse(include_str!("../i18n/waydroid-pogue.pot"));
-        let sources = [include_str!("open.rs"), include_str!("window.rs"), include_str!("program.rs"), include_str!("download.rs"), include_str!("container.rs")].concat();
+        let sources = [include_str!("open.rs"), include_str!("window.rs"), include_str!("program.rs"), include_str!("onefile.rs"), include_str!("download.rs"), include_str!("container.rs")].concat();
         let mut used: Vec<String> = Vec::new();
         for call in ["text(\"", "with(\""] {
             let texts = sources.match_indices(call).filter(|(i, _)| !sources[..*i].ends_with(|c: char| c.is_alphanumeric() || "_.".contains(c))).map(|(i, _)| &sources[i + call.len()..]);

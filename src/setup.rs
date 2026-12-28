@@ -2,7 +2,7 @@
 //! already; where something is missing, `waydroid-pogue setup` adds it, once.
 
 use crate::paths::Session;
-use crate::{binder, gpu, sys, userns};
+use crate::{binder, gpu, onefile, sys, userns};
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -103,7 +103,7 @@ fn acl_allows(acl: &[u8], gid: u32) -> bool {
 /// Adds what is missing, for the player who asked through sudo or pkexec.
 pub fn run(session: &Session) -> Result<()> {
     if !sys::is_root() {
-        bail!("setup needs root: sudo waydroid-pogue setup");
+        bail!("setup needs root: {}", crate::program::setup_command());
     }
     if session.uid == 0 {
         bail!("run setup from the player's account, with sudo or pkexec");
@@ -121,7 +121,7 @@ pub fn run(session: &Session) -> Result<()> {
         println!("{}: spare user ids {range} (/etc/subuid, /etc/subgid)", session.user);
     }
     if userns::restricted() {
-        allow_user_namespaces()?;
+        allow_user_namespaces(session)?;
     }
     let gid = userns::Map::new(session)?.gid(EVERYBODY).context("group of Android's apps")?;
     // (all of them: an add-on added later may need one Android can't use yet)
@@ -160,21 +160,36 @@ fn range_end(line: &str) -> Option<u32> {
 
 /// An AppArmor profile that restricts nothing and allows user namespaces: what Ubuntu itself
 /// ships for browsers and other programs that need them.
-fn allow_user_namespaces() -> Result<()> {
-    let exe = std::env::current_exe()?;
-    let exe = exe.to_str().context("the program's path is not text")?;
+fn allow_user_namespaces(session: &Session) -> Result<()> {
+    let (own, installed) = (std::env::current_exe()?, crate::program::installed_at(session));
+    let mut programs = vec![];
+    // (the file it is installed from doesn't start Android itself)
+    let one = matches!(onefile::kind(&own)?, onefile::Kind::One { .. });
+    if !one {
+        programs.push((crate::program::NAME, own.clone()));
+    }
+    // (Pogue's and the player's own can both be here)
+    if one || (installed != own && installed.exists()) {
+        programs.push(("waydroid-pogue-installed", installed));
+    }
+    let file = "/etc/apparmor.d/waydroid-pogue";
+    write(file, &profiles(&programs)?)?;
+    command("apparmor_parser", &["-r", file])
+}
+
+fn profiles(programs: &[(&str, std::path::PathBuf)]) -> Result<String> {
+    let mut text = String::from("abi <abi/4.0>,\ninclude <tunables/global>\n");
+    for (name, exe) in programs {
+        text += &profile(name, exe.to_str().context("the program's path is not text")?)?;
+    }
+    Ok(text)
+}
+
+fn profile(name: &str, exe: &str) -> Result<String> {
     if exe.contains(|c: char| c.is_control() || "\"\\*?[]{}^@".contains(c)) {
         bail!("AppArmor can't name {exe}: install waydroid-pogue in a folder with a plainer name");
     }
-    let file = "/etc/apparmor.d/waydroid-pogue";
-    write(
-        file,
-        &format!(
-            "abi <abi/4.0>,\ninclude <tunables/global>\n\n\
-             profile waydroid-pogue \"{exe}\" flags=(unconfined) {{\n  userns,\n  include if exists <local/waydroid-pogue>\n}}\n"
-        ),
-    )?;
-    command("apparmor_parser", &["-r", file])
+    Ok(format!("\nprofile {name} \"{exe}\" flags=(unconfined) {{\n  userns,\n  include if exists <local/waydroid-pogue>\n}}\n"))
 }
 
 fn write(path: &str, text: &str) -> Result<()> {
@@ -204,6 +219,16 @@ mod tests {
         assert!(!acl_allows(&acl(6), 109998));
         assert!(!acl_allows(&acl(4), 109997));
         assert!(!acl_allows(&[], 109997));
+    }
+
+    #[test]
+    fn both_programs_may_use_user_namespaces() {
+        let both = [("waydroid-pogue", "/home/player/My files/waydroid-pogue".into()), ("waydroid-pogue-installed", "/home/player/.local/lib/waydroid-pogue/waydroid-pogue".into())];
+        let text = profiles(&both).unwrap();
+        assert_eq!((text.matches("abi <abi/4.0>").count(), text.matches("userns,").count()), (1, 2));
+        assert!(text.contains("profile waydroid-pogue \"/home/player/My files/waydroid-pogue\" flags"));
+        assert!(text.contains("profile waydroid-pogue-installed \"/home/player/.local/lib/waydroid-pogue/waydroid-pogue\" flags"));
+        assert!(profiles(&[("a", "/home/*/x".into())]).is_err());
     }
 
     #[test]

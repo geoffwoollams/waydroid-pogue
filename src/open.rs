@@ -176,6 +176,10 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     crate::launch(session, paths, &package, network, Asked::of(args), false)
 }
 
+pub fn how() -> String {
+    text("Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts.")
+}
+
 /// Asks for a file with the desktop's own window for that.
 fn choose(session: &Session) -> Option<PathBuf> {
     let kinds = "*.apk *.xapk *.apks *.apkm";
@@ -191,7 +195,7 @@ fn choose(session: &Session) -> Option<PathBuf> {
             return Some(PathBuf::from(said)).filter(|p| p.is_absolute());
         }
     }
-    let how = text("Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts.");
+    let how = how();
     if !(window::open("waydroid-pogue") && window::message(how.clone())) {
         tell(Path::new("waydroid-pogue"), &how);
     }

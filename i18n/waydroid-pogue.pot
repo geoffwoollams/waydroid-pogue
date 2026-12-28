@@ -26,7 +26,7 @@ msgid "Android isn't here yet. Write this in a terminal: waydroid-pogue install"
 msgstr ""
 
 #. A question, with the buttons Download and Cancel
-msgid "Android games need Android itself, which has to be downloaded once (about 540 MB)."
+msgid "Android games need Android itself, which has to be downloaded once (about 520 MB)."
 msgstr ""
 
 #. A button: download Android
@@ -107,4 +107,12 @@ msgstr ""
 
 #. What a click on waydroid-pogue in the menu of programs says where there is no window for choosing a file
 msgid "Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts."
+msgstr ""
+
+#. A question, with the buttons Install and Cancel, when the downloaded program itself is double-clicked
+msgid "Play Android games with a double click. waydroid-pogue is installed for you alone, and Android is downloaded (about 520 MB)."
+msgstr ""
+
+#. A button: install waydroid-pogue
+msgid "Install"
 msgstr ""

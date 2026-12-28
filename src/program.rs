@@ -4,12 +4,12 @@
 use crate::container::{self, log};
 use crate::paths::{ensure_dir, Paths, Session};
 use crate::texts::{text, with};
-use crate::{addon, download, open, setup, shortcut, window};
+use crate::{addon, download, onefile, open, setup, shortcut, sys, window};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const NAME: &str = "waydroid-pogue";
+pub const NAME: &str = "waydroid-pogue";
 /// What a release holds. Nothing else is taken from the folder it was unpacked in, which may be anyone's.
 const FILES: [&str; 8] = [NAME, "pasta", "nvidia", "icu70-arm", "licenses", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
 
@@ -21,8 +21,17 @@ struct Places {
 }
 
 fn places(session: &Session) -> Places {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).unwrap_or_else(|| session.home.clone());
+    // (for root, by way of sudo, it may be root's)
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute() && !sys::is_root()).unwrap_or_else(|| session.home.clone());
     Places { folder: home.join(".local/lib").join(NAME), command: home.join(".local/bin").join(NAME) }
+}
+
+/// Where the installed program is, or will be. Links on the way there are followed.
+pub fn installed_at(session: &Session) -> PathBuf {
+    let folder = places(session).folder;
+    let home = folder.ancestors().nth(3).unwrap();
+    let rest = folder.strip_prefix(home).unwrap();
+    folder.canonicalize().unwrap_or_else(|_| home.canonicalize().unwrap_or_else(|_| home.into()).join(rest)).join(NAME)
 }
 
 /// Whether this is the copy that was put in place.
@@ -37,28 +46,48 @@ pub fn setup_command() -> String {
     format!("sudo {} setup", word(&own.to_string_lossy()))
 }
 
-fn word(path: &str) -> String {
+pub fn word(path: &str) -> String {
     let plain = |c: char| c.is_alphanumeric() || "/._-+".contains(c);
     if path.chars().all(plain) { path.into() } else { format!("'{}'", path.replace('\'', "'\\''")) }
 }
 
-pub fn install(session: &Session, paths: &Paths) -> Result<i32> {
+/// `shown`: with a window that says how far it is.
+pub fn install(session: &Session, paths: &Paths, shown: bool) -> Result<i32> {
     if !is_installed(session) {
         let to = places(session);
         if container::running(paths).is_some() {
             bail!("Android is running: `waydroid-pogue stop` it first");
         }
         let own = std::env::current_exe()?;
-        put(own.parent().context("folder")?, &to)?;
+        match onefile::kind(&own)? {
+            onefile::Kind::One { program } => put(&to, |new| onefile::unpack(&own, program, new))?,
+            _ => put(&to, |new| copy_files(own.parent().context("folder")?, new))?,
+        }
         log::info(&format!("installed in {}", to.folder.display()));
         let new = to.folder.join(NAME);
         for f in shortcut::now_at(session, &own, &new) {
             log::info(&format!("{} starts the installed one now", f.display()));
         }
         // The rest is done by the copy: what it writes down leads to itself, and what a computer allows can go by its path.
-        let status = Command::new(new).arg("install").status().context("starting the installed waydroid-pogue")?;
+        let status = Command::new(new).arg("install").args(shown.then_some("--window")).status().context("starting the installed waydroid-pogue")?;
         return Ok(status.code().unwrap_or(1));
     }
+    if !shown || !window::open(NAME) {
+        return finish(session, paths);
+    }
+    let r = finish(session, paths);
+    if !window::closed() {
+        window::message(match &r {
+            Ok(_) if !setup::missing(session).is_empty() => setup_needed(),
+            Ok(_) => open::how(),
+            Err(e) => format!("{e:#}"),
+        });
+    }
+    window::done();
+    r
+}
+
+fn finish(session: &Session, paths: &Paths) -> Result<i32> {
     open::register(session)?;
     log::info("Android games open with a double click now, and waydroid-pogue is in the menu of programs");
     get(paths)?;
@@ -91,7 +120,7 @@ pub fn get(paths: &Paths) -> Result<()> {
 }
 
 /// Copies the program. The one that was there stays until the new one is whole.
-fn put(from: &Path, to: &Places) -> Result<()> {
+fn put(to: &Places, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     if to.folder.exists() && !to.folder.join(NAME).is_file() {
         bail!("{} is there already, and not from waydroid-pogue", to.folder.display());
     }
@@ -105,11 +134,9 @@ fn put(from: &Path, to: &Places) -> Result<()> {
         }
     }
     ensure_dir(&new)?;
-    for name in FILES {
-        let file = from.join(name);
-        if file.symlink_metadata().is_ok() {
-            copy(&file, &new.join(name)).with_context(|| format!("copying {}", file.display()))?;
-        }
+    if let Err(e) = fill(&new) {
+        let _ = std::fs::remove_dir_all(&new);
+        return Err(e);
     }
     if to.folder.exists() {
         std::fs::rename(&to.folder, &old)?;
@@ -121,6 +148,17 @@ fn put(from: &Path, to: &Places) -> Result<()> {
     if to.command.symlink_metadata().is_err() {
         ensure_dir(to.command.parent().unwrap())?;
         std::os::unix::fs::symlink(to.folder.join(NAME), &to.command).with_context(|| format!("making {}", to.command.display()))?;
+    }
+    Ok(())
+}
+
+/// The release's files out of the folder it was unpacked in.
+fn copy_files(from: &Path, to: &Path) -> Result<()> {
+    for name in FILES {
+        let file = from.join(name);
+        if file.symlink_metadata().is_ok() {
+            copy(&file, &to.join(name)).with_context(|| format!("copying {}", file.display()))?;
+        }
     }
     Ok(())
 }
@@ -203,10 +241,14 @@ fn remove_games(session: &Session, paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+fn setup_needed() -> String {
+    with("This computer has to be set up for Android first, once. Write this in a terminal:\n{command}", &[("command", &setup_command())])
+}
+
 /// Before a game is opened: asks whether Android may be downloaded, if it isn't here. False: the player would rather not.
 pub fn ready(session: &Session, paths: &Paths, desktop: bool) -> Result<bool> {
     if !setup::missing(session).is_empty() {
-        bail!(with("This computer has to be set up for Android first, once. Write this in a terminal:\n{command}", &[("command", &setup_command())]));
+        bail!(setup_needed());
     }
     if ["system.img", "vendor.img"].iter().all(|i| paths.images().join(i).exists() || container::unpacked(paths, &paths.images().join(i))) {
         return Ok(true);
@@ -214,7 +256,7 @@ pub fn ready(session: &Session, paths: &Paths, desktop: bool) -> Result<bool> {
     if !desktop || !window::open(NAME) {
         bail!(text("Android isn't here yet. Write this in a terminal: waydroid-pogue install"));
     }
-    if !window::question(text("Android games need Android itself, which has to be downloaded once (about 540 MB)."), text("Download")) {
+    if !window::question(text("Android games need Android itself, which has to be downloaded once (about 520 MB)."), text("Download")) {
         return Ok(false);
     }
     get(paths)?;
@@ -235,23 +277,27 @@ mod tests {
             std::fs::write(from.join(f), t).unwrap();
         }
         std::os::unix::fs::symlink("a.so", from.join("nvidia/root/lib/b.so")).unwrap();
-        put(&from, &to).unwrap();
+        put(&to, |new| copy_files(&from, new)).unwrap();
         let read = |f: &str| std::fs::read_to_string(to.folder.join(f)).ok();
         assert_eq!((read(NAME), read("nvidia/root/lib/b.so"), read("holiday.jpg")), (Some("1".into()), Some("a".into()), None));
         assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "1");
         std::fs::write(from.join(NAME), "2").unwrap();
         std::fs::remove_file(from.join("pasta")).unwrap();
-        put(&from, &to).unwrap();
+        put(&to, |new| copy_files(&from, new)).unwrap();
         assert_eq!((std::fs::read_to_string(&to.command).unwrap().as_str(), read("pasta")), ("2", None));
+        assert_eq!(std::fs::read_dir(dir.join("lib")).unwrap().count(), 1);
+        // one that isn't whole changes nothing
+        assert!(put(&to, |new| std::fs::write(new.join(NAME), "3").map_err(Into::into).and_then(|_| bail!("damaged"))).is_err());
+        assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "2");
         assert_eq!(std::fs::read_dir(dir.join("lib")).unwrap().count(), 1);
         // somebody else's are left alone
         std::fs::remove_file(&to.command).unwrap();
         std::fs::write(&to.command, "other").unwrap();
-        assert!(put(&from, &to).is_err());
+        assert!(put(&to, |new| copy_files(&from, new)).is_err());
         assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "other");
         std::fs::remove_file(&to.command).unwrap();
         std::fs::remove_file(to.folder.join(NAME)).unwrap();
-        assert!(put(&from, &to).is_err());
+        assert!(put(&to, |new| copy_files(&from, new)).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

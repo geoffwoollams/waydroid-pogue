@@ -60,14 +60,14 @@ list() {
   mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 }
 # The runtime holds the list, for its own `download`; its own lines, which can't be in there yet, come after.
-rm -f "$out"/waydroid-pogue-*.tar.xz
+rm -f "$out"/waydroid-pogue-*.tar.xz "$out"/waydroid-pogue "$out"/waydroid-pogue-aarch64
 list
 
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
 [ -z "$arm_vendor" ] || "$repo/scripts/build-arm64.sh" "$work/arm64"
 
-bundle() { # ARCHITECTURE RUNTIME PASTA
+bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
   local d="$work/runtime-$1"
   mkdir "$d"
   cp "$2" "$d/waydroid-pogue"
@@ -82,9 +82,20 @@ bundle() { # ARCHITECTURE RUNTIME PASTA
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"
   tar -C "$d" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-$1.tar.xz" .
+  # the same in one file, for playing without Pogue
+  "$repo/scripts/onefile.py" "$d" "$out/$4"
+  if [ "$1" = "$(uname -m)" ]; then
+    mkdir "$work/unpacked"
+    "$out/$4" __unpack "$work/unpacked"
+    diff -r "$d" "$work/unpacked"
+    "$out/$4" help 2> "$work/help.txt"
+    grep -q '^usage: waydroid-pogue' "$work/help.txt"
+    "$out/$4" licenses > "$work/licenses.txt"
+    grep -q 'pasta-GPL-2.0-or-later.txt ====$' "$work/licenses.txt"
+  fi
 }
-bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt"
-[ -z "$arm_vendor" ] || bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta"
+bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt" waydroid-pogue
+[ -z "$arm_vendor" ] || bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta" waydroid-pogue-aarch64
 list
 (cd "$out" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
 ls -la "$out"

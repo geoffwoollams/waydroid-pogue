@@ -14,6 +14,7 @@ mod erofs;
 mod gpu;
 mod menu;
 mod notify;
+mod onefile;
 mod open;
 mod pads;
 mod paths;
@@ -73,6 +74,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   open --register           have a double click on such files do that (--unregister: no longer)
   backup <package> [file]   the game and its saves in one ZIP file
   restore <file>            install the game from such a file, with the saves in it in place of those here
+  licenses                  the licences of waydroid-pogue and everything that comes with it
   report [file]             a text file about this computer and the last start, for asking for help
   shell [command...]        a shell inside Android
   logcat [args...]          Android's log
@@ -99,6 +101,12 @@ fn main() {
     }
 }
 
+fn here() -> Result<(Session, Paths)> {
+    let session = Session::detect()?;
+    let paths = Paths::new(&session);
+    Ok((session, paths))
+}
+
 fn run(args: &[String]) -> Result<i32> {
     let cmd = args.first().map(String::as_str).unwrap_or("help");
     if cmd == "__nsexec" {
@@ -114,11 +122,13 @@ fn run(args: &[String]) -> Result<i32> {
     if cmd == "__userns-in" {
         return userns::in_main(&args[1..]);
     }
-    if sys::is_root() && !matches!(cmd, "setup" | "help" | "--help") {
+    if let Some(code) = onefile::before(args)? {
+        return Ok(code);
+    }
+    if sys::is_root() && !matches!(cmd, "setup" | "help" | "--help" | "licenses") {
         bail!("run this as the player, not as root: only setup needs it");
     }
-    let session = Session::detect()?;
-    let paths = Paths::new(&session);
+    let (session, paths) = here()?;
     match cmd {
         "check" => {
             println!("{}", serde_json::to_string_pretty(&check(&session, &paths))?);
@@ -180,7 +190,11 @@ fn run(args: &[String]) -> Result<i32> {
             println!("{}", serde_json::json!({ "running": s.is_some(), "ready": booted, "pid": s.map(|s| s.pid) }));
             Ok(0)
         }
-        "install" if args.len() == 1 => program::install(&session, &paths),
+        "install" if args[1..].iter().all(|a| a == "--window") => program::install(&session, &paths, args.len() > 1),
+        "licenses" => {
+            onefile::licenses()?;
+            Ok(0)
+        }
         "install" => {
             println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..], true, None)?)?);
             Ok(0)
