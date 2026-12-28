@@ -26,8 +26,8 @@ typedef struct PogueOverlay PogueOverlay;
 /* What it does when a controller is lost. */
 enum {
     POGUE_OVERLAY_DISCONNECT_NOTHING = 0,
-    POGUE_OVERLAY_DISCONNECT_OPEN = 1,       /* opens the menu; the game runs on */
-    POGUE_OVERLAY_DISCONNECT_PAUSE = 2       /* opens the menu and pauses */
+    POGUE_OVERLAY_DISCONNECT_OPEN = 1,       /* opens the menu, which pauses the game unless `pause` is off */
+    POGUE_OVERLAY_DISCONNECT_PAUSE = 2       /* opens the menu and always pauses */
 };
 
 enum {

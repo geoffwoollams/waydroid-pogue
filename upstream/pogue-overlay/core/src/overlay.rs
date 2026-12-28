@@ -1319,7 +1319,7 @@ impl Overlay {
         self.pads_lost_at = None;
         self.pads_steady = count;
         if self.settings.disconnect != Disconnect::Nothing && !self.has_input() {
-            self.open_menu(self.settings.disconnect == Disconnect::OpenAndPause);
+            self.open_menu(self.settings.pause || self.settings.disconnect == Disconnect::OpenAndPause);
             self.set_note(Note::Disconnected);
         }
     }
@@ -1743,12 +1743,18 @@ mod tests {
         assert!(!h.o.has_input(), "it came back");
         h.o.pad_removed(4);
         h.run(1600);
-        assert_eq!(h.actions(), [Action::MenuOpened]);
+        assert_eq!(h.actions(), [Action::MenuOpened, Action::SetPaused(true)]);
         assert_eq!(h.status_note(), Some(Note::Disconnected));
         h.o.pad(5, 0, 0, 0);
         assert_eq!(h.status_note(), None);
-        for (setting, expect) in [(Disconnect::Nothing, vec![]), (Disconnect::OpenAndPause, vec![Action::MenuOpened, Action::SetPaused(true)])] {
-            let mut h = host_with(|s| s.disconnect = setting);
+        // it pauses as the menu does when the player opens it
+        let paused = vec![Action::MenuOpened, Action::SetPaused(true)];
+        for (setting, pause, expect) in [
+            (Disconnect::Nothing, true, vec![]),
+            (Disconnect::Open, false, vec![Action::MenuOpened]),
+            (Disconnect::OpenAndPause, false, paused),
+        ] {
+            let mut h = host_with(|s| (s.disconnect, s.pause) = (setting, pause));
             h.o.pad(0, 0, 0, 0);
             h.run(3100);
             h.o.pad_removed(0);

@@ -17,7 +17,7 @@ esac
 if [ "$1" = --alone ]; then
   shift; ip link set lo up
   mount -t tmpfs -o mode=1777 none /tmp/.X11-unix && mount -t tmpfs none /dev/input || exit 125
-  for each in /dev/hidraw*; do [ ! -e "$each" ] || mount --bind /dev/null "$each" || exit 125; done
+  for each in /dev/hidraw*; do [ ! -e "$each" ] || { mount --bind /dev/null "$each" && mount -o remount,bind,nodev "$each"; } || exit 125; done
 elif ! contained; then
   mkdir -p -m 1777 /tmp/.X11-unix
   unshare --map-current-user --keep-caps -m -n true || { echo "no namespace of its own for the hidden desktop" >&2; exit 125; }
