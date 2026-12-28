@@ -1,0 +1,119 @@
+msgid ""
+msgstr ""
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: ar\n"
+"Plural-Forms: nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 : n%100>=11 && n%100<=99 ? 4 : 5);\n"
+
+#. The window that a double click on a game opens, before anything else is known
+msgid "One moment…"
+msgstr "لحظة من فضلك…"
+
+#. A button: don't download Android
+msgid "Cancel"
+msgstr "إلغاء"
+
+#. A button that closes a message
+msgid "Close"
+msgstr "إغلاق"
+
+#. {command} is a line to type, such as sudo /path/waydroid-pogue setup
+msgid "This computer has to be set up for Android first, once. Write this in a terminal:\n{command}"
+msgstr "يجب أولاً إعداد هذا الكمبيوتر لنظام Android، مرة واحدة فقط. يُكتب ما يلي في الطرفية:\n{command}"
+
+#. The end is a line to type
+msgid "Android isn't here yet. Write this in a terminal: waydroid-pogue install"
+msgstr "نظام Android غير موجود هنا بعد. يُكتب ما يلي في الطرفية: waydroid-pogue install"
+
+#. A question, with the buttons Download and Cancel
+msgid "Android games need Android itself, which has to be downloaded once (about 520 MB)."
+msgstr "تحتاج ألعاب Android إلى نظام Android نفسه، ويجب تنزيله مرة واحدة (نحو 520 MB)."
+
+#. A button: download Android
+msgid "Download"
+msgstr "تنزيل"
+
+#. Being done, with a bar that fills
+msgid "Downloading Android…"
+msgstr "جارٍ تنزيل Android…"
+
+#. Being done, with a bar that fills: the ARM translator
+msgid "Downloading what runs games made for ARM phones…"
+msgstr "جارٍ تنزيل ما يشغّل الألعاب المصممة لهواتف ARM…"
+
+#. Being done
+msgid "Unpacking Android…"
+msgstr "جارٍ فك Android…"
+
+#. Being done, the first time a game is started
+msgid "Getting Android ready. This is only needed once…"
+msgstr "جارٍ تجهيز Android. لا يلزم ذلك إلا مرة واحدة…"
+
+#. Being done, with a bar that fills
+msgid "Installing the game…"
+msgstr "جارٍ تثبيت اللعبة…"
+
+#. Being done, with a bar that fills
+msgid "Updating the game. Its saves stay…"
+msgstr "جارٍ تحديث اللعبة. تبقى ملفات حفظها…"
+
+#. Being done. {game} is a game's name
+msgid "Starting {game}…"
+msgstr "جارٍ بدء {game}…"
+
+#. A message on the desktop when an older file is opened
+msgid "A newer version of {game} is installed: that one starts."
+msgstr "يوجد إصدار أحدث مثبت من {game}: سيبدأ ذلك الإصدار."
+
+#. Why the file wasn't opened
+msgid "This file isn't signed, so Android can't tell whether it belongs to the game that is installed. Nothing was changed."
+msgstr "هذا الملف غير موقّع، لذا لا يستطيع Android معرفة ما إذا كان تابعاً للعبة المثبتة. لم يتغير شيء."
+
+#. Why the file wasn't opened. {remove} and {backup} are lines to type, such as waydroid-pogue uninstall com.example.game
+msgid "This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal:\n{remove}\n\nTo keep a copy of it before that:\n{backup}"
+msgstr "هذه اللعبة مثبتة بالفعل من مصدر آخر: توقيع الملف مختلف، لذا لا يمكنه تحديث اللعبة المثبتة. لم يتغير شيء.\n\nللعب اللعبة التي في هذا الملف، يجب أولاً إزالة المثبتة، ومعها ملفات حفظها، في الطرفية:\n{remove}\n\nوللاحتفاظ بنسخة منها قبل ذلك:\n{backup}"
+
+#. Why the game wasn't installed. The end is a line to type
+msgid "This game isn't made for this kind of processor. If it is for ARM phones, write this in a terminal and open it again: waydroid-pogue download arm"
+msgstr "هذه اللعبة غير مصممة لهذا النوع من المعالجات. إذا كانت لهواتف ARM، يُكتب ما يلي في الطرفية ثم تُفتح اللعبة من جديد: waydroid-pogue download arm"
+
+#. Why the game wasn't installed
+msgid "This game needs a newer Android than Android 13."
+msgstr "تحتاج هذه اللعبة إلى إصدار أحدث من Android 13."
+
+#. Why the game wasn't installed
+msgid "This file is only a part of the game: use its .xapk, .apks or .apkm file."
+msgstr "هذا الملف ليس سوى جزء من اللعبة: يجب استخدام ملفها .xapk أو .apks أو .apkm."
+
+#. Why the game wasn't installed
+msgid "There isn't enough room on the disk."
+msgstr "لا توجد مساحة كافية على القرص."
+
+#. Why the game wasn't installed
+msgid "The file is damaged, or isn't an Android game."
+msgstr "الملف تالف، أو ليس لعبة Android."
+
+#. Why the game ended
+msgid "The game crashed."
+msgstr "تعطلت اللعبة."
+
+#. {file} is a file's path
+msgid "{file} isn't there."
+msgstr "الملف {file} غير موجود."
+
+#. The title of the desktop's window for choosing a file
+msgid "Choose an Android game"
+msgstr "اختيار لعبة Android"
+
+#. What a click on waydroid-pogue in the menu of programs says where there is no window for choosing a file
+msgid "Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts."
+msgstr "يكفي النقر المزدوج على لعبة Android (.apk أو .xapk أو .apks أو .apkm) في مكان ملفاتك لتبدأ."
+
+#. A question, with the buttons Install and Cancel, when the downloaded program itself is double-clicked
+msgid "Play Android games with a double click. waydroid-pogue is installed for you alone, and Android is downloaded (about 520 MB)."
+msgstr "لعب ألعاب Android بنقرة مزدوجة. سيُثبّت waydroid-pogue لك وحدك، وسيُنزّل Android (نحو 520 MB)."
+
+#. A button: install waydroid-pogue
+msgid "Install"
+msgstr "تثبيت"

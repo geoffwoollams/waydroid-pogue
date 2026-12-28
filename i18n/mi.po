@@ -1,0 +1,117 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: mi\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. The window that a double click on a game opens, before anything else is known
+msgid "One moment…"
+msgstr "Taihoa ake…"
+
+#. A button: don't download Android
+msgid "Cancel"
+msgstr "Whakakore"
+
+#. A button that closes a message
+msgid "Close"
+msgstr "Kati"
+
+#. {command} is a line to type, such as sudo /path/waydroid-pogue setup
+msgid "This computer has to be set up for Android first, once. Write this in a terminal:\n{command}"
+msgstr "Me mātua whakarite tēnei rorohiko mō Android, kia kotahi noa te wā. Tuhia tēnei ki tētahi matapihi whakahau:\n{command}"
+
+#. The end is a line to type
+msgid "Android isn't here yet. Write this in a terminal: waydroid-pogue install"
+msgstr "Kāore anō a Android i konei. Tuhia tēnei ki tētahi matapihi whakahau: waydroid-pogue install"
+
+#. A question, with the buttons Download and Cancel
+msgid "Android games need Android itself, which has to be downloaded once (about 520 MB)."
+msgstr "E hiahiatia ana a Android anō mō ngā kēmu Android, me tikiake kia kotahi noa te wā (tata ki te 520 MB)."
+
+#. A button: download Android
+msgid "Download"
+msgstr "Tikiake"
+
+#. Being done, with a bar that fills
+msgid "Downloading Android…"
+msgstr "E tikiake ana i a Android…"
+
+#. Being done, with a bar that fills: the ARM translator
+msgid "Downloading what runs games made for ARM phones…"
+msgstr "E tikiake ana i ngā mea hei whakahaere i ngā kēmu i hangaia mō ngā waea ARM…"
+
+#. Being done
+msgid "Unpacking Android…"
+msgstr "E wetewete ana i a Android…"
+
+#. Being done, the first time a game is started
+msgid "Getting Android ready. This is only needed once…"
+msgstr "E whakarite ana i a Android. Kia kotahi noa te wā e hiahiatia ana tēnei…"
+
+#. Being done, with a bar that fills
+msgid "Installing the game…"
+msgstr "E tāuta ana i te kēmu…"
+
+#. Being done, with a bar that fills
+msgid "Updating the game. Its saves stay…"
+msgstr "E whakahou ana i te kēmu. Ka noho tonu ōna tiakinga…"
+
+#. Being done. {game} is a game's name
+msgid "Starting {game}…"
+msgstr "E whakarewa ana i a {game}…"
+
+#. A message on the desktop when an older file is opened
+msgid "A newer version of {game} is installed: that one starts."
+msgstr "Kua tāutahia he putanga hou ake o {game}: ko tērā ka tīmata."
+
+#. Why the file wasn't opened
+msgid "This file isn't signed, so Android can't tell whether it belongs to the game that is installed. Nothing was changed."
+msgstr "Kāore tēnei kōnae i hainatia, nō reira kāore e taea e Android te mōhio mēnā nō te kēmu kua tāutahia. Kāore he mea i whakarerekētia."
+
+#. Why the file wasn't opened. {remove} and {backup} are lines to type, such as waydroid-pogue uninstall com.example.game
+msgid "This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal:\n{remove}\n\nTo keep a copy of it before that:\n{backup}"
+msgstr "Kua tāutahia kētia tēnei kēmu, nā tētahi atu: he rerekē te haina o te kōnae, nō reira kāore e taea e ia te whakahou i tērā. Kāore he mea i whakarerekētia.\n\nKia tākaro ai koe i te kēmu o tēnei kōnae, tangohia i te tuatahi te kēmu kua tāutahia, me ōna tiakinga hoki, i tētahi matapihi whakahau:\n{remove}\n\nHei pupuri i tētahi tārua ōna i mua i tērā:\n{backup}"
+
+#. Why the game wasn't installed. The end is a line to type
+msgid "This game isn't made for this kind of processor. If it is for ARM phones, write this in a terminal and open it again: waydroid-pogue download arm"
+msgstr "Kāore tēnei kēmu i hangaia mō tēnei momo pūtukatuka. Mēnā mō ngā waea ARM, tuhia tēnei ki tētahi matapihi whakahau, ka huaki anō ai i te kēmu: waydroid-pogue download arm"
+
+#. Why the game wasn't installed
+msgid "This game needs a newer Android than Android 13."
+msgstr "Me hou ake a Android i a Android 13 mō tēnei kēmu."
+
+#. Why the game wasn't installed
+msgid "This file is only a part of the game: use its .xapk, .apks or .apkm file."
+msgstr "He wāhanga noa iho tēnei kōnae o te kēmu: whakamahia tōna kōnae .xapk, .apks, .apkm rānei."
+
+#. Why the game wasn't installed
+msgid "There isn't enough room on the disk."
+msgstr "Kāore i te rawaka te wāhi wātea i te kōpae."
+
+#. Why the game wasn't installed
+msgid "The file is damaged, or isn't an Android game."
+msgstr "He pakaru te kōnae, ehara rānei i te kēmu Android."
+
+#. Why the game ended
+msgid "The game crashed."
+msgstr "I hinga te kēmu."
+
+#. {file} is a file's path
+msgid "{file} isn't there."
+msgstr "Kāore te kōnae {file} i reira."
+
+#. The title of the desktop's window for choosing a file
+msgid "Choose an Android game"
+msgstr "Kōwhiria he kēmu Android"
+
+#. What a click on waydroid-pogue in the menu of programs says where there is no window for choosing a file
+msgid "Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts."
+msgstr "Pāwhiria-ruatia tētahi kēmu Android (.apk, .xapk, .apks, .apkm rānei) i te wāhi kei reira āu kōnae, ā, ka tīmata."
+
+#. A question, with the buttons Install and Cancel, when the downloaded program itself is double-clicked
+msgid "Play Android games with a double click. waydroid-pogue is installed for you alone, and Android is downloaded (about 520 MB)."
+msgstr "Tākarohia ngā kēmu Android mā te pāwhiri-rua. Ka tāutahia a waydroid-pogue mōu anake, ā, ka tikiakehia a Android (tata ki te 520 MB)."
+
+#. A button: install waydroid-pogue
+msgid "Install"
+msgstr "Tāuta"

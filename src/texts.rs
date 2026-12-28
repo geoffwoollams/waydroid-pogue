@@ -5,8 +5,29 @@ use pogue_overlay::i18n::{from_environment, Language};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-/// The languages there are, as pogue-overlay calls them: ("de", include_str!("../i18n/de.po"))
-const TRANSLATED: &[(&str, &str)] = &[];
+/// The languages there are, as pogue-overlay calls them.
+const TRANSLATED: &[(&str, &str)] = &[
+    ("ar", include_str!("../i18n/ar.po")),
+    ("de", include_str!("../i18n/de.po")),
+    ("en-x-pirate", include_str!("../i18n/en-x-pirate.po")),
+    ("es", include_str!("../i18n/es.po")),
+    ("fr", include_str!("../i18n/fr.po")),
+    ("hi", include_str!("../i18n/hi.po")),
+    ("id", include_str!("../i18n/id.po")),
+    ("it", include_str!("../i18n/it.po")),
+    ("ja", include_str!("../i18n/ja.po")),
+    ("ko", include_str!("../i18n/ko.po")),
+    ("mi", include_str!("../i18n/mi.po")),
+    ("pl", include_str!("../i18n/pl.po")),
+    ("pt-BR", include_str!("../i18n/pt-BR.po")),
+    ("ru", include_str!("../i18n/ru.po")),
+    ("th", include_str!("../i18n/th.po")),
+    ("tr", include_str!("../i18n/tr.po")),
+    ("uk", include_str!("../i18n/uk.po")),
+    ("vi", include_str!("../i18n/vi.po")),
+    ("zh-CN", include_str!("../i18n/zh-CN.po")),
+    ("zh-TW", include_str!("../i18n/zh-TW.po")),
+];
 
 struct Texts {
     language: &'static Language,
