@@ -220,7 +220,7 @@
  * @seq_from_tap:	next sequence for packets from tap/guest (expected)
  * @seq_ack_to_tap:	last ACK number sent to tap/guest
  *
- * @seq_init_from_tap:	initial sequence number from tap/guest
+ * @seq_init_from_tap:	guest sequence base for bytes acknowledged by the peer
  * @seq_init_to_tap:	initial sequence number from tap/guest
  *
  * @wnd_from_tap:	last window size received from tap, never scaled
@@ -755,10 +755,12 @@ static void tcp_rtt_dst_check(const struct tcp_tap_conn *conn,
 			      const struct tcp_info_linux *tinfo)
 {
 	const struct flowside *tapside = TAPFLOW(conn);
+	char buf[INANY_ADDRSTRLEN];
 	int i, hole = -1;
 
 	if (!min_rtt_cap ||
-	    (int)tinfo->tcpi_min_rtt > LOW_RTT_THRESHOLD)
+	    (int)tinfo->tcpi_min_rtt > LOW_RTT_THRESHOLD ||
+	    tinfo->tcpi_min_rtt == ~0U /* not measured yet */)
 		return;
 
 	for (i = 0; i < LOW_RTT_TABLE_SIZE; i++) {
@@ -773,6 +775,10 @@ static void tcp_rtt_dst_check(const struct tcp_tap_conn *conn,
 	 */
 	if (hole == -1)
 		return;
+
+	flow_dbg(conn, "Adding %s to low RTT table, minimum RTT: %u us",
+		 inany_ntop(&tapside->oaddr, buf, sizeof(buf)),
+		 tinfo->tcpi_min_rtt);
 
 	low_rtt_dst[hole++] = tapside->oaddr;
 	if (hole == LOW_RTT_TABLE_SIZE)
@@ -812,6 +818,22 @@ static void tcp_sock_set_nodelay(int s)
 
 	if (setsockopt(s, SOL_TCP, TCP_NODELAY, &((int){ 1 }), sizeof(int)))
 		debug("TCP: failed to set TCP_NODELAY on socket %i", s);
+}
+
+/**
+ * tcp_sock_set_notsent_lowat() - Disable the unsent data limit for tap flows
+ * @s:		Socket for the non-tap side of the connection
+ */
+static void tcp_sock_set_notsent_lowat(int s)
+{
+	unsigned int lowat = UINT_MAX;
+
+	/* Our advertised window accounts for send buffer space, but a lower
+	 * tcp_notsent_lowat can cause short writes even with space left.
+	 * We don't buffer the remainder, so the peer has to retransmit it.
+	 */
+	if (setsockopt(s, SOL_TCP, TCP_NOTSENT_LOWAT, &lowat, sizeof(lowat)))
+		debug("TCP: failed to set TCP_NOTSENT_LOWAT on socket %i", s);
 }
 
 /**
@@ -1454,7 +1476,8 @@ void tcp_rst_do(const struct ctx *c, struct tcp_tap_conn *conn,
 		return;
 
 	/* Send RST on tap */
-	tcp_send_flag(c, conn, RST, now);
+	if (tcp_send_flag(c, conn, RST, now))
+		flow_dbg(conn, "Failed to send RST to tap");
 
 	tcp_sock_rst(c, conn, now);
 }
@@ -1489,7 +1512,10 @@ static bool tcp_tap_window_update(const struct ctx *c,
 				  struct tcp_tap_conn *conn, unsigned wnd,
 				  const struct timespec *now)
 {
-	wnd = MIN(MAX_WINDOW, wnd << conn->ws_from_tap);
+	/* SEQ_*() only handles sequence differences strictly less than
+	 * MAX_WINDOW, so clamp to MAX_WINDOW - 1.
+	 */
+	wnd = MIN(MAX_WINDOW - 1, wnd << conn->ws_from_tap);
 
 	/* Work-around for bug introduced in peer kernel code, commit
 	 * e2142825c120 ("net: tcp: send zero-window ACK when no memory"): don't
@@ -1756,6 +1782,7 @@ static void tcp_conn_from_tap(const struct ctx *c, sa_family_t af,
 	}
 
 	conn->sock = s;
+	tcp_sock_set_notsent_lowat(s);
 	conn->timer = -1;
 	flow_epollid_set(&conn->f, EPOLLFD_ID_DEFAULT);
 	if (flow_epoll_set(&conn->f, EPOLL_CTL_ADD, 0, s, TGTSIDE) < 0) {
@@ -1927,7 +1954,7 @@ static ssize_t tcp_packet_data_len(const struct tcphdr *th, size_t l4len)
  *
  * #syscalls sendmsg
  *
- * Return: count of consumed packets
+ * Return: count of consumed packets, -1 on unrecoverable connection error
  */
 static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 			     const struct pool *p, int idx,
@@ -1938,6 +1965,7 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 	uint32_t max_ack_seq = conn->seq_ack_from_tap;
 	uint32_t seq_from_tap = conn->seq_from_tap;
 	struct msghdr mh = { .msg_iov = tcp_iov };
+	bool old_data = false;
 	size_t len;
 	ssize_t n;
 
@@ -1946,7 +1974,8 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 
 	assert(conn->events & ESTABLISHED);
 
-	for (i = idx, iov_i = 0; i < (int)p->count; i++) {
+	for (i = idx, iov_i = 0; i < (int)p->count;
+	     i = (i == -1) ? 0 : packet_next(p, i)) {
 		uint32_t seq, seq_offset, ack_seq;
 		struct tcphdr th_storage;
 		const struct tcphdr *th;
@@ -1969,7 +1998,7 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 
 		if (th->rst) {
 			tcp_sock_rst(c, conn, now);
-			return 1;
+			return packet_next(p, i) - i;
 		}
 
 		len -= off;
@@ -1990,10 +2019,10 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 				       &((int){ 1 }), sizeof(int)))
 				flow_trace(conn, "failed to set SO_KEEPALIVE");
 
-			if (p->count == 1) {
+			if (packet_next(p, i) == p->count) {
 				tcp_tap_window_update(c, conn,
 						      ntohs(th->window), now);
-				return 1;
+				return packet_next(p, i) - i;
 			}
 
 			continue;
@@ -2050,8 +2079,15 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 		 *          ^ seq
 		 *    (seq_from_tap < seq)
 		 */
-		if (SEQ_GE(seq_from_tap, seq) && SEQ_LE(seq + len, seq_from_tap))
+		if (SEQ_GE(seq_from_tap, seq) &&
+		    SEQ_LE(seq + len, seq_from_tap)) {
+			/* Data we already have: the guest didn't see our ACK
+			 * for it, and might never send anything else, so reply
+			 * with one in any case (RFC 9293, 3.10.7.4).
+			 */
+			old_data = true;
 			continue;
+		}
 
 		if (SEQ_LT(seq_from_tap, seq)) {
 			if (keep == -1)
@@ -2082,7 +2118,9 @@ static int tcp_data_from_tap(const struct ctx *c, struct tcp_tap_conn *conn,
 
 	tcp_tap_window_update(c, conn, max_ack_seq_wnd, now);
 
-	if (retr) {
+	if (retr && !conn->retries) {
+		conn->retries++;
+
 		flow_trace(conn,
 			   "fast re-transmit, ACK: %u, previous sequence: %u",
 			   conn->seq_ack_from_tap, conn->seq_to_tap);
@@ -2160,12 +2198,12 @@ out:
 	    conn->seq_ack_from_tap == conn->seq_to_tap)
 		conn_event(c, conn, TAP_FIN_ACKED, now);
 
-	if (fin && !partial_send) {
+	if (fin) {
 		conn->seq_from_tap++;
 
 		conn_event(c, conn, TAP_FIN_RCVD, now);
 	} else {
-		if (tcp_send_flag(c, conn, ACK_IF_NEEDED, now))
+		if (tcp_send_flag(c, conn, old_data ? ACK : ACK_IF_NEEDED, now))
 			return -1;
 	}
 
@@ -2302,9 +2340,10 @@ static void tcp_rst_no_conn(const struct ctx *c, int af,
  *
  * Return: count of consumed packets
  */
-int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
-		    const void *saddr, const void *daddr, uint32_t flow_lbl,
-		    const struct pool *p, int idx, const struct timespec *now)
+unsigned int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+			     const void *saddr, const void *daddr,
+			     uint32_t flow_lbl, const struct pool *p, int idx,
+			     const struct timespec *now)
 {
 	struct tcp_tap_conn *conn;
 	struct tcphdr th_storage;
@@ -2321,13 +2360,13 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 	(void)pif;
 
 	if (!packet_get(p, idx, &data))
-		return 1;
+		return packet_next(p, idx) - idx;
 
 	l4len = iov_tail_size(&data);
 
 	th = IOV_REMOVE_HEADER(&data, th_storage);
 	if (!th)
-		return 1;
+		return packet_next(p, idx) - idx;
 
 	optlen = th->doff * 4UL - sizeof(*th);
 	/* Static checkers might fail to see this: */
@@ -2345,7 +2384,7 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 					  opts, optlen, now);
 		else
 			tcp_rst_no_conn(c, af, saddr, daddr, flow_lbl, th, l4len);
-		return 1;
+		return packet_next(p, idx) - idx;
 	}
 
 	assert(flow->f.type == FLOW_TCP);
@@ -2356,7 +2395,7 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 
 	if (th->rst) {
 		tcp_sock_rst(c, conn, now);
-		return 1;
+		return packet_next(p, idx) - idx;
 	}
 
 	conn->inactive = false;
@@ -2370,7 +2409,7 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 		if (th->syn && th->ack && !th->fin) {
 			tcp_conn_from_sock_finish(c, conn, th, opts, optlen,
 						  now);
-			return 1;
+			return packet_next(p, idx) - idx;
 		}
 
 		goto reset;
@@ -2378,54 +2417,49 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 
 	/* Establishing connection from tap */
 	if (conn->events & TAP_SYN_RCVD) {
+		/* SYN retry: ignore and keep waiting */
 		if (th->syn && !th->ack && !th->fin)
-			return 1;	/* SYN retry: ignore and keep waiting */
+			return packet_next(p, idx) - idx;
 
-		if (!(conn->events & TAP_SYN_ACK_SENT))
+		if (!(conn->events & TAP_SYN_ACK_SENT) || !th->ack)
 			goto reset;
 
 		conn_event(c, conn, ESTABLISHED, now);
 		if (tcp_set_peek_offset(conn, 0, now))
 			goto reset;
 
-		if (th->fin) {
-			conn->seq_from_tap++;
-
-			if (shutdown(conn->sock, SHUT_WR) < 0) {
-				flow_warn_perror_ratelimit(conn, now,
-							   "shutdown() failed");
-				goto reset;
-			}
-
-			if (tcp_send_flag(c, conn, ACK, now))
-				goto reset;
-
-			conn_event(c, conn, SOCK_FIN_SENT, now);
-
-			return 1;
-		}
-
-		if (!th->ack)
-			goto reset;
-
 		if (tcp_tap_window_update(c, conn, ntohs(th->window), now))
 			tcp_data_from_sock(c, conn, now);
 
-		if (p->count - idx == 1)
-			return 1;
+		/* Pure ACK completing the handshake, and nothing else to
+		 * process: otherwise, data and FIN, even if they're out of
+		 * order, are handled by tcp_data_from_tap() below
+		 */
+		if (packet_next(p, idx) == p->count && !th->fin &&
+		    !tcp_packet_data_len(th, l4len))
+			return packet_next(p, idx) - idx;
 	}
 
 	/* Established connections not accepting data from tap */
 	if (conn->events & TAP_FIN_RCVD) {
+		uint32_t prev_ack = conn->seq_ack_from_tap;
+		uint16_t prev_wnd = conn->wnd_from_tap;
+		bool fin_only, retr;
 		size_t dlen;
-		bool retr;
 
 		if ((dlen = tcp_packet_data_len(th, l4len))) {
 			flow_dbg(conn, "data segment in CLOSE-WAIT (%zu B)",
 				 dlen);
 		}
 
-		retr = th->ack && !th->fin &&
+		/* If only our FIN is outstanding, rewinding on a duplicate ACK
+		 * would re-send it on every ACK, bypassing the backoff and
+		 * retry limit of tcp_timer_handler(): let the timer do it.
+		 */
+		fin_only = (conn->events & TAP_FIN_SENT) &&
+			   conn->seq_to_tap == conn->seq_ack_from_tap + 1;
+
+		retr = th->ack && !th->fin && !fin_only && !conn->retries &&
 		       ntohl(th->ack_seq) == conn->seq_ack_from_tap &&
 		       ntohs(th->window) == conn->wnd_from_tap;
 
@@ -2437,16 +2471,21 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 						   now);
 
 		if (retr) {
+			conn->retries++;
+
 			flow_trace(conn,
 				   "fast re-transmit, ACK: %u, previous sequence: %u",
 				   ntohl(th->ack_seq), conn->seq_to_tap);
 
 			if (tcp_rewind_seq(c, conn, now))
-				return -1;
+				return packet_next(p, idx) - idx;
 		}
 
-		if (tcp_tap_window_update(c, conn, ntohs(th->window), now) ||
-		    retr)
+		/* An unchanged ACK and window must not restart the timer. */
+		if (tcp_tap_window_update(c, conn, ntohs(th->window), now) &&
+		    (retr ||
+		     prev_ack != conn->seq_ack_from_tap ||
+		     prev_wnd != conn->wnd_from_tap))
 			tcp_data_from_sock(c, conn, now);
 
 		if (conn->seq_ack_from_tap == conn->seq_to_tap) {
@@ -2458,7 +2497,7 @@ int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
 				conn_event(c, conn, CLOSED, now);
 		}
 
-		return 1;
+		return packet_next(p, idx) - idx;
 	}
 
 	/* Established connections accepting data from tap */
@@ -2558,6 +2597,7 @@ static void tcp_tap_conn_from_sock(const struct ctx *c, union flow *flow,
 	uint64_t hash;
 
 	conn->sock = s;
+	tcp_sock_set_notsent_lowat(s);
 	conn->timer = -1;
 	conn->ws_to_tap = conn->ws_from_tap = 0;
 
@@ -2712,8 +2752,19 @@ void tcp_timer_handler(const struct ctx *c, union epoll_ref ref,
 				flow_dbg(conn, "handshake timeout");
 				tcp_rst(c, conn, now);
 			} else {
+				int flags = SYN;
+
 				flow_trace(conn, "SYN timeout, retry");
-				if (tcp_send_flag(c, conn, SYN, now)) {
+
+				/* Retransmit what we sent: a SYN-ACK if the
+				 * guest initiated the connection, a SYN
+				 * otherwise. Rewind to ISN at each retry.
+				 */
+				if (conn->events & TAP_SYN_RCVD)
+					flags |= ACK;
+				conn->seq_to_tap = conn->seq_ack_from_tap;
+
+				if (tcp_send_flag(c, conn, flags, now)) {
 					tcp_rst(c, conn, now);
 					return;
 				}
@@ -2943,7 +2994,8 @@ int tcp_init(struct ctx *c)
 
 	tcp_get_rto_params(c);
 
-	tcp_sock_iov_init(c);
+	if (!c->splice_only)
+		tcp_sock_iov_init(c);
 
 	memset(init_sock_pool4,		0xff,	sizeof(init_sock_pool4));
 	memset(init_sock_pool6,		0xff,	sizeof(init_sock_pool6));
@@ -3728,6 +3780,7 @@ static int tcp_flow_repair_socket(struct ctx *c, struct tcp_tap_conn *conn)
 				s);
 
 	tcp_sock_set_nodelay(s);
+	tcp_sock_set_notsent_lowat(s);
 
 	if ((rc = tcp_flow_repair_on(c, conn)))
 		goto err;
@@ -3917,6 +3970,17 @@ int tcp_flow_migrate_target_ext(struct ctx *c, struct tcp_tap_conn *conn,
 			 s, t.sndq, t.notsent, t.rcvq);
 		return -EINVAL;
 	}
+
+	/* The target socket's tcpi_bytes_acked starts at zero after migration.
+	 * Subtract the length of the current sending queue from the accepted
+	 * guest sequence to recover the amount of bytes the peer had already
+	 * acknowledged.
+	 *
+	 * Replace the initial sequence number with this quantity to adjust the
+	 * acknowledgement sequence number we send to the guest, as calculated by
+	 * tcp_update_seqack_wnd().
+	 */
+	conn->seq_init_from_tap = conn->seq_from_tap - t.sndq;
 
 	if (read_all_buf(fd, tcp_migrate_snd_queue, t.sndq)) {
 		rc = -errno;

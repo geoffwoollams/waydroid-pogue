@@ -69,6 +69,7 @@ struct ctx passt_ctx = {
 	.fd_control_listen	= -1,
 	.fd_repair_listen	= -1,
 	.pasta_netns_fd		= -1,
+	.resolv_dir_fd		= -1,
 	.device_state_fd	= -1,
 };
 
@@ -92,6 +93,7 @@ char *epoll_type_str[] = {
 	[EPOLL_TYPE_NL_NEIGH]		= "netlink neighbour notifier socket",
 	[EPOLL_TYPE_CONF_LISTEN]	= "configuration listening socket",
 	[EPOLL_TYPE_CONF]		= "configuration socket",
+	[EPOLL_TYPE_RESOLV_INOTIFY]	= "resolv.conf inotify watch",
 };
 static_assert(ARRAY_SIZE(epoll_type_str) == EPOLL_NUM_TYPES,
 	      "epoll_type_str[] doesn't match enum epoll_type");
@@ -302,6 +304,9 @@ static void passt_worker(void *opaque, int nfds, struct epoll_event *events)
 		case EPOLL_TYPE_CONF:
 			conf_handler(c, eventmask);
 			break;
+		case EPOLL_TYPE_RESOLV_INOTIFY:
+			conf_resolv_handler(c, ref.fd);
+			break;
 		default:
 			/* Can't happen */
 			assert(0);
@@ -345,7 +350,7 @@ int main(int argc, char **argv)
 	arch_avx2_exec(argv);
 
 	isolate_initial();
-	c->fd_tap = isolate_fds(argc, argv);
+	isolate_fds(c, argc, argv);
 
 	if ((devnull_fd = open("/dev/null", O_RDWR | O_CLOEXEC)) < 0)
 		die_perror("Failed to open /dev/null");
@@ -410,7 +415,8 @@ int main(int argc, char **argv)
 	if (fwd_listen_init(c))
 		passt_exit(EXIT_FAILURE);
 
-	proto_update_l2_buf(c->guest_mac);
+	if (!c->splice_only)
+		proto_update_l2_buf(c->guest_mac);
 
 	if (c->ifi4 && !c->no_dhcp)
 		dhcp_init();

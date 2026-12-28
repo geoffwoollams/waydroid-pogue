@@ -318,6 +318,7 @@ int main(int argc, char **argv)
 	struct sockaddr_un a = { AF_UNIX, "" };
 	struct configuration conf = { 0 };
 	bool update = false, show = false;
+	uint8_t status = PESTO_STATUS_OK;
 	struct pesto_hello hello;
 	struct sock_fprog prog;
 	int optname, ret, s;
@@ -513,9 +514,28 @@ int main(int argc, char **argv)
 
 	send_conf(s, &conf);
 
+	if (s_version >= PESTO_VERSION_STATUS) {
+		if (read_u8(s, &status) < 0)
+			die_perror("Couldn't read configuration status");
+
+		switch (status) {
+		case PESTO_STATUS_OK:
+			break;
+		case PESTO_STATUS_ROLLBACK:
+			warn("Failed to apply new rules, old rules restored");
+			break;
+		case PESTO_STATUS_FAILED:
+			warn(
+"Failed to apply new rules, couldn't restore old ones");
+			break;
+		default:
+			warn("Unknown configuration status %"PRIu8, status);
+		}
+	}
+
 noupdate:
 	if (shutdown(s, SHUT_RDWR) < 0 || close(s) < 0)
 		die_perror("Error shutting down control socket");
 
-	exit(0);
+	exit(status == PESTO_STATUS_OK ? EXIT_SUCCESS : EXIT_FAILURE);
 }

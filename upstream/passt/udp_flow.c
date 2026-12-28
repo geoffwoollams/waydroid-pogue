@@ -60,6 +60,37 @@ void udp_flow_close(const struct ctx *c, struct udp_flow *uflow)
 }
 
 /**
+ * udp_flow_port_listening() - Do we have a listening socket on a flow's port?
+ * @c:		Execution context
+ * @pif:	Interface of the flow side
+ * @side:	Flow side, giving our address and port on @pif
+ *
+ * Return: true if we're forwarding UDP from the address and port of @side on
+ *         @pif, and the corresponding listening socket is actually open
+ */
+static bool udp_flow_port_listening(const struct ctx *c, uint8_t pif,
+				    const struct flowside *side)
+{
+	const struct fwd_table *fwd = c->fwd[pif];
+	const struct flowside ini = {
+		.oaddr = side->oaddr,
+		.oport = side->oport,
+	};
+	const struct fwd_rule *rule;
+	unsigned idx;
+
+	if (!fwd || !side->oport)
+		return false;
+
+	rule = fwd_rule_search(fwd, &ini, IPPROTO_UDP, FWD_NO_HINT);
+	if (!rule)
+		return false;
+
+	idx = rule - fwd->rules;
+	return fwd->rulesocks[idx][side->oport - rule->first] >= 0;
+}
+
+/**
  * udp_flow_sock() - Create, bind and connect a flow specific UDP socket
  * @c:		Execution context
  * @uflow:	UDP flow to open socket for
@@ -74,10 +105,50 @@ static int udp_flow_sock(const struct ctx *c,
 {
 	const struct flowside *side = &uflow->f.side[sidei];
 	uint8_t pif = uflow->f.pif[sidei];
+	/* A guest-initiated flow keeps the guest's source port on the host
+	 * side.  Bind it exclusively: without SO_REUSEADDR the bind fails if
+	 * any other socket in this network namespace holds the port, such as
+	 * another passt instance's flow towards the same destination (typically
+	 * the same DNS resolver).  Two sockets with an identical 4-tuple would
+	 * steal each other's replies.  In that case let the kernel pick a free
+	 * port instead, and udp_flow_new() records it.  Listening sockets and
+	 * the flows they initiate keep SO_REUSEADDR, as they must share ports.
+	 *
+	 * Exceptions are multicast and broadcast destinations: host
+	 * processes legitimately share a port there, mDNS being the common
+	 * case, so an exclusive bind would keep them from working, and, the
+	 * other way around, packets sent from the ephemeral port we'd fall
+	 * back to are not usable: mDNS from a source port other than 5353
+	 * is ignored by receivers (RFC 6762, 6).  Sharing can't cause the
+	 * issue described in bug 223 there: multicast replies depend on
+	 * group membership, not on port sharing.
+	 */
+	bool exclusive = sidei == TGTSIDE && uflow->f.pif[INISIDE] == PIF_TAP &&
+			 !inany_is_multicast(&side->eaddr);
 	int rc;
 	int s;
 
-	s = flowside_sock_l4(c, EPOLL_TYPE_UDP, pif, side);
+	s = flowside_sock_l4(c, EPOLL_TYPE_UDP, pif, side, exclusive);
+	if (s == -EADDRINUSE && exclusive && side->oport) {
+		if (udp_flow_port_listening(c, pif, side)) {
+			/* The port is held by our own listening socket: sharing
+			 * it is safe, as the connected flow socket always takes
+			 * precedence for replies from its peer, and preserving
+			 * the port matters here, as peers might reach us back
+			 * at the source port of our packets (e.g. BitTorrent's
+			 * DHT).
+			 */
+			s = flowside_sock_l4(c, EPOLL_TYPE_UDP, pif, side,
+					     false);
+		} else {
+			flow_dbg(uflow,
+				 "Host port %hu in use, using ephemeral port",
+				 side->oport);
+			uflow->f.side[sidei].oport = 0;
+			s = flowside_sock_l4(c, EPOLL_TYPE_UDP, pif, side,
+					     exclusive);
+		}
+	}
 	if (s < 0) {
 		flow_perror_ratelimit(uflow, now,
 				      "Couldn't open flow specific socket");
@@ -162,13 +233,15 @@ static flow_sidx_t udp_flow_new(const struct ctx *c, union flow *flow,
 				goto cancel;
 	}
 
-	if (uflow->s[TGTSIDE] >= 0 && inany_is_unspecified(&tgt->oaddr)) {
+	if (uflow->s[TGTSIDE] >= 0 &&
+	    (inany_is_unspecified(&tgt->oaddr) || !tgt->oport)) {
 		/* When we target a socket, we connect() it, but might not
 		 * always bind(), leaving the kernel to pick our address.  In
 		 * that case connect() will implicitly bind() the socket, but we
 		 * need to determine its local address so that we can match
 		 * reply packets back to the correct flow.  Update the flow with
-		 * the information from getsockname() */
+		 * the information from getsockname().  The same applies to the
+		 * port if udp_flow_sock() had to let the kernel pick one. */
 		union sockaddr_inany sa;
 		socklen_t sl = sizeof(sa);
 		in_port_t port;
@@ -179,7 +252,9 @@ static flow_sidx_t udp_flow_new(const struct ctx *c, union flow *flow,
 			flow_perror(uflow, "Unable to determine local address");
 			goto cancel;
 		}
-		if (port != tgt->oport) {
+		if (!tgt->oport) {
+			uflow->f.side[TGTSIDE].oport = port;
+		} else if (port != tgt->oport) {
 			flow_err_ratelimit(uflow, now, "Unexpected local port");
 			goto cancel;
 		}
@@ -247,11 +322,8 @@ flow_sidx_t udp_flow_from_sock(const struct ctx *c, uint8_t pif,
 	ini = flow_initiate_sa(flow, pif, s_in, dst, port);
 
 	if (!inany_is_unicast(&ini->eaddr) ||
+	    inany_is_unspecified(&ini->oaddr) ||
 	    ini->eport == 0 || ini->oport == 0) {
-		/* In principle ini->oddr also must be specified, but when we've
-		 * been initiated from a socket bound to 0.0.0.0 or ::, we don't
-		 * know our address, so we have to leave it unpopulated.
-		 */
 		flow_err_ratelimit(flow, now,
 				   "Invalid endpoint on UDP recvfrom()");
 		flow_alloc_cancel(flow);
@@ -270,6 +342,7 @@ flow_sidx_t udp_flow_from_sock(const struct ctx *c, uint8_t pif,
  * @daddr:	Destination address guest side
  * @srcport:	Source port on guest side
  * @dstport:	Destination port on guest side
+ * @now:	Current timestamp
  *
  * Return: sidx for the destination side of the flow for this packet, or
  *         FLOW_SIDX_NONE if we couldn't find or create a flow.
@@ -330,7 +403,7 @@ static void udp_flush_flow(const struct ctx *c,
 {
 	/* We don't know exactly where the datagrams will come from, but we know
 	 * they'll have an interface and oport matching this flow */
-	udp_sock_fwd(c, uflow->s[sidei], -1, uflow->f.pif[sidei],
+	udp_sock_fwd(c, uflow->s[sidei], false, -1, uflow->f.pif[sidei],
 		     uflow->f.side[sidei].oport, now);
 }
 

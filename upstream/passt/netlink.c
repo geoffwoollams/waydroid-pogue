@@ -271,6 +271,7 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 	};
 	unsigned defifi = 0, anyifi = 0;
 	unsigned ndef = 0, nany = 0;
+	bool multi_anyif = false;
 	struct nlmsghdr *nh;
 	struct rtattr *rta;
 	char buf[NLBUFSIZ];
@@ -286,6 +287,7 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 		struct rtmsg *rtm = (struct rtmsg *)NLMSG_DATA(nh);
 		const void *dst = NULL;
 		unsigned thisifi = 0;
+		bool via = false;
 
 		if (rtm->rtm_family != af)
 			continue;
@@ -301,11 +303,21 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 				thisifi = rtnh->rtnh_ifindex;
 			} else if (rta->rta_type == RTA_DST) {
 				dst = RTA_DATA(rta);
+			} else if (rta->rta_type == RTA_VIA) {
+				const struct rtvia *v = RTA_DATA(rta);
+
+				via = v->rtvia_family != af;
 			}
 		}
 
 		if (!thisifi)
 			continue; /* No interface for this route */
+
+		/* Skip routes with a gateway from another address family, such
+		 * as IPv4 routes via IPv6 gateways in CLAT setups.
+		 */
+		if (via)
+			continue;
 
 		/* Skip 'lo': we should test IFF_LOOPBACK, but keep it simple */
 		if (thisifi == 1)
@@ -330,6 +342,8 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 			nany++;
 			if (!anyifi)
 				anyifi = thisifi;
+			else if (anyifi != thisifi)
+				multi_anyif = true;
 		}
 	}
 
@@ -345,7 +359,7 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 	}
 
 	if (anyifi) {
-		if (nany > 1) {
+		if (multi_anyif) {
 			info("Multiple interfaces with %s routes, picked first",
 			     af_name(af));
 		}
@@ -359,13 +373,15 @@ unsigned int nl_get_ext_if(int s, sa_family_t af)
 }
 
 /**
- * nl_route_get_def_multipath() - Get lowest-weight route from nexthop list
+ * nl_route_get_def_multipath() - Get first highest-weight route from nexthop list
  * @rta:	Routing netlink attribute with type RTA_MULTIPATH
+ * @ifi:	Interface index
  * @gw:		Default gateway to fill
  *
  * Return: true if a gateway was found, false otherwise
  */
-static bool nl_route_get_def_multipath(struct rtattr *rta, void *gw)
+static bool nl_route_get_def_multipath(struct rtattr *rta, unsigned int ifi,
+				       void *gw)
 {
 	int nh_len = RTA_PAYLOAD(rta);
 	struct rtnexthop *rtnh;
@@ -377,10 +393,11 @@ static bool nl_route_get_def_multipath(struct rtattr *rta, void *gw)
 		size_t len = rtnh->rtnh_len - sizeof(*rtnh);
 		struct rtattr *rta_inner;
 
-		if (rtnh->rtnh_hops < hops)
+		if (rtnh->rtnh_ifindex != (int)ifi)
 			continue;
 
-		hops = rtnh->rtnh_hops;
+		if (rtnh->rtnh_hops <= hops)
+			continue;
 
 		for (rta_inner = RTNH_DATA(rtnh); RTA_OK(rta_inner, len);
 		     rta_inner = RTA_NEXT(rta_inner, len)) {
@@ -389,6 +406,7 @@ static bool nl_route_get_def_multipath(struct rtattr *rta, void *gw)
 				continue;
 
 			memcpy(gw, RTA_DATA(rta_inner), RTA_PAYLOAD(rta_inner));
+			hops = rtnh->rtnh_hops;
 			found = true;
 		}
 	}
@@ -440,7 +458,8 @@ int nl_route_get_def(int s, unsigned int ifi, sa_family_t af, void *gw)
 		for (rta = RTM_RTA(rtm), na = RTM_PAYLOAD(nh); RTA_OK(rta, na);
 		     rta = RTA_NEXT(rta, na)) {
 			if (rta->rta_type == RTA_MULTIPATH)
-				found = nl_route_get_def_multipath(rta, gw);
+				found = nl_route_get_def_multipath(rta, ifi,
+								   gw);
 
 			if (rta->rta_type != RTA_GATEWAY)
 				continue;
@@ -519,7 +538,125 @@ int nl_route_set_def(int s, unsigned int ifi, sa_family_t af, const void *gw)
 		req.set.r4.rta_gw.rta_len = rta_len;
 	}
 
+	/* The gateway might not be covered by any assigned prefix, e.g. with
+	 * -g, or in local mode with a user-provided IPv4 address, as we don't
+	 * copy the device route for it in these cases. We answer ARP requests
+	 * and neighbour solicitations for any address other than the guest's,
+	 * so it's reachable anyway: treat it as on-link
+	 */
+	req.rtm.rtm_flags = RTNH_F_ONLINK;
+
 	return nl_do(s, &req, RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, len);
+}
+
+/**
+ * nl_rtattr_cmp() - Compare two routing attributes
+ * @rta1:	Routing attribute
+ * @rta2:	Routing attribute
+ *
+ * Return: 0 if equal
+ */
+static int nl_rtattr_cmp(const struct rtattr *rta1, const struct rtattr *rta2)
+{
+	if (!rta1 || !rta2 || rta1->rta_len != rta2->rta_len)
+		return 1;
+
+	return memcmp(RTA_DATA(rta1), RTA_DATA(rta2), RTA_PAYLOAD(rta1));
+}
+
+/**
+ * nl_route_nh_gateway() - Find the gateway attribute of a multipath nexthop
+ * @rtnh:	Nexthop to inspect
+ *
+ * Return: the gateway attribute, or NULL for a nexthop without gateway
+ */
+static struct rtattr *nl_route_nh_gateway(const struct rtnexthop *rtnh)
+{
+	size_t len = rtnh->rtnh_len - sizeof(*rtnh);
+	struct rtattr *rta;
+
+	for (rta = RTNH_DATA(rtnh); RTA_OK(rta, len);
+	     rta = RTA_NEXT(rta, len)) {
+		if (rta->rta_type == RTA_GATEWAY || rta->rta_type == RTA_VIA)
+			return rta;
+	}
+
+	return NULL;
+}
+
+/**
+ * nl_route_dup_multipath() - Rewrite nexthops for the target namespace
+ * @rta:	RTA_MULTIPATH attribute to update
+ * @ifi_src:	Source interface index
+ * @ifi_dst:	Destination interface index in the namespace
+ * @af:	Address family
+ *
+ * Update nexthop interface indices in place before copying the route.
+ * Gateway addresses are preserved.
+ *
+ * Return: true if any nexthops used the source interface, false otherwise
+ */
+static bool nl_route_dup_multipath(struct rtattr *rta, unsigned int ifi_src,
+				   unsigned int ifi_dst, sa_family_t af)
+{
+	struct rtnexthop *rtnh, *next, *dst = RTA_DATA(rta);
+	size_t old_len = RTA_ALIGN(rta->rta_len);
+	int nh_len = RTA_PAYLOAD(rta);
+	bool found = false;
+
+	for (rtnh = RTA_DATA(rta); RTNH_OK(rtnh, nh_len); rtnh = next) {
+		const struct rtattr *gw = nl_route_nh_gateway(rtnh);
+		next = RTNH_NEXT_AND_DEC(rtnh, nh_len);
+
+		if (rtnh->rtnh_ifindex == (int)ifi_src)
+			found = true;
+		rtnh->rtnh_ifindex = ifi_dst;
+		rtnh->rtnh_flags &= ~RTNH_COMPARE_MASK;
+
+		/* Rewriting rtnh_ifindex moves this nexthop onto the namespace's
+		 * link to pasta. Pasta answers ARP requests and neighbour
+		 * solicitations for its gateway, even without a connected route
+		 * covering the gateway address in the namespace.
+		 *
+		 * Set RTNH_F_ONLINK while rewriting the nexthop so the kernel
+		 * accepts the gateway without that route. For RTA_MULTIPATH,
+		 * this flag belongs in each nexthop's rtnh_flags.
+		 *
+		 * Skip nexthop without gateway, as they already send directly over
+		 * the link and Linux rejects RTNH_F_ONLINK on such nexthops.
+		*/
+		if (gw)
+			rtnh->rtnh_flags |= RTNH_F_ONLINK;
+
+		/* IPv6 rejects duplicate gateways on the same interface.
+		 * Keep the first if translating the interfaces generates duplicates.
+		*/
+		if (af == AF_INET6) {
+			struct rtnexthop *prev;
+
+			for (prev = RTA_DATA(rta); prev != dst;
+			     prev = RTNH_NEXT(prev)) {
+				if (!nl_rtattr_cmp(gw,
+						   nl_route_nh_gateway(prev)))
+					break;
+			}
+			if (prev != dst)
+				continue;
+		}
+
+		memmove(dst, rtnh, RTNH_ALIGN(rtnh->rtnh_len));
+		dst = RTNH_NEXT(dst);
+	}
+
+	/* Preserve following attributes and message boundaries in the dump */
+	rta->rta_len = (char *)dst - (char *)rta;
+	if (RTA_ALIGN(rta->rta_len) < old_len) {
+		struct rtattr *padding = (struct rtattr *)dst;
+		padding->rta_type = RTA_UNSPEC;
+		padding->rta_len = old_len - RTA_ALIGN(rta->rta_len);
+	}
+
+	return found;
 }
 
 /**
@@ -535,158 +672,132 @@ int nl_route_set_def(int s, unsigned int ifi, sa_family_t af, const void *gw)
 int nl_route_dup(int s_src, unsigned int ifi_src,
 		 int s_dst, unsigned int ifi_dst, sa_family_t af)
 {
-	struct req_t {
-		struct nlmsghdr nlh;
-		struct rtmsg rtm;
-		struct rtattr rta;
-		unsigned int ifi;
-	} req = {
-		.rtm.rtm_family	  = af,
-		.rtm.rtm_table	  = RT_TABLE_MAIN,
-		.rtm.rtm_scope	  = RT_SCOPE_UNIVERSE,
-		.rtm.rtm_type	  = RTN_UNICAST,
-
-		.rta.rta_type	  = RTA_OIF,
-		.rta.rta_len	  = RTA_LENGTH(sizeof(unsigned int)),
-		.ifi		  = ifi_src,
+	/* Duplicate routes in correct order using 3 successive stages: */
+	enum tasks {
+		DUP_LOCAL_ADDR, /* Duplicate local route address entries */
+		DUP_LOCAL_NET,  /* Duplicate local network entries */
+		DUP_OTHER,      /* Duplicate all other entries */
+		NR_OF_TASKS,
 	};
-	ssize_t nlmsgs_size, left, status;
-	unsigned dup_routes = 0;
-	struct nlmsghdr *nh;
-	char buf[NLBUFSIZ];
-	uint32_t seq;
-	unsigned i;
 
-	seq = nl_send(s_src, &req, RTM_GETROUTE, NLM_F_DUMP, sizeof(req));
+	for (enum tasks task = DUP_LOCAL_ADDR; task < NR_OF_TASKS; task++) {
+		struct req_t {
+			struct nlmsghdr nlh;
+			struct rtmsg rtm;
+			struct rtattr rta;
+			unsigned int ifi;
+		} req = {
+			.rtm.rtm_family	  = af,
+			.rtm.rtm_table	  = RT_TABLE_MAIN,
+			.rtm.rtm_scope	  = RT_SCOPE_UNIVERSE,
+			.rtm.rtm_type	  = RTN_UNICAST,
 
-	/* nl_foreach() will step through multiple response datagrams,
-	 * which we don't want here because we need to have all the
-	 * routes in the buffer at once.
-	 */
-	nh = nl_next(s_src, buf, NULL, &nlmsgs_size);
-	for (left = nlmsgs_size;
-	     NLMSG_OK(nh, left) && (status = nl_status(nh, left, seq)) > 0;
-	     nh = NLMSG_NEXT(nh, left)) {
-		struct rtmsg *rtm = (struct rtmsg *)NLMSG_DATA(nh);
-		bool discard = false;
-		struct rtattr *rta;
-		size_t na;
+			.rta.rta_type	  = RTA_OIF,
+			.rta.rta_len	  = RTA_LENGTH(sizeof(unsigned int)),
+			.ifi		  = ifi_src,
+		};
+		struct nlmsghdr *nh;
+		char buf[NLBUFSIZ];
+		ssize_t status;
+		uint32_t seq;
 
-		if (nh->nlmsg_type != RTM_NEWROUTE)
-			continue;
+		seq = nl_send(s_src, &req, RTM_GETROUTE, NLM_F_DUMP,
+			      sizeof(req));
 
-		/* nexthop state flags don't apply to freshly created routes,
-		 * and the kernel will refuse our route if they are set.
-		 */
-		rtm->rtm_flags &= ~RTNH_COMPARE_MASK;
-
-		for (rta = RTM_RTA(rtm), na = RTM_PAYLOAD(nh); RTA_OK(rta, na);
-		     rta = RTA_NEXT(rta, na)) {
-			/* RTA_OIF and RTA_MULTIPATH attributes carry the
-			 * identifier of a host interface. If they match the
-			 * host interface we're copying from, change them to
-			 * match the corresponding identifier in the target
-			 * namespace.
-			 *
-			 * If RTA_OIF doesn't match (NETLINK_GET_STRICT_CHK not
-			 * available), or if any interface index in nexthop
-			 * objects differ from the host interface, discard the
-			 * route altogether.
-			*/
-			if (rta->rta_type == RTA_OIF) {
-				if (*(unsigned int *)RTA_DATA(rta) != ifi_src) {
-					discard = true;
-					break;
-				}
-
-				*(unsigned int *)RTA_DATA(rta) = ifi_dst;
-			} else if (rta->rta_type == RTA_MULTIPATH) {
-				int nh_len = RTA_PAYLOAD(rta);
-				struct rtnexthop *rtnh;
-
-				for (rtnh = (struct rtnexthop *)RTA_DATA(rta);
-				     RTNH_OK(rtnh, nh_len);
-				     rtnh = RTNH_NEXT_AND_DEC(rtnh, nh_len)) {
-					int src = (int)ifi_src;
-
-					if (rtnh->rtnh_ifindex != src) {
-						discard = true;
-						break;
-					}
-
-					rtnh->rtnh_ifindex = ifi_dst;
-				}
-
-				if (discard)
-					break;
-			} else if (rta->rta_type == RTA_PREFSRC ||
-				   rta->rta_type == RTA_NH_ID) {
-				/* Strip RTA_PREFSRC attributes: host routes
-				 * might include a preferred source address,
-				 * which must be one of the host's addresses.
-				 * However, with -a, pasta will use a different
-				 * namespace address, making such a route
-				 * invalid in the namespace.
-				 *
-				 * Strip RTA_NH_ID attributes: host routes set
-				 * up via routing protocols (e.g. OSPF) might
-				 * contain a nexthop ID (and not nexthop
-				 * objects, which are taken care of in the
-				 * RTA_MULTIPATH case above) that's not valid
-				 * in the target namespace.
-				 */
-				rta->rta_type = RTA_UNSPEC;
-			}
-		}
-
-		if (discard)
-			nh->nlmsg_type = NLMSG_NOOP;
-		else
-			dup_routes++;
-	}
-
-	if (!NLMSG_OK(nh, left)) {
-		/* Process any remaining datagrams in a different
-		 * buffer so we don't overwrite the first one.
-		 */
-		char tail[NLBUFSIZ];
-		unsigned extra = 0;
-
-		nl_foreach_oftype(nh, status, s_src, tail, seq, RTM_NEWROUTE)
-			extra++;
-
-		if (extra) {
-			err("netlink: Too many routes to duplicate");
-			return -E2BIG;
-		}
-	}
-	if (status < 0)
-		return status;
-
-	/* Routes might have dependencies between each other, and the kernel
-	 * processes RTM_NEWROUTE messages sequentially. For n routes, we might
-	 * need to send the requests up to n times to get all of them inserted.
-	 * Routes that have been already inserted will return -EEXIST, but we
-	 * can safely ignore that and repeat the requests. This avoids the need
-	 * to calculate dependencies: let the kernel do that.
-	 */
-	for (i = 0; i < dup_routes; i++) {
-		for (nh = (struct nlmsghdr *)buf, left = nlmsgs_size;
-		     NLMSG_OK(nh, left);
-		     nh = NLMSG_NEXT(nh, left)) {
+		nl_foreach(nh, status, s_src, buf, seq) {
+			struct rtmsg *rtm = (struct rtmsg *)NLMSG_DATA(nh);
+			struct rtattr *tb[RTA_MAX + 1] = { 0 };
 			uint16_t flags = nh->nlmsg_flags;
+			struct rtattr *rta;
+			size_t na;
 			int rc;
 
 			if (nh->nlmsg_type != RTM_NEWROUTE)
 				continue;
 
+			for (rta = RTM_RTA(rtm), na = RTM_PAYLOAD(nh);
+			     RTA_OK(rta, na); rta = RTA_NEXT(rta, na)) {
+				/* Newer kernels might send attributes we don't
+				 * know about: ignore them
+				 */
+				if (rta->rta_type <= RTA_MAX)
+					tb[rta->rta_type] = rta;
+			}
+
+			/* Duplicate only those routes that belong
+			 * to the current processing stage.
+			 * An approach inspired by iproute2's
+			 * restore_handler() function.
+			 * https://github.com/iproute2/iproute2/blob/e6471d7/ip/iproute.c#L2314
+			 */
+			if (task == DUP_OTHER && !tb[RTA_GATEWAY])
+				continue;
+			if (task == DUP_LOCAL_NET &&
+			    (tb[RTA_GATEWAY] || !tb[RTA_PREFSRC] ||
+			     !nl_rtattr_cmp(tb[RTA_PREFSRC], tb[RTA_DST])))
+				continue;
+			if (task == DUP_LOCAL_ADDR &&
+			    (tb[RTA_GATEWAY] ||
+			     (tb[RTA_PREFSRC] &&
+			      nl_rtattr_cmp(tb[RTA_PREFSRC], tb[RTA_DST]))))
+				continue;
+
+			/* nexthop state flags don't apply to freshly created
+			 * routes, and the kernel will refuse our route if they
+			 * are set.
+			 */
+			rtm->rtm_flags &= ~RTNH_COMPARE_MASK;
+
+			/* RTA_OIF and RTA_MULTIPATH attributes carry the
+			 * identifier of a host interface. Change them to
+			 * match the corresponding identifier in the target
+			 * namespace.
+			 *
+			 * Discard routes with a different RTA_OIF when
+			 * NETLINK_GET_STRICT_CHK is unavailable, or multipath
+			 * routes with no nexthops on the source interface.
+			 */
+			if (tb[RTA_OIF]) {
+				if (*(unsigned int *)RTA_DATA(tb[RTA_OIF]) !=
+				    ifi_src)
+					continue;
+				*(unsigned int *)RTA_DATA(tb[RTA_OIF]) =
+					ifi_dst;
+			} else if (tb[RTA_MULTIPATH] &&
+				   !nl_route_dup_multipath(tb[RTA_MULTIPATH],
+							   ifi_src, ifi_dst,
+							   af)) {
+				continue;
+			}
+
+			/* Strip RTA_PREFSRC attributes: host routes might
+			 * include a preferred source address, which must be one
+			 * of the host's addresses. However, with -a, pasta will
+			 * use a different namespace address, making such a
+			 * route invalid in the namespace.
+			 */
+			if (tb[RTA_PREFSRC])
+				tb[RTA_PREFSRC]->rta_type = RTA_UNSPEC;
+
+			/* Strip RTA_NH_ID attributes: host routes set up via
+			 * routing protocols (e.g. OSPF) might contain a nexthop
+			 * ID (and not nexthop objects, which are taken care of
+			 * in the RTA_MULTIPATH case above) that's not valid in
+			 * the target namespace.
+			 */
+			if (tb[RTA_NH_ID])
+				tb[RTA_NH_ID]->rta_type = RTA_UNSPEC;
+
 			rc = nl_do(s_dst, nh, RTM_NEWROUTE,
-				   (flags & ~NLM_F_DUMP_FILTERED) | NLM_F_CREATE,
-				   nh->nlmsg_len);
+				   (flags & ~NLM_F_DUMP_FILTERED) |
+				   NLM_F_CREATE, nh->nlmsg_len);
 			if (rc < 0 && rc != -EEXIST &&
 			    rc != -ENETUNREACH && rc != -EHOSTUNREACH)
 				return rc;
 		}
+
+		if (status < 0)
+			return status;
 	}
 
 	return 0;
@@ -750,20 +861,21 @@ int nl_addr_set_ll_nodad(int s, unsigned int ifi)
 }
 
 /**
- * nl_addr_get() - Get most specific global address, given interface and family
+ * nl_addr_get_all() - Get all addresses for a given interface into ctx
+ * @c:		Execution context
  * @s:		Netlink socket
- * @ifi:	Interface index in outer network namespace
- * @af:		Address family
- * @addr:	Global address to fill
- * @prefix_len:	Mask or prefix length, to fill
- * @addr_l:	Link-scoped address to fill (for IPv6)
+ * @ifi:	Interface index
+ * @af:		Address family (AF_INET or AF_INET6)
  *
- * Return: 0 on success, negative error code on failure
+ * Populates c->addrs[] with all non-deprecated addresses from the interface.
+ * For IPv6, also captures link-local address in c->ip6.our_tap_ll.
+ * Skips IPv6 link-local addresses for the main array. The address with the
+ * longest prefix is added first, so that it's the one we assign to the guest.
+ *
+ * Return: number of addresses added, or negative error code on failure
  */
-int nl_addr_get(int s, unsigned int ifi, sa_family_t af,
-		void *addr, int *prefix_len, void *addr_l)
+int nl_addr_get_all(struct ctx *c, int s, unsigned int ifi, sa_family_t af)
 {
-	uint8_t prefix_max = 0, prefix_max_ll = 0;
 	struct req_t {
 		struct nlmsghdr nlh;
 		struct ifaddrmsg ifa;
@@ -771,6 +883,11 @@ int nl_addr_get(int s, unsigned int ifi, sa_family_t af,
 		.ifa.ifa_family    = af,
 		.ifa.ifa_index     = ifi,
 	};
+	int best = 0, n = 0, ll_plen = 0, i;
+	struct {
+		union inany_addr addr;
+		int prefix_len;
+	} found[MAX_GUEST_ADDRS];
 	struct nlmsghdr *nh;
 	char buf[NLBUFSIZ];
 	ssize_t status;
@@ -787,27 +904,62 @@ int nl_addr_get(int s, unsigned int ifi, sa_family_t af,
 
 		for (rta = IFA_RTA(ifa), na = IFA_PAYLOAD(nh); RTA_OK(rta, na);
 		     rta = RTA_NEXT(rta, na)) {
-			if ((af == AF_INET  && rta->rta_type != IFA_LOCAL) ||
-			    (af == AF_INET6 && rta->rta_type != IFA_ADDRESS))
+			if (af == AF_INET && rta->rta_type != IFA_LOCAL)
+				continue;
+			if (af == AF_INET6 && rta->rta_type != IFA_ADDRESS)
 				continue;
 
-			if (ifa->ifa_prefixlen > prefix_max && addr &&
-			    (af == AF_INET || ifa->ifa_scope < RT_SCOPE_LINK)) {
-				memcpy(addr, RTA_DATA(rta), RTA_PAYLOAD(rta));
-
-				prefix_max = *prefix_len = ifa->ifa_prefixlen;
+			/* Skip link-local addresses (auto-configured by the
+			 * kernel), but keep the IPv6 one with the longest
+			 * prefix as ours
+			 */
+			if (ifa->ifa_scope == RT_SCOPE_LINK) {
+				if (af == AF_INET ||
+				    ifa->ifa_prefixlen <= ll_plen)
+					continue;
+				memcpy(&c->ip6.our_tap_ll, RTA_DATA(rta),
+				       sizeof(c->ip6.our_tap_ll));
+				ll_plen = ifa->ifa_prefixlen;
+				continue;
 			}
 
-			if (addr_l &&
-			    af == AF_INET6 && ifa->ifa_scope == RT_SCOPE_LINK &&
-			    ifa->ifa_prefixlen > prefix_max_ll) {
-				memcpy(addr_l, RTA_DATA(rta), RTA_PAYLOAD(rta));
+			if (n >= MAX_GUEST_ADDRS)
+				continue;
 
-				prefix_max_ll = ifa->ifa_prefixlen;
-			}
+			inany_from_af(&found[n].addr, af, RTA_DATA(rta));
+			found[n].prefix_len = ifa->ifa_prefixlen;
+			if (af == AF_INET)
+				found[n].prefix_len += 96;
+
+			if (found[n].prefix_len > found[best].prefix_len)
+				best = n;
+			n++;
 		}
 	}
-	return status;
+
+	if (status < 0)
+		return status;
+
+	/* The first address of each family in c->addrs[] is the one we assign
+	 * via DHCP, DHCPv6 and NDP (see fwd_get_addr()). If there are several,
+	 * we want the one with the longest prefix, as that's likely the most
+	 * specific assignment, e.g. a /128 from DHCPv6 rather than a /64 from
+	 * SLAAC: add it first, then the others in the order reported by the
+	 * kernel.
+	 */
+	if (n) {
+		fwd_set_addr(c, &found[best].addr, CONF_ADDR_HOST,
+			     found[best].prefix_len);
+	}
+
+	for (i = 0; i < n; i++) {
+		if (i != best) {
+			fwd_set_addr(c, &found[i].addr, CONF_ADDR_HOST,
+				     found[i].prefix_len);
+		}
+	}
+
+	return n;
 }
 
 /**

@@ -147,7 +147,8 @@ struct ctx;
 union sockaddr_inany;
 
 int sock_l4(const struct ctx *c, enum epoll_type type,
-	    const union sockaddr_inany *sa, const char *ifname);
+	    const union sockaddr_inany *sa, const char *ifname,
+	    bool exclusive);
 int sock_l4_dualstack_any(const struct ctx *c, enum epoll_type type,
 			  in_port_t port, const char *ifname);
 int sock_unix(char *sock_path);
@@ -289,5 +290,7 @@ static inline int wrap_getsockname(int sockfd, struct sockaddr *addr,
 
 #define PASST_MAXDNAME 254 /* 253 (RFC 1035) + 1 (the terminator) */
 void encode_domain_name(char *buf, const char *domain_name);
+
+void make_ugid_map(pid_t pid, uid_t uid, gid_t gid);
 
 #endif /* UTIL_H */

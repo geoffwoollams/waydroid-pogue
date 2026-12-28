@@ -17,6 +17,10 @@
 
   include <abstractions/nameservice>		# get_dns(), conf.c
 
+  # Host's resolv.conf in /run, read via a detached copy of its directory,
+  # with paths relative to /run: conf_resolv_watch(), conf_resolv_update()
+  /{NetworkManager,connman,netconfig,resolvconf,systemd/resolve}/resolv.conf r,
+
   capability net_bind_service,			# isolation.c, conf.c
   capability setuid,
   capability setgid,
@@ -24,6 +28,7 @@
   capability setpcap,
   capability net_admin,
   capability sys_ptrace,
+  capability setfcap,
   userns,
 
   /					r,	# isolate_prefork(), isolation.c
@@ -33,7 +38,9 @@
   pivot_root	"/tmp/" -> "/tmp/",
   umount	"/",
 
-  owner @{PROC}/@{pid}/uid_map		r,	# conf_ugid()
+  owner @{PROC}/@{pid}/gid_map		w,	# make_ugid_map()
+  owner @{PROC}/@{pid}/setgroups	w,
+  owner @{PROC}/@{pid}/uid_map		rw,
 
   @{PROC}/sys/net/ipv4/ip_local_port_range r,	# fwd_probe_ephemeral()
 

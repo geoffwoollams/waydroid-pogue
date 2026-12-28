@@ -19,6 +19,9 @@
 #include <libgen.h>
 #include <string.h>
 #include <sched.h>
+#include <sys/inotify.h>
+#include <sys/mount.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <limits.h>
@@ -36,6 +39,7 @@
 #include <netinet/if_ether.h>
 
 #include "util.h"
+#include "linux_dep.h"
 #include "bitmap.h"
 #include "ip.h"
 #include "passt.h"
@@ -47,6 +51,8 @@
 #include "lineread.h"
 #include "isolation.h"
 #include "log.h"
+#include "dhcp.h"
+#include "dhcpv6.h"
 #include "vhost_user.h"
 #include "epoll_ctl.h"
 #include "conf.h"
@@ -200,6 +206,31 @@ static void add_dns_resolv(struct ctx *c, const char *nameserver,
 }
 
 /**
+ * resolv_nameserver() - Get address from a nameserver line of resolv.conf
+ * @line:	Line from resolv.conf, terminated, might be modified
+ *
+ * Return: address as string, NULL if @line is not a nameserver line
+ */
+static const char *resolv_nameserver(char *line)
+{
+	const char *p;
+	char *end;
+
+	if (strstr(line, "nameserver ") != line)
+		return NULL;
+
+	p = strrchr(line, ' ');
+	if (!p)
+		return NULL;
+
+	end = strpbrk(line, "%\n");
+	if (end)
+		*end = 0;
+
+	return p + 1;
+}
+
+/**
  * get_dns() - Get nameserver addresses from local /etc/resolv.conf
  * @c:		Execution context
  */
@@ -218,6 +249,14 @@ static void get_dns(struct ctx *c)
 	dnss_set = !!*s->n || c->no_dns_search;
 	dns_set = (dns4_set && dns6_set) || c->no_dns;
 
+	/* Unless given with --dns-host, or unless we don't read nameservers
+	 * at all, host nameservers we forward queries to come from resolv.conf
+	 */
+	c->ip4.dns_host_resolv = !c->no_dns && !dns4_set &&
+				 IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_host);
+	c->ip6.dns_host_resolv = !c->no_dns && !dns6_set &&
+				 IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns_host);
+
 	if (dns_set && dnss_set)
 		return;
 
@@ -226,16 +265,8 @@ static void get_dns(struct ctx *c)
 
 	lineread_init(&resolvconf, fd);
 	while ((line_len = lineread_get(&resolvconf, &line)) > 0) {
-		if (!dns_set && strstr(line, "nameserver ") == line) {
-			p = strrchr(line, ' ');
-			if (!p)
-				continue;
-
-			end = strpbrk(line, "%\n");
-			if (end)
-				*end = 0;
-
-			add_dns_resolv(c, p + 1,
+		if (!dns_set && (p = resolv_nameserver(line))) {
+			add_dns_resolv(c, p,
 				       dns4_set ? NULL : &dns4_idx,
 				       dns6_set ? NULL : &dns6_idx);
 		} else if (!dnss_set && strstr(line, "search ") == line &&
@@ -278,6 +309,227 @@ out:
 		    IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns[0]))
 			warn("No IPv6 nameserver available for NDP/DHCPv6");
 	}
+}
+
+/* Name of host's resolv.conf, or of the target of a symbolic link to it, that
+ * we follow changes to: see conf_resolv_watch()
+ */
+#define RESOLV_NAME	"resolv.conf"
+
+/**
+ * conf_resolv_update() - Update host nameservers from host's resolv.conf
+ * @c:		Execution context
+ *
+ * Return: 0 on success, negative error code if the file can't be opened
+ *
+ * #syscalls openat
+ */
+static int conf_resolv_update(struct ctx *c)
+{
+	bool found4 = false, found6 = false;
+	char addr[INET6_ADDRSTRLEN];
+	struct lineread resolvconf;
+	struct in6_addr ns6;
+	struct in_addr ns4;
+	char *line;
+	int fd;
+
+	fd = openat(c->resolv_dir_fd, RESOLV_NAME, O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+		return -errno;
+
+	lineread_init(&resolvconf, fd);
+	while (lineread_get(&resolvconf, &line) > 0) {
+		const char *p = resolv_nameserver(line);
+
+		if (!p)
+			continue;
+
+		if (!found4)
+			found4 = inet_pton(AF_INET, p, &ns4) == 1;
+		if (!found6)
+			found6 = inet_pton(AF_INET6, p, &ns6) == 1;
+	}
+	close(fd);
+
+	/* If resolv.conf doesn't list a nameserver for an IP version anymore,
+	 * forget the one we had, as if we started now: we don't redirect DNS
+	 * queries for that IP version until a nameserver shows up again
+	 */
+	if (c->ip4.dns_host_resolv && found4 &&
+	    !IN4_ARE_ADDR_EQUAL(&ns4, &c->ip4.dns_host)) {
+		c->ip4.dns_host = ns4;
+		info("Forwarding DNS queries to new host nameserver %s",
+		     inet_ntop(AF_INET, &ns4, addr, sizeof(addr)));
+	} else if (c->ip4.dns_host_resolv && !found4 &&
+		   !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_host)) {
+		info("Stopped forwarding DNS queries to removed nameserver %s",
+		     inet_ntop(AF_INET, &c->ip4.dns_host, addr, sizeof(addr)));
+		c->ip4.dns_host = in4addr_any;
+	}
+
+	if (c->ip6.dns_host_resolv && found6 &&
+	    !IN6_ARE_ADDR_EQUAL(&ns6, &c->ip6.dns_host)) {
+		c->ip6.dns_host = ns6;
+		info("Forwarding DNS queries to new host nameserver %s",
+		     inet_ntop(AF_INET6, &ns6, addr, sizeof(addr)));
+	} else if (c->ip6.dns_host_resolv && !found6 &&
+		   !IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns_host)) {
+		info("Stopped forwarding DNS queries to removed nameserver %s",
+		     inet_ntop(AF_INET6, &c->ip6.dns_host, addr, sizeof(addr)));
+		c->ip6.dns_host = in6addr_any;
+	}
+
+	return 0;
+}
+
+/**
+ * conf_resolv_watch() - Watch host's resolv.conf to follow nameserver changes
+ * @c:		Execution context
+ *
+ * The host nameserver we forward DNS queries to can change at any time, for
+ * example as the host joins a different network or connects to a VPN. Watch
+ * the directory containing resolv.conf with inotify, as the file is usually
+ * replaced by renaming a new one over it, not rewritten in place.
+ *
+ * Once sandboxed, we can't open resolv.conf by path, and a descriptor for the
+ * directory itself would let lookups of ".." reach the whole filesystem. Keep
+ * a detached, read-only copy of the directory instead: lookups can't go above
+ * its root. Cloning needs our own mount namespace, before its mounts are made
+ * unbindable: see isolate_prefork().
+ *
+ * To keep what we can open through the copy to a minimum, only follow changes
+ * to a file called resolv.conf, and give up if we can't make the copy
+ * read-only.
+ */
+void conf_resolv_watch(struct ctx *c)
+{
+	struct mount_attr attr = {
+		.attr_set	= MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID |
+				  MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC,
+		.propagation	= MS_PRIVATE,
+	};
+	union epoll_ref ref = { .type = EPOLL_TYPE_RESOLV_INOTIFY };
+	char dir[PATH_MAX], *base;
+	int fd = -1, dir_fd, rc;
+
+	if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match))
+		c->ip4.dns_host_resolv = false;
+	if (IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns_match))
+		c->ip6.dns_host_resolv = false;
+
+	if (!c->ip4.dns_host_resolv && !c->ip6.dns_host_resolv)
+		return;
+
+	/* With systemd-resolved, resolvconf, or NetworkManager in some
+	 * configurations, resolv.conf is a symbolic link: watch its target
+	 */
+	if (!realpath("/etc/resolv.conf", dir)) {
+		debug_perror("Not following changes to /etc/resolv.conf");
+		return;
+	}
+
+	/* Absolute path from realpath(): split it into directory and file. The
+	 * other usual target of the link, systemd-resolved's stub-resolv.conf,
+	 * always points to its local stub resolver: no need to follow that one.
+	 * Never copy the root directory, though: that's the whole filesystem.
+	 */
+	base = strrchr(dir, '/');
+	if (!base || base == dir || strcmp(base + 1, RESOLV_NAME)) {
+		debug("Not following changes to %s", dir);
+		return;
+	}
+	*base = 0;
+
+	/* AT_RECURSIVE: mounts we inherited in our user namespace are locked,
+	 * and the kernel refuses to clone a subtree without its submounts
+	 */
+	dir_fd = syscall(SYS_open_tree, AT_FDCWD, dir,
+			 OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC | AT_RECURSIVE);
+	if (dir_fd < 0) {
+		debug_perror("Can't clone %s, not following changes", dir);
+		return;
+	}
+
+	/* Needs Linux 5.12: don't follow changes through a writable copy */
+	if (syscall(SYS_mount_setattr, dir_fd, "", AT_EMPTY_PATH | AT_RECURSIVE,
+		    &attr, sizeof(attr))) {
+		debug_perror("Can't make copy of %s read-only", dir);
+		goto fail;
+	}
+
+	if ((fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC)) < 0) {
+		debug_perror("Can't follow changes to resolv.conf");
+		goto fail;
+	}
+
+	if (inotify_add_watch(fd, dir, IN_CLOSE_WRITE | IN_MOVED_TO) < 0) {
+		debug_perror("Can't watch %s for changes", dir);
+		goto fail;
+	}
+
+	/* With the watch in place, read the file again: it might have changed
+	 * since get_dns() read it. This also checks that we can read it through
+	 * the copy, which security policies might not allow.
+	 */
+	c->resolv_dir_fd = dir_fd;
+	if ((rc = conf_resolv_update(c))) {
+		debug("Can't read %s/" RESOLV_NAME " through a copy: %s", dir,
+		      strerror_(-rc));
+		goto fail;
+	}
+
+	if (fd > FD_REF_MAX) {
+		debug("resolv.conf watch file number %i too big", fd);
+		goto fail;
+	}
+
+	ref.fd = fd;
+	if (epoll_add(c->epollfd, EPOLLIN, ref))
+		goto fail;
+
+	return;
+
+fail:
+	c->resolv_dir_fd = -1;
+	if (fd >= 0)
+		close(fd);
+	close(dir_fd);
+}
+
+/**
+ * conf_resolv_handler() - Handle inotify events for host's resolv.conf
+ * @c:		Execution context
+ * @fd:		inotify file descriptor watching directory of resolv.conf
+ */
+void conf_resolv_handler(struct ctx *c, int fd)
+{
+	char buf[sizeof(struct inotify_event) + NAME_MAX + 1]
+		__attribute__ ((aligned(__alignof__(struct inotify_event))));
+	const struct inotify_event *ev;
+	bool changed = false;
+	ssize_t n;
+	char *p;
+	int rc;
+
+	if ((n = read(fd, buf, sizeof(buf))) < (ssize_t)sizeof(*ev))
+		return;
+
+	/* cppcheck-suppress [negativeIndex, unmatchedSuppression] */
+	buf[n - 1] = '\0';
+	for (p = buf; p < buf + n; p += sizeof(*ev) + ev->len) {
+		ev = (const struct inotify_event *)p;
+
+		if ((ev->mask & IN_Q_OVERFLOW) ||
+		    (ev->len && !strcmp(ev->name, RESOLV_NAME))) {
+			changed = true;
+			break;
+		}
+	}
+
+	if (changed && (rc = conf_resolv_update(c)))
+		warn("Can't read " RESOLV_NAME " to update nameservers: %s",
+		     strerror_(-rc));
 }
 
 /**
@@ -372,13 +624,17 @@ static uint8_t conf_ip4_prefix(const char *arg)
 
 /**
  * conf_ip4() - Verify or detect IPv4 support, get relevant addresses
+ * @c:		Execution context
  * @ifi:	Host interface to attempt (0 to determine one)
- * @ip4:	IPv4 context (will be written)
  *
  * Return: interface index for IPv4, or 0 on failure.
  */
-static unsigned int conf_ip4(unsigned int ifi, struct ip4_ctx *ip4)
+static unsigned int conf_ip4(struct ctx *c, unsigned int ifi)
 {
+	struct ip4_ctx *ip4 = &c->ip4;
+	const struct guest_addr *a;
+	const struct in_addr *a4;
+
 	if (!ifi)
 		ifi = nl_get_ext_if(nl_sock, AF_INET);
 
@@ -397,68 +653,68 @@ static unsigned int conf_ip4(unsigned int ifi, struct ip4_ctx *ip4)
 		}
 	}
 
-	if (IN4_IS_ADDR_UNSPECIFIED(&ip4->addr)) {
-		int rc = nl_addr_get(nl_sock, ifi, AF_INET,
-				     &ip4->addr, &ip4->prefix_len, NULL);
+	a = fwd_get_addr(c, AF_INET, true, CONF_ADDR_USER);
+	if (!a) {
+		int rc = nl_addr_get_all(c, nl_sock, ifi, AF_INET);
+
 		if (rc < 0) {
-			debug("Couldn't discover IPv4 address: %s",
+			debug("Couldn't discover IPv4 addresses: %s",
 			      strerror_(-rc));
 			return 0;
 		}
+		a = fwd_get_addr(c, AF_INET, true, CONF_ADDR_HOST);
+		if (!rc || !a)
+			return 0;
 	}
 
-	if (!ip4->prefix_len) {
-		in_addr_t addr = ntohl(ip4->addr.s_addr);
-		if (IN_CLASSA(addr))
-			ip4->prefix_len = (32 - IN_CLASSA_NSHIFT);
-		else if (IN_CLASSB(addr))
-			ip4->prefix_len = (32 - IN_CLASSB_NSHIFT);
-		else if (IN_CLASSC(addr))
-			ip4->prefix_len = (32 - IN_CLASSC_NSHIFT);
-		else
-			ip4->prefix_len = 32;
-	}
-
-	ip4->addr_seen = ip4->addr;
-
+	a4 = inany_v4(&a->addr);
+	assert(a4);
+	ip4->addr_seen = *a4;
 	ip4->our_tap_addr = ip4->guest_gw;
-
-	if (IN4_IS_ADDR_UNSPECIFIED(&ip4->addr))
-		return 0;
 
 	return ifi;
 }
 
 /**
  * conf_ip4_local() - Configure IPv4 addresses and attributes for local mode
- * @ip4:	IPv4 context (will be written)
+ * @c:		Execution context (will be written)
  */
-static void conf_ip4_local(struct ip4_ctx *ip4)
+static void conf_ip4_local(struct ctx *c)
 {
-	if (IN4_IS_ADDR_UNSPECIFIED(&ip4->addr))
-		ip4->addr = IP4_LL_GUEST_ADDR;
-	ip4->addr_seen = ip4->addr;
+	struct ip4_ctx *ip4 = &c->ip4;
+	const struct guest_addr *a;
+
+	a = fwd_get_addr(c, AF_INET, true, CONF_ADDR_ANY);
+
+	if (!a) {
+		fwd_set_addr(c, &inany_from_v4(IP4_LL_GUEST_ADDR),
+			     CONF_ADDR_GEN, IP4_LL_PREFIX_LEN + 96);
+		ip4->addr_seen = IP4_LL_GUEST_ADDR;
+	} else {
+		const struct in_addr *a4 = inany_v4(&a->addr);
+
+		assert(a4);
+		ip4->addr_seen = *a4;
+	}
 
 	if (IN4_IS_ADDR_UNSPECIFIED(&ip4->guest_gw))
 		ip4->guest_gw = IP4_LL_GUEST_GW;
 	ip4->our_tap_addr = ip4->guest_gw;
-
-	if (!ip4->prefix_len)
-		ip4->prefix_len = IP4_LL_PREFIX_LEN;
 
 	ip4->no_copy_addrs = ip4->no_copy_routes = true;
 }
 
 /**
  * conf_ip6() - Verify or detect IPv6 support, get relevant addresses
+ * @c:		Execution context
  * @ifi:	Host interface to attempt (0 to determine one)
- * @ip6:	IPv6 context (will be written)
  *
  * Return: interface index for IPv6, or 0 on failure.
  */
-static unsigned int conf_ip6(unsigned int ifi, struct ip6_ctx *ip6)
+static unsigned int conf_ip6(struct ctx *c, unsigned int ifi)
 {
-	int prefix_len = 0;
+	struct ip6_ctx *ip6 = &c->ip6;
+	const struct guest_addr *a;
 	int rc;
 
 	if (!ifi)
@@ -478,23 +734,32 @@ static unsigned int conf_ip6(unsigned int ifi, struct ip6_ctx *ip6)
 		}
 	}
 
-	rc = nl_addr_get(nl_sock, ifi, AF_INET6,
-			 IN6_IS_ADDR_UNSPECIFIED(&ip6->addr) ? &ip6->addr : NULL,
-			 &prefix_len, &ip6->our_tap_ll);
-	if (rc < 0) {
-		debug("Couldn't discover IPv6 address: %s", strerror_(-rc));
-		return 0;
+	a = fwd_get_addr(c, AF_INET6, true, CONF_ADDR_USER);
+	if (!a) {
+		rc = nl_addr_get_all(c, nl_sock, ifi, AF_INET6);
+		if (rc < 0) {
+			debug("Couldn't discover IPv6 addresses: %s",
+			      strerror_(-rc));
+			return 0;
+		}
+		a = fwd_get_addr(c, AF_INET6, true, CONF_ADDR_HOST);
+	} else {
+		rc = nl_addr_get_ll(nl_sock, ifi, &ip6->our_tap_ll);
+		if (rc < 0) {
+			debug("Couldn't get link-local address: %s",
+			      strerror_(-rc));
+		}
 	}
 
-	ip6->addr_seen = ip6->addr;
+	if (a)
+		ip6->addr_seen = a->addr.a6;
 
 	if (IN6_IS_ADDR_LINKLOCAL(&ip6->guest_gw))
 		ip6->our_tap_ll = ip6->guest_gw;
 	else
 		ip6->our_tap_addr = ip6->guest_gw;
 
-	if (IN6_IS_ADDR_UNSPECIFIED(&ip6->addr) ||
-	    IN6_IS_ADDR_UNSPECIFIED(&ip6->our_tap_ll))
+	if (IN6_IS_ADDR_UNSPECIFIED(&ip6->our_tap_ll))
 		return 0;
 
 	return ifi;
@@ -502,10 +767,12 @@ static unsigned int conf_ip6(unsigned int ifi, struct ip6_ctx *ip6)
 
 /**
  * conf_ip6_local() - Configure IPv6 addresses and attributes for local mode
- * @ip6:	IPv6 context (will be written)
+ * @c:		Execution context (will be written)
  */
-static void conf_ip6_local(struct ip6_ctx *ip6)
+static void conf_ip6_local(struct ctx *c)
 {
+	struct ip6_ctx *ip6 = &c->ip6;
+
 	if (IN6_IS_ADDR_UNSPECIFIED(&ip6->guest_gw))
 		ip6->guest_gw = IP6_LL_GUEST_GW;
 
@@ -603,9 +870,11 @@ static void usage(const char *name, FILE *f, int status)
 		"    default: 65520: maximum 802.3 MTU minus 802.3 header\n"
 		"                    length, rounded to 32 bits (IPv4 words)\n"
 		"  -a, --address ADDR	Assign IPv4 or IPv6 address ADDR[/PREFIXLEN]\n"
-		"    can be specified zero to two times (for IPv4 and IPv6)\n"
+		"    can be specified up to a maximum of %d times\n"
 		"    default: use addresses from interface with default route\n"
-		"  -n, --netmask MASK	Assign IPv4 MASK, dot-decimal or bits\n"
+		"  -n, --netmask MASK	Assign IPv4 MASK, dot-decimal or bits\n",
+		MAX_GUEST_ADDRS);
+	FPRINTF(f,
 		"    default: netmask from matching address on the host\n"
 		"  -M, --mac-addr ADDR	Use source MAC address ADDR\n"
 		"    default: 9a:55:9a:55:9a:55 (locally administered)\n"
@@ -632,7 +901,10 @@ static void usage(const char *name, FILE *f, int status)
 		"  -S, --search LIST	Space-separated list, search domains\n"
 		"    a single, empty option disables the DNS search list\n"
 		"  -H, --hostname NAME 	Hostname to configure client with\n"
-		"  --fqdn NAME		FQDN to configure client with\n");
+		"  --fqdn NAME		FQDN to configure client with\n"
+		"  --dhcp-opt CODE,VAL	Set DHCP option CODE to VAL\n"
+		"  --dhcp-boot FILE	Boot file name for network boot\n"
+		"  --dhcpv6-opt CODE,VAL	Set DHCPv6 option CODE to VAL\n");
 	if (strstr(name, "pasta"))
 		FPRINTF(f, "    default: don't use any search list\n");
 	else
@@ -742,6 +1014,7 @@ pasta_opts:
 		"    implied if PATH or NAME are given without --userns\n"
 		"  --no-netns-quit	Don't quit if filesystem-bound target\n"
 		"  			network namespace is deleted\n"
+		"  --no-pidns		Don't spawn command in a new PID namespace\n"
 		"  --config-net		Configure tap interface in namespace\n"
 		"  --no-copy-routes	DEPRECATED:\n"
 		"			Don't copy all routes to namespace\n"
@@ -749,7 +1022,8 @@ pasta_opts:
 		"			Don't copy all addresses to namespace\n"
 		"  --ns-mac-addr ADDR	Set MAC address on tap interface\n"
 		"  --no-splice		Disable inbound socket splicing\n"
-		"  --splice-only	Only enable loopback forwarding\n");
+		"  --splice-only	Only enable loopback forwarding\n"
+		"  --pass-fds		Preserve open file descriptors\n");
 
 	passt_exit(status);
 }
@@ -799,7 +1073,9 @@ enum passt_modes conf_mode(int argc, char *argv[])
  */
 static void conf_print(const struct ctx *c)
 {
+	char optbuf[INANY_ADDRSTRLEN * 2];
 	char buf[INANY_ADDRSTRLEN];
+	const struct guest_addr *a;
 	int i;
 
 	if (c->fd_control_listen >= 0)
@@ -847,19 +1123,26 @@ static void conf_print(const struct ctx *c)
 			     inet_ntop(AF_INET, &c->ip4.map_host_loopback,
 				       buf, sizeof(buf)));
 
-		if (!c->no_dhcp) {
+		a = fwd_get_addr(c, AF_INET, true, CONF_ADDR_ANY);
+		if (a && !c->no_dhcp) {
 			uint32_t mask;
+			int plen = 0;
 
-			mask = htonl(0xffffffff << (32 - c->ip4.prefix_len));
+			inany_prefix_v4(&a->addr, a->prefix_len, &plen);
+			mask = IN4_MASK(plen);
 
 			info("DHCP:");
 			info("    assign: %s",
-			     inet_ntop(AF_INET, &c->ip4.addr, buf, sizeof(buf)));
+			     inany_ntop(&a->addr, buf, sizeof(buf)));
 			info("    mask: %s",
-			     inet_ntop(AF_INET, &mask,        buf, sizeof(buf)));
+			     inet_ntop(AF_INET, &mask, buf, sizeof(buf)));
 			info("    router: %s",
 			     inet_ntop(AF_INET, &c->ip4.guest_gw,
 				       buf, sizeof(buf)));
+			for (i = 1; i < 255; i++) {
+				if (dhcp_opt_to_str(i, buf, sizeof(buf)))
+					info("    option %u: %s", i, buf);
+			}
 		}
 
 		for (i = 0; i < ARRAY_SIZE(c->ip4.dns); i++) {
@@ -867,8 +1150,8 @@ static void conf_print(const struct ctx *c)
 				break;
 			if (!i)
 				info("DNS:");
-			inet_ntop(AF_INET, &c->ip4.dns[i], buf, sizeof(buf));
-			info("    %s", buf);
+			info("    %s", inet_ntop(AF_INET, &c->ip4.dns[i],
+						 buf, sizeof(buf)));
 		}
 
 		for (i = 0; *c->dns_search[i].n; i++) {
@@ -893,13 +1176,22 @@ static void conf_print(const struct ctx *c)
 		else
 			goto dns6;
 
-		info("    assign: %s",
-		     inet_ntop(AF_INET6, &c->ip6.addr, buf, sizeof(buf)));
+		a = fwd_get_addr(c, AF_INET6, true, CONF_ADDR_ANY);
+		if (a)
+			info("    assign: %s",
+			     inany_ntop(&a->addr, buf, sizeof(buf)));
 		info("    router: %s",
 		     inet_ntop(AF_INET6, &c->ip6.guest_gw, buf, sizeof(buf)));
 		info("    our link-local: %s",
 		     inet_ntop(AF_INET6, &c->ip6.our_tap_ll,
 			       buf, sizeof(buf)));
+		for (i = 1; i < UINT16_MAX; i++) {
+			int offset = 0;
+
+			while (dhcpv6_opt_to_str(i, optbuf,
+						 sizeof(optbuf), &offset))
+				info("    option %u: %s", i, optbuf);
+		}
 
 dns6:
 		for (i = 0; i < ARRAY_SIZE(c->ip6.dns); i++) {
@@ -907,8 +1199,10 @@ dns6:
 			    break;
 			if (!i)
 				info("DNS:");
-			inet_ntop(AF_INET6, &c->ip6.dns[i], buf, sizeof(buf));
-			info("    %s", buf);
+			info("    %s",
+			     inet_ntop(AF_INET6, &c->ip6.dns[i],
+				       buf, sizeof(buf)));
+
 		}
 
 		for (i = 0; *c->dns_search[i].n; i++) {
@@ -1117,39 +1411,6 @@ static void conf_open_files(struct ctx *c)
 }
 
 /**
- * parse_mac() - Parse a MAC address from a string
- * @mac:	Binary MAC address, initialised on success
- * @str:	String to parse
- *
- * Parses @str as an Ethernet MAC address stored in @mac on success.  Exits on
- * failure.
- */
-static void parse_mac(unsigned char mac[ETH_ALEN], const char *str)
-{
-	size_t i;
-
-	if (strlen(str) != (ETH_ALEN * 3 - 1))
-		goto fail;
-
-	for (i = 0; i < ETH_ALEN; i++) {
-		const char *octet = str + 3 * i;
-		unsigned long b;
-		char *end;
-
-		errno = 0;
-		b = strtoul(octet, &end, 16);
-		if (b > UCHAR_MAX || errno || end != octet + 2 ||
-		    *end != ((i == ETH_ALEN - 1) ? '\0' : ':'))
-			goto fail;
-		mac[i] = b;
-	}
-	return;
-
-fail:
-	die("Invalid MAC address: %s", str);
-}
-
-/**
  * conf_sock_listen() - Start listening for connections on configuration socket
  * @c:		Execution context
  */
@@ -1169,35 +1430,38 @@ static void conf_sock_listen(const struct ctx *c)
 }
 
 /**
- * conf_tap_fd() - Read tap fd as supplied by -F command line option
+ * conf_fds() - Read fds as supplied by -F/--fd and --pass-fds options
+ * @c:		Execution context
  * @argc:	Argument count
  * @argv:	Command line options
- *
- * Return: fd number from --fd option, or -1 if not supplied
  */
-int conf_tap_fd(int argc, char **argv)
+void conf_fds(struct ctx *c, int argc, char **argv)
 {
-	const struct option optfd[] = {	{ "fd", required_argument, NULL, 'F' },
-					{ 0 }, };
-	const char *fdarg = NULL, *p;
-	unsigned long val;
+	const struct option opt[] = {
+		{ "fd",       required_argument, NULL, 'F' },
+		{ "pass-fds", no_argument,       NULL, 2 },
+		{ 0 },
+	};
 	int name;
 
+	c->fd_tap = -1;
+	c->pass_fds = false;
 	optind = 0;
 	do {
-		name = getopt_long(argc, argv, "-:F:", optfd, NULL);
-		if (name == 'F')
-			fdarg = optarg;
+		name = getopt_long(argc, argv, "-:F:", opt, NULL);
+		if (name == 'F') {
+			const char *p = optarg;
+			unsigned long val;
+
+			if (!parse_unsigned(&p, 0, &val) || !parse_eoi(p) ||
+			    val > INT_MAX)
+				die("Invalid --fd: %s", optarg);
+
+			c->fd_tap = (int)val;
+		} else if (name == 2) {
+			c->pass_fds = true;
+		}
 	} while (name != -1);
-
-	if (!fdarg)
-		return -1;
-
-	p = fdarg;
-	if (!parse_unsigned(&p, 0, &val) || !parse_eoi(p) || val > INT_MAX)
-		die("Invalid --fd: %s", fdarg);
-
-	return val;
 }
 
 /**
@@ -1245,16 +1509,11 @@ static bool conf_addr(struct ctx *c, char *arg, uint8_t opt_n)
 	    inany_is_loopback(&addr))
 		goto bad;
 
-	if (a4) {
-		c->ip4.addr = *a4;
-		c->ip4.prefix_len = prefix_len - 96;
-		c->ip4.addr_fixed = true;
+	fwd_set_addr(c, &addr, CONF_ADDR_USER, prefix_len);
+	if (a4)
 		c->ip4.no_copy_addrs = true;
-	} else {
-		c->ip6.addr = addr.a6;
-		c->ip6.addr_fixed = true;
+	else
 		c->ip6.no_copy_addrs = true;
-	}
 
 	return is_prefix;
 
@@ -1348,6 +1607,11 @@ void conf(struct ctx *c, int argc, char **argv)
 		{"stats", required_argument,		NULL,		31 },
 		{"conf-path",	required_argument,	NULL,		'c' },
 		{"chroot-fallback", no_argument,	NULL, 		32 },
+		{"no-pidns",	no_argument,		NULL,		33 },
+		{"dhcp-opt", required_argument,		NULL,		34 },
+		{"dhcp-boot", required_argument,	NULL,		35 },
+		{"pass-fds",	no_argument,		NULL,		36 },
+		{"dhcpv6-opt",	required_argument,	NULL,		37 },
 		{ 0 },
 	};
 	const char *optstring = "+dqfel:hs:c:F:I:p:P:m:a:n:M:g:i:o:D:S:H:461t:u:T:U:";
@@ -1360,8 +1624,11 @@ void conf(struct ctx *c, int argc, char **argv)
 	unsigned long max_mtu = IP_MAX_MTU;
 	struct fqdn *dnss = c->dns_search;
 	unsigned int ifi4 = 0, ifi6 = 0;
+	unsigned long dhcpv6_opt_code;
 	bool opt_a_is_prefix = false;
 	const char *logfile = NULL;
+	unsigned long optcode;
+	struct guest_addr *a;
 	char *runas = NULL;
 	size_t logsize = 0;
 	uint8_t opt_n = 0;
@@ -1411,7 +1678,10 @@ void conf(struct ctx *c, int argc, char **argv)
 			if (c->mode != MODE_PASTA)
 				die("--ns-mac-addr is for pasta mode only");
 
-			parse_mac(c->guest_mac, optarg);
+			p = optarg;
+			if (!parse_mac(&p, c->guest_mac) ||
+			    !parse_eoi(p))
+				die("Invalid MAC address: %s", optarg);
 			break;
 		case 5:
 			if (c->mode != MODE_PASTA)
@@ -1589,6 +1859,48 @@ void conf(struct ctx *c, int argc, char **argv)
 		case 32:
 			c->chroot_fallback = true;
 			break;
+		case 33:
+			if (c->mode != MODE_PASTA)
+				die("--no-pidns is for pasta mode only");
+
+			c->no_pidns = true;
+			break;
+		case 34:
+			p = optarg;
+
+			if (!parse_unsigned(&p, 0, &optcode) ||
+			    !parse_literal(&p, ",")) {
+				die("--dhcp-opt requires CODE,VALUE format");
+			}
+
+			if (optcode < 1 || optcode > 254) {
+				die("DHCP option code must be 1-254: %s",
+				    optarg);
+			}
+
+			dhcp_set_opt(optcode, p);
+			break;
+		case 35:
+			dhcp_set_opt(67, optarg);
+			break;
+		case 36:
+			/* --pass-fds was parsed early */
+			if (c->mode != MODE_PASTA)
+				die("--pass-fds is for pasta mode only");
+			break;
+		case 37:
+			p = optarg;
+
+			if (!parse_unsigned(&p, 0, &dhcpv6_opt_code) ||
+			    !parse_literal(&p, ","))
+				die("--dhcpv6-opt requires CODE,VALUE format");
+
+			if (dhcpv6_opt_code == 0 ||
+			    dhcpv6_opt_code > UINT16_MAX)
+				die("Invalid DHCPv6 option code: %s", optarg);
+
+			dhcpv6_set_opt(dhcpv6_opt_code, p);
+			break;
 		case 'd':
 			c->debug = 1;
 			c->quiet = 0;
@@ -1625,7 +1937,7 @@ void conf(struct ctx *c, int argc, char **argv)
 			c->fd_control_listen = c->fd_control = -1;
 			break;
 		case 'F':
-			/* --fd was parsed early and c->fd_tap set in main() */
+			/* --fd was parsed early */
 			c->one_off = true;
 			*c->sock_path = 0;
 			break;
@@ -1674,11 +1986,18 @@ void conf(struct ctx *c, int argc, char **argv)
 			if (opt_a_is_prefix)
 				die("Redundant prefix length specification");
 
-			c->ip4.prefix_len = conf_ip4_prefix(optarg);
-			opt_n = c->ip4.prefix_len + 96;
+			opt_n = conf_ip4_prefix(optarg) + 96;
+
+			for_each_addr(a, c->addrs, c->addr_count, AF_INET) {
+				a->prefix_len = opt_n;
+				break;
+			}
 			break;
 		case 'M':
-			parse_mac(c->our_tap_mac, optarg);
+			p = optarg;
+			if (!parse_mac(&p, c->our_tap_mac) ||
+			    !parse_eoi(p))
+				die("Invalid MAC address: %s", optarg);
 			break;
 		case 'g':
 			if (inet_pton(AF_INET6, optarg, &c->ip6.guest_gw) &&
@@ -1842,6 +2161,9 @@ void conf(struct ctx *c, int argc, char **argv)
 		if (c->no_splice)
 			die("--splice-only is incompatible with --no-splice");
 
+		if (c->fd_tap != -1)
+			die("--splice-only is incompatible with --fd");
+
 		c->host_lo_to_ns_lo = 1;
 		c->no_icmp = 1;
 		c->no_dns = 1;
@@ -1872,9 +2194,9 @@ void conf(struct ctx *c, int argc, char **argv)
 
 	nl_sock_init(c, false);
 	if (!v6_only && !c->splice_only)
-		c->ifi4 = conf_ip4(ifi4, &c->ip4);
+		c->ifi4 = conf_ip4(c, ifi4);
 	if (!v4_only && !c->splice_only)
-		c->ifi6 = conf_ip6(ifi6, &c->ip6);
+		c->ifi6 = conf_ip6(c, ifi6);
 
 	if (c->ifi4 && c->mtu < IPV4_MIN_MTU) {
 		warn("MTU %"PRIu16" is too small for IPv4 (minimum %u)",
@@ -1897,7 +2219,7 @@ void conf(struct ctx *c, int argc, char **argv)
 	if (!c->ifi4 && !v6_only) {
 		if (!c->splice_only) {
 			info("IPv4: no external interface as template, use local mode");
-			conf_ip4_local(&c->ip4);
+			conf_ip4_local(c);
 		}
 		c->ifi4 = -1;
 	}
@@ -1905,7 +2227,7 @@ void conf(struct ctx *c, int argc, char **argv)
 	if (!c->ifi6 && !v4_only) {
 		if (!c->splice_only) {
 			info("IPv6: no external interface as template, use local mode");
-			conf_ip6_local(&c->ip6);
+			conf_ip6_local(c);
 		}
 		c->ifi6 = -1;
 	}
@@ -1948,6 +2270,12 @@ void conf(struct ctx *c, int argc, char **argv)
 	else if (optind != argc)
 		die("Extra non-option argument: %s", argv[optind]);
 
+	if (c->pass_fds && *netns)
+		die("--pass-fds can only be used when spawning a command");
+
+	if (c->no_pidns && *netns)
+		die("--no-pidns is incompatible with PID or --netns");
+
 	conf_open_files(c);	/* Before any possible setuid() / setgid() */
 
 	isolate_user(c, uid, gid, !netns_only, userns);
@@ -1962,8 +2290,7 @@ void conf(struct ctx *c, int argc, char **argv)
 		if (*netns) {
 			pasta_open_ns(c, netns);
 		} else {
-			pasta_start_ns(c, uid, gid, !netns_only,
-				       argc - optind, argv + optind);
+			pasta_start_ns(c, argc - optind, argv + optind);
 		}
 	}
 
@@ -1976,7 +2303,7 @@ void conf(struct ctx *c, int argc, char **argv)
 	if (!c->ifi6) {
 		c->no_ndp = 1;
 		c->no_dhcpv6 = 1;
-	} else if (IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr)) {
+	} else if (!fwd_get_addr(c, AF_INET6, true, CONF_ADDR_ANY)) {
 		c->no_dhcpv6 = 1;
 	}
 
@@ -2216,6 +2543,7 @@ fail:
 void conf_handler(struct ctx *c, uint32_t events)
 {
 	if (events & EPOLLIN) {
+		enum pesto_status status = PESTO_STATUS_OK;
 		unsigned pif;
 
 		/* Clear pending tables */
@@ -2239,7 +2567,19 @@ void conf_handler(struct ctx *c, uint32_t events)
 				       "    ", "");
 		}
 
-		fwd_listen_switch(c);
+		if (fwd_listen_switch(c) < 0) {
+			status = PESTO_STATUS_ROLLBACK;
+			err("Error switching to new forwarding rules");
+
+			/* Switch back to old rules (still in c->fwd_pending) */
+			if (fwd_listen_switch(c) < 0) {
+				status = PESTO_STATUS_FAILED;
+				err("Couldn't restore old forwarding rules");
+			}
+		}
+
+		if (write_u8(c->fd_control, status) < 0)
+			warn_perror("Failed to write status on control socket");
 	}
 
 	if (events & EPOLLHUP) {

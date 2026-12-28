@@ -34,7 +34,7 @@
  * @seq_ack_from_tap:	Last ACK number received from tap
  * @seq_from_tap:	Next sequence for packets from tap (not actually sent)
  * @seq_ack_to_tap:	Last ACK number sent to tap
- * @seq_init_from_tap:	Initial sequence number from tap
+ * @seq_init_from_tap:	Guest sequence base for bytes acknowledged by the peer
  */
 struct tcp_tap_conn {
 	/* Must be first element */
@@ -51,8 +51,14 @@ struct tcp_tap_conn {
 
 #define TCP_MSS_BITS			14
 	unsigned int	tap_mss		:TCP_MSS_BITS;
-#define MSS_SET(conn, mss)	(conn->tap_mss = (mss >> (16 - TCP_MSS_BITS)))
-#define MSS_GET(conn)		(conn->tap_mss << (16 - TCP_MSS_BITS))
+
+	/* Clamp non-zero MSS < 4 to 1 to avoid rounding to zero */
+#define MSS_SET(conn, mss)						\
+	(conn->tap_mss = (mss) ? MAX(1, (mss) >> (16 - TCP_MSS_BITS)) : 0)
+
+	/* tap_mss is stored as 1 for any non-zero MSS value <= 4 */
+#define MSS_GET(conn)							\
+	((conn->tap_mss == 1) ? 1 : (conn->tap_mss << (16 - TCP_MSS_BITS)))
 
 #define RTT_EXP_BITS			4
 	unsigned int	rtt_exp		:RTT_EXP_BITS;
@@ -130,7 +136,7 @@ struct tcp_tap_conn {
  * @seq_ack_from_tap:	Last ACK number received from tap
  * @seq_from_tap:	Next sequence for packets from tap (not actually sent)
  * @seq_ack_to_tap:	Last ACK number sent to tap
- * @seq_init_from_tap:	Initial sequence number from tap
+ * @seq_init_from_tap:	Guest sequence base for bytes acknowledged by the peer
 */
 struct tcp_tap_transfer {
 	uint8_t		pif[SIDES];

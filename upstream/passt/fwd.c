@@ -243,6 +243,63 @@ void fwd_neigh_table_init(const struct ctx *c)
 		fwd_neigh_table_update(c, &mga, c->our_tap_mac, true);
 }
 
+/**
+ * fwd_set_addr() - Add or update an address in the unified address array
+ * @c:		Execution context
+ * @addr:	Address to add (IPv4-mapped or IPv6)
+ * @flags:	CONF_ADDR_* flags for this address
+ * @prefix_len:	Prefix length in IPv6 format (96-128 for IPv4-mapped)
+ *
+ * Update the existing entry for @addr, if any, or append a new one
+ */
+void fwd_set_addr(struct ctx *c, const union inany_addr *addr,
+		  uint8_t flags, int prefix_len)
+{
+	struct guest_addr *a;
+
+	assert(flags);
+
+	for_each_addr(a, c->addrs, c->addr_count, inany_af(addr)) {
+		if (inany_equals(&a->addr, addr))
+			goto found;
+	}
+
+	if (c->addr_count >= MAX_GUEST_ADDRS)
+		return;
+
+	a = &c->addrs[c->addr_count++];
+
+found:
+	a->addr = *addr;
+	a->prefix_len = prefix_len;
+	a->flags = flags;
+}
+
+/**
+ * fwd_get_addr() - Get guest address entry matching criteria
+ * @c:		Execution context
+ * @af:		Address family (AF_INET, AF_INET6, or AF_UNSPEC for any)
+ * @global:	If true, match global only; if false, match link-local only
+ * @flags:	Required provenance flags (any-match), 0 for any provenance
+ *
+ * Return: first address entry matching criteria, or NULL
+ */
+const struct guest_addr *fwd_get_addr(const struct ctx *c, sa_family_t af,
+				      bool global, uint8_t flags)
+{
+	const struct guest_addr *a;
+
+	for_each_addr(a, c->addrs, c->addr_count, af) {
+		if (inany_is_linklocal6(&a->addr) == global)
+			continue;
+		if (!(a->flags & flags))
+			continue;
+		return a;
+	}
+
+	return NULL;
+}
+
 /* Forwarding table storage, generally accessed via pointers in struct ctx */
 static struct fwd_table fwd_in;
 static struct fwd_table fwd_out;
@@ -536,8 +593,10 @@ int fwd_listen_init(const struct ctx *c)
 /**
  * fwd_listen_switch() - Switch from current to pending rules table
  * @c:		Execution context
+ *
+ * Return: 0 on success, -1 on failure
  */
-void fwd_listen_switch(struct ctx *c)
+int fwd_listen_switch(struct ctx *c)
 {
 	struct fwd_table *tmp[PIF_NUM_TYPES];
 	unsigned i;
@@ -549,9 +608,8 @@ void fwd_listen_switch(struct ctx *c)
 		if (!fwd)
 			continue;
 
-		debug("Flushing %u old %s rules", fwd->count, pif_name(i));
+		debug("Flushing %u %s rules", fwd->count, pif_name(i));
 		fwd_listen_close(fwd);
-		fwd->count = fwd->sock_count = 0;
 	}
 
 	/* Swap active and pending tables */
@@ -563,8 +621,7 @@ void fwd_listen_switch(struct ctx *c)
 	memcpy((void *)c->fwd_pending, &tmp, sizeof(c->fwd_pending));
 
 	/* Start listening on the new tables */
-	if (fwd_listen_init(c) < 0)
-		err("Error switching to new forwarding rules");
+	return fwd_listen_init(c);
 }
 
 /* See enum in kernel's include/net/tcp_states.h */
@@ -596,7 +653,11 @@ static void procfs_scan_listen(int fd, unsigned int lstate, uint8_t *map)
 	}
 
 	lineread_init(&lr, fd);
-	lineread_get(&lr, &line); /* throw away header */
+	if (lineread_get(&lr, &line) <= 0) { /* throw away header */
+		warn("Failed to read /proc/net file");
+		return;
+	}
+
 	while (lineread_get(&lr, &line) > 0) {
 		/* != 2 if conversion fails */
 		/* NOLINTNEXTLINE(bugprone-unchecked-string-to-number-conversion,cert-err34-c) */
@@ -628,51 +689,47 @@ static bool has_scan_rules(const struct fwd_table *fwd, uint8_t proto)
 }
 
 /**
- * fwd_scan_ports_tcp() - Scan /proc to update TCP forwarding map
- * @fwd:	Forwarding table
- * @scan:	Scanning state to update
- * @exclude:	Ports to _not_ forward
+ * fwd_scan_ports_pif() - Scan /proc to update forwarding maps for a given pif
+ * @fwd:		Forwarding table
+ * @tcp:		TCP scanning state to update
+ * @udp:		UDP scanning state to update
+ * @exclude_tcp:	TCP ports to _not_ forward
+ * @exclude_udp:	UDP ports to _not_ forward
  */
-static void fwd_scan_ports_tcp(const struct fwd_table *fwd,
-			       struct fwd_scan *scan, const uint8_t *exclude)
+static void fwd_scan_ports_pif(const struct fwd_table *fwd,
+			       struct fwd_scan *tcp, struct fwd_scan *udp,
+			       const uint8_t *exclude_tcp,
+			       const uint8_t *exclude_udp)
 {
-	if (!has_scan_rules(fwd, IPPROTO_TCP))
+	bool scan_tcp = has_scan_rules(fwd, IPPROTO_TCP);
+	bool scan_udp = has_scan_rules(fwd, IPPROTO_UDP);
+	uint8_t *scan_map;
+
+	if (!scan_tcp && !scan_udp)
 		return;
-
-	memset(scan->map, 0, PORT_BITMAP_SIZE);
-	procfs_scan_listen(scan->scan4, TCP_LISTEN, scan->map);
-	procfs_scan_listen(scan->scan6, TCP_LISTEN, scan->map);
-	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
-}
-
-/**
- * fwd_scan_ports_udp() - Scan /proc to update UDP forwarding map
- * @fwd:	Forwarding table
- * @scan:	Scanning state to update
- * @tcp_scan:	Corresponding TCP scanning state
- * @exclude:	Ports to _not_ forward
- */
-static void fwd_scan_ports_udp(const struct fwd_table *fwd,
-			       struct fwd_scan *scan,
-			       const struct fwd_scan *tcp_scan,
-			       const uint8_t *exclude)
-{
-	if (!has_scan_rules(fwd, IPPROTO_UDP))
-		return;
-
-	memset(scan->map, 0, PORT_BITMAP_SIZE);
-	procfs_scan_listen(scan->scan4, UDP_LISTEN, scan->map);
-	procfs_scan_listen(scan->scan6, UDP_LISTEN, scan->map);
 
 	/* Also forward UDP ports with the same numbers as bound TCP ports.
 	 * This is useful for a handful of protocols (e.g. iperf3) where a TCP
 	 * control port is used to set up transfers on a corresponding UDP
 	 * port.
+	 *
+	 * Use the UDP map for the raw TCP snapshot when needed, so TCP
+	 * exclusions don't affect UDP discovery.
+	 * Otherwise scan directly into the TCP map.  Disabled maps stay intact.
 	 */
-	procfs_scan_listen(tcp_scan->scan4, TCP_LISTEN, scan->map);
-	procfs_scan_listen(tcp_scan->scan6, TCP_LISTEN, scan->map);
+	scan_map = scan_udp ? udp->map : tcp->map;
+	memset(scan_map, 0, PORT_BITMAP_SIZE);
+	procfs_scan_listen(tcp->scan4, TCP_LISTEN, scan_map);
+	procfs_scan_listen(tcp->scan6, TCP_LISTEN, scan_map);
 
-	bitmap_and_not(scan->map, PORT_BITMAP_SIZE, scan->map, exclude);
+	if (scan_tcp)
+		bitmap_and_not(tcp->map, PORT_BITMAP_SIZE, scan_map, exclude_tcp);
+
+	if (scan_udp) {
+		procfs_scan_listen(udp->scan4, UDP_LISTEN, udp->map);
+		procfs_scan_listen(udp->scan6, UDP_LISTEN, udp->map);
+		bitmap_and_not(udp->map, PORT_BITMAP_SIZE, udp->map, exclude_udp);
+	}
 }
 
 /**
@@ -716,12 +773,10 @@ static void fwd_scan_ports(struct ctx *c)
 	current_listen_map(excl_udp_out, c->fwd[PIF_HOST], IPPROTO_UDP);
 	current_listen_map(excl_udp_in, c->fwd[PIF_SPLICE], IPPROTO_UDP);
 
-	fwd_scan_ports_tcp(c->fwd[PIF_SPLICE], &c->tcp.scan_out, excl_tcp_out);
-	fwd_scan_ports_tcp(c->fwd[PIF_HOST], &c->tcp.scan_in, excl_tcp_in);
-	fwd_scan_ports_udp(c->fwd[PIF_SPLICE], &c->udp.scan_out,
-			   &c->tcp.scan_out, excl_udp_out);
-	fwd_scan_ports_udp(c->fwd[PIF_HOST], &c->udp.scan_in,
-			   &c->tcp.scan_in, excl_udp_in);
+	fwd_scan_ports_pif(c->fwd[PIF_SPLICE], &c->tcp.scan_out,
+			   &c->udp.scan_out, excl_tcp_out, excl_udp_out);
+	fwd_scan_ports_pif(c->fwd[PIF_HOST], &c->tcp.scan_in,
+			   &c->udp.scan_in, excl_tcp_in, excl_udp_in);
 }
 
 /**
@@ -791,69 +846,9 @@ static bool is_dns_flow(uint8_t proto, const struct flowside *ini)
 }
 
 /**
- * fwd_guest_accessible4() - Is IPv4 address guest-accessible
+ * fwd_guest_accessible() - Is address guest-accessible
  * @c:		Execution context
- * @addr:	Host visible IPv4 address
- *
- * Return: true if @addr on the host is accessible to the guest without
- *         translation, false otherwise
- */
-static bool fwd_guest_accessible4(const struct ctx *c,
-				    const struct in_addr *addr)
-{
-	if (IN4_IS_ADDR_LOOPBACK(addr))
-		return false;
-
-	/* In socket interfaces 0.0.0.0 generally means "any" or unspecified,
-	 * however on the wire it can mean "this host on this network".  Since
-	 * that has a different meaning for host and guest, we can't let it
-	 * through untranslated.
-	 */
-	if (IN4_IS_ADDR_UNSPECIFIED(addr))
-		return false;
-
-	/* For IPv4, addr_seen is initialised to addr, so is always a valid
-	 * address
-	 */
-	if (IN4_ARE_ADDR_EQUAL(addr, &c->ip4.addr) ||
-	    IN4_ARE_ADDR_EQUAL(addr, &c->ip4.addr_seen))
-		return false;
-
-	return true;
-}
-
-/**
- * fwd_guest_accessible6() - Is IPv6 address guest-accessible
- * @c:		Execution context
- * @addr:	Host visible IPv6 address
- *
- * Return: true if @addr on the host is accessible to the guest without
- *         translation, false otherwise
- */
-static bool fwd_guest_accessible6(const struct ctx *c,
-				  const struct in6_addr *addr)
-{
-	if (IN6_IS_ADDR_LOOPBACK(addr))
-		return false;
-
-	if (IN6_ARE_ADDR_EQUAL(addr, &c->ip6.addr))
-		return false;
-
-	/* For IPv6, addr_seen starts unspecified, because we don't know what LL
-	 * address the guest will take until we see it.  Only check against it
-	 * if it has been set to a real address.
-	 */
-	if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr_seen) &&
-	    IN6_ARE_ADDR_EQUAL(addr, &c->ip6.addr_seen))
-		return false;
-
-	return true;
-}
-
-/**
- * fwd_guest_accessible() - Is IPv[46] address guest-accessible
- * @c:		Execution context
- * @addr:	Host visible IPv[46] address
+ * @addr:	Host visible address (IPv4 or IPv6)
  *
  * Return: true if @addr on the host is accessible to the guest without
  *         translation, false otherwise
@@ -861,12 +856,40 @@ static bool fwd_guest_accessible6(const struct ctx *c,
 static bool fwd_guest_accessible(const struct ctx *c,
 				 const union inany_addr *addr)
 {
-	const struct in_addr *a4 = inany_v4(addr);
+	const struct guest_addr *a;
 
-	if (a4)
-		return fwd_guest_accessible4(c, a4);
+	if (inany_is_loopback(addr))
+		return false;
 
-	return fwd_guest_accessible6(c, &addr->a6);
+	/* In socket interfaces 0.0.0.0 generally means "any" or unspecified,
+	 * however on the wire it can mean "this host on this network".  Since
+	 * that has a different meaning for host and guest, we can't let it
+	 * through untranslated.
+	 */
+	if (inany_is_unspecified(addr))
+		return false;
+
+	/* Check against all configured guest addresses */
+	for_each_addr(a, c->addrs, c->addr_count, AF_UNSPEC) {
+		if (inany_equals(addr, &a->addr))
+			return false;
+	}
+
+	/* Also check addr_seen: it tracks the address the guest is actually
+	 * using, which may differ from configured addresses.
+	 */
+	if (inany_equals4(addr, &c->ip4.addr_seen))
+		return false;
+
+	/* For IPv6, addr_seen starts unspecified, because we don't know what LL
+	 * address the guest will take until we see it.  Only check against it
+	 * if it has been set to a real address.
+	 */
+	if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr_seen) &&
+	    inany_equals6(addr, &c->ip6.addr_seen))
+		return false;
+
+	return true;
 }
 
 /**
@@ -881,16 +904,21 @@ static bool fwd_guest_accessible(const struct ctx *c,
 static void nat_outbound(const struct ctx *c, const union inany_addr *addr,
 			 union inany_addr *translated)
 {
-	if (inany_equals4(addr, &c->ip4.map_host_loopback))
+	const struct guest_addr *ga;
+
+	if (inany_equals4(addr, &c->ip4.map_host_loopback)) {
 		*translated = inany_loopback4;
-	else if (inany_equals6(addr, &c->ip6.map_host_loopback))
+	} else if (inany_equals6(addr, &c->ip6.map_host_loopback)) {
 		*translated = inany_loopback6;
-	else if (inany_equals4(addr, &c->ip4.map_guest_addr))
-		*translated = inany_from_v4(c->ip4.addr);
-	else if (inany_equals6(addr, &c->ip6.map_guest_addr))
-		translated->a6 = c->ip6.addr;
-	else
+	} else if (inany_equals4(addr, &c->ip4.map_guest_addr)) {
+		ga = fwd_get_addr(c, AF_INET, true, CONF_ADDR_ANY);
+		*translated = ga ? ga->addr : inany_any4;
+	} else if (inany_equals6(addr, &c->ip6.map_guest_addr)) {
+		ga = fwd_get_addr(c, AF_INET6, true, CONF_ADDR_ANY);
+		translated->a6 = ga ? ga->addr.a6 : in6addr_any;
+	} else {
 		*translated = *addr;
+	}
 }
 
 /**
@@ -907,10 +935,12 @@ uint8_t fwd_nat_from_tap(const struct ctx *c, uint8_t proto,
 			 const struct flowside *ini, struct flowside *tgt)
 {
 	if (is_dns_flow(proto, ini) &&
-	    inany_equals4(&ini->oaddr, &c->ip4.dns_match))
+	    inany_equals4(&ini->oaddr, &c->ip4.dns_match) &&
+	    !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_host))
 		tgt->eaddr = inany_from_v4(c->ip4.dns_host);
 	else if (is_dns_flow(proto, ini) &&
-		   inany_equals6(&ini->oaddr, &c->ip6.dns_match))
+		 inany_equals6(&ini->oaddr, &c->ip6.dns_match) &&
+		 !IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns_host))
 		tgt->eaddr.a6 = c->ip6.dns_host;
 	else
 		nat_outbound(c, &ini->oaddr, &tgt->eaddr);
@@ -995,16 +1025,23 @@ bool nat_inbound(const struct ctx *c, const union inany_addr *addr,
 	} else if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.map_host_loopback) &&
 		   inany_equals6(addr, &in6addr_loopback)) {
 		translated->a6 = c->ip6.map_host_loopback;
-	} else if (!IN4_IS_ADDR_UNSPECIFIED(&c->ip4.map_guest_addr) &&
-		   inany_equals4(addr, &c->ip4.addr)) {
-		*translated = inany_from_v4(c->ip4.map_guest_addr);
-	} else if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.map_guest_addr) &&
-		   inany_equals6(addr, &c->ip6.addr)) {
-		translated->a6 = c->ip6.map_guest_addr;
-	} else if (fwd_guest_accessible(c, addr)) {
-		*translated = *addr;
 	} else {
-		return false;
+		const struct guest_addr *ga4, *ga6;
+
+		ga4 = fwd_get_addr(c, AF_INET, true, CONF_ADDR_ANY);
+		ga6 = fwd_get_addr(c, AF_INET6, true, CONF_ADDR_ANY);
+
+		if (!IN4_IS_ADDR_UNSPECIFIED(&c->ip4.map_guest_addr) &&
+		    ga4 && inany_equals(addr, &ga4->addr)) {
+			*translated = inany_from_v4(c->ip4.map_guest_addr);
+		} else if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.map_guest_addr) &&
+			   ga6 && inany_equals(addr, &ga6->addr)) {
+			translated->a6 = c->ip6.map_guest_addr;
+		} else if (fwd_guest_accessible(c, addr)) {
+			*translated = *addr;
+		} else {
+			return false;
+		}
 	}
 
 	return true;

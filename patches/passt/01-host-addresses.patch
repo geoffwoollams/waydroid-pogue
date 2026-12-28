@@ -7,23 +7,34 @@ diff --git a/conf.c b/conf.c
   * Author: Stefano Brivio <sbrivio@redhat.com>
 + *
 + * Changed for waydroid-pogue in December 2026: a resolver at the host's main
-+ * address goes by way of --dns-forward too
++ * addresses goes by way of --dns-forward too
   */
  
  #include <arpa/inet.h>
-@@ -120,9 +123,14 @@
+@@ -120,15 +123,25 @@ static unsigned add_dns6(struct ctx *c, const struct in6_addr *addr,
+  */
+ static void add_dns_resolv4(struct ctx *c, struct in_addr *ns, unsigned *idx)
+ {
++	const struct guest_addr *a;
++	bool guest_has = false;
++
++	for_each_addr(a, c->addrs, c->addr_count, AF_INET)
++		guest_has |= inany_equals4(&a->addr, ns);
++
+ 	if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_host))
+ 		c->ip4.dns_host = *ns;
+ 
  	/* Special handling if guest or container can only access local
  	 * addresses via redirect, or if the host gateway is also a resolver and
  	 * we shadow its address
 +	 *
-+	 * The guest usually has the host's main address itself, and would look
-+	 * for a resolver there in vain.
++	 * The guest usually has the host's main addresses itself, and would
++	 * look for a resolver there in vain.
  	 */
  	if (IN4_IS_ADDR_LOOPBACK(ns) ||
 -	    IN4_ARE_ADDR_EQUAL(ns, &c->ip4.map_host_loopback)) {
 +	    IN4_ARE_ADDR_EQUAL(ns, &c->ip4.map_host_loopback) ||
-+	    (IN4_ARE_ADDR_EQUAL(ns, &c->ip4.addr) &&
-+	     !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match))) {
++	    (guest_has && !IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match))) {
  		if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.dns_match)) {
  			if (IN4_IS_ADDR_UNSPECIFIED(&c->ip4.map_host_loopback))
  				return;		/* Address unreachable */
@@ -40,7 +51,7 @@ diff --git a/flow.c b/flow.c
   */
  
  #include <errno.h>
-@@ -527,6 +530,11 @@
+@@ -541,6 +544,11 @@ struct flowside *flow_target(const struct ctx *c, union flow *flow,
  	case PIF_TAP:
  		memcpy(f->tap_omac, MAC_UNDEF, ETH_ALEN);
  		tgtpif = fwd_nat_from_tap(c, proto, ini, tgt);
@@ -65,10 +76,11 @@ diff --git a/fwd.c b/fwd.c
   */
  
  #include <assert.h>
-@@ -894,6 +897,67 @@
+@@ -921,6 +924,67 @@ static void nat_outbound(const struct ctx *c, const union inany_addr *addr,
+ 	}
  }
  
- /**
++/**
 + * fwd_is_given_dns() - Is this a DNS server we told the guest to use?
 + * @c:		Execution context
 + * @addr:	Address as the guest gave it
@@ -129,13 +141,12 @@ diff --git a/fwd.c b/fwd.c
 +			       IN6_IS_ADDR_LINKLOCAL(&addr->a6) ? c->ifi6 : 0);
 +}
 +
-+/**
+ /**
   * fwd_nat_from_tap() - Determine to forward a flow from the tap interface
   * @c:		Execution context
-  * @proto:	Protocol (IP L4 protocol number)
-@@ -912,6 +976,9 @@
- 	else if (is_dns_flow(proto, ini) &&
- 		   inany_equals6(&ini->oaddr, &c->ip6.dns_match))
+@@ -942,6 +1006,9 @@ uint8_t fwd_nat_from_tap(const struct ctx *c, uint8_t proto,
+ 		 inany_equals6(&ini->oaddr, &c->ip6.dns_match) &&
+ 		 !IN6_IS_ADDR_UNSPECIFIED(&c->ip6.dns_host))
  		tgt->eaddr.a6 = c->ip6.dns_host;
 +	else if (!(is_dns_flow(proto, ini) && fwd_is_given_dns(c, &ini->oaddr)) &&
 +		 fwd_is_kept_host(c, &ini->oaddr))
@@ -156,10 +167,11 @@ diff --git a/netlink.c b/netlink.c
   */
  
  #include <sched.h>
-@@ -254,6 +257,80 @@
+@@ -253,6 +256,80 @@ static int nl_do(int s, void *req, uint16_t type, uint16_t flags, ssize_t len)
+ 	return status;
  }
  
- /**
++/**
 + * nl_addr_is_host() - Is an address one of the host's own, by its routes now?
 + * @af:		Address family, AF_INET or AF_INET6
 + * @addr:	Address, struct in_addr or struct in6_addr
@@ -233,10 +245,9 @@ diff --git a/netlink.c b/netlink.c
 +	return false;
 +}
 +
-+/**
+ /**
   * nl_get_ext_if() - Get interface index supporting IP version being probed
   * @s:	Netlink socket
-  * @af:	Address family (AF_INET or AF_INET6) to look for connectivity
 diff --git a/netlink.h b/netlink.h
 --- a/netlink.h
 +++ b/netlink.h
@@ -250,7 +261,7 @@ diff --git a/netlink.h b/netlink.h
   */
  
  #ifndef NETLINK_H
-@@ -15,6 +18,7 @@
+@@ -15,6 +18,7 @@ extern int nl_sock_ns;
  
  void nl_sock_init(const struct ctx *c, bool ns);
  unsigned int nl_get_ext_if(int s, sa_family_t af);
@@ -269,7 +280,7 @@ diff --git a/passt.1 b/passt.1
  .TH passt 1
  
  .SH NAME
-@@ -392,6 +393,9 @@
+@@ -393,6 +394,9 @@ Don't remap TCP connections and untracked UDP traffic, with the gateway address
  as destination, to the host. Implied if there is no gateway on the selected
  default route, or if there is no default route, for any of the enabled address
  families.

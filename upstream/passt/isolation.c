@@ -89,6 +89,7 @@
 #include <linux/seccomp.h>
 
 #include "util.h"
+#include "linux_dep.h"
 #include "seccomp.h"
 #include "passt.h"
 #include "log.h"
@@ -248,47 +249,132 @@ void isolate_initial(void)
 	drop_caps_ep_except(keep);
 }
 
-/*
- * isolate_fds() - Close leaked files, but not --fd, stdin, stdout, stderr
+/**
+ * isolate_fds() - Close leaked files if applicable
+ * @c:		Execution context
  * @argc:	Argument count
- * @argv:	Command line options, as we need to skip any file given via --fd
+ * @argv:	Command line options
  *
  * Should:
- *  - close all open files except for standard streams and the one from --fd
+ *  - close all open files except for standard streams and the one from --fd,
+ *    unless --pass-fds is used, in which case all fds are preserved
  *  - move the --fd descriptor out of the range 0-2
- *
- * Return: new fd number for descriptor from --fd, or -1 if not specified
+ *  - update the execution context
  */
-int isolate_fds(int argc, char **argv)
+void isolate_fds(struct ctx *c, int argc, char **argv)
 {
-	int fd, close_from = STDERR_FILENO + 1;
+	conf_fds(c, argc, argv);
 
-	fd = conf_tap_fd(argc, argv);
+	if (c->pass_fds) {
+		if (c->fd_tap >= 0 && c->fd_tap < STDERR_FILENO + 1) {
+			/* Move the tap fd to a safer location */
+			int new_fd = fcntl(c->fd_tap, F_DUPFD,
+					   STDERR_FILENO + 1);
 
-	if (fd >= 0) {
-		/* Move the passed fd to a more convenient location */
-		if (fd != close_from			&&
-		    (dup2(fd, close_from) != close_from	||
-		     close(fd)))
-			die_perror("Could not move --fd descriptor");
-		fd = close_from++;
-	}
+			if (new_fd < 0 || close(c->fd_tap))
+				die_perror("Could not move --fd descriptor");
+			c->fd_tap = new_fd;
+		}
+	} else {
+		int close_from = STDERR_FILENO + 1;
 
-	if (close_range(close_from, ~0U, CLOSE_RANGE_UNSHARE)) {
-		if (errno == ENOSYS || errno == EINVAL) {
-			/* This probably means close_range() or the
-			 * CLOSE_RANGE_UNSHARE flag is not supported by the
-			 * kernel.  Not much we can do here except carry on and
-			 * hope for the best.
-			 */
-			warn(
+		if (c->fd_tap >= 0) {
+			/* Move the tap fd to a more convenient location */
+			if (c->fd_tap != close_from			&&
+			    (dup2(c->fd_tap, close_from) != close_from	||
+			     close(c->fd_tap)))
+				die_perror("Could not move --fd descriptor");
+			c->fd_tap = close_from++;
+		}
+
+		/* Close leaked file descriptors */
+		if (close_range(close_from, ~0U, CLOSE_RANGE_UNSHARE)) {
+			if (errno == ENOSYS || errno == EINVAL) {
+				/* This probably means close_range() or the
+				 * CLOSE_RANGE_UNSHARE flag is not supported by
+				 * the kernel.  Not much we can do here except
+				 * carry on and hope for the best.
+				*/
+				warn(
 "Can't use close_range() to ensure no files leaked by parent");
-		} else {
-			die_perror("Failed to close files leaked by parent");
+			} else {
+				die_perror("Failed to close files leaked by parent");
+			}
 		}
 	}
+}
 
-	return fd;
+/**
+ * enter_userns() - Enter a named user namespace
+ * @userns:	userns path to enter
+ */
+static void enter_userns(const char *userns)
+{
+	int ufd;
+
+	ufd = open(userns, O_RDONLY | O_CLOEXEC);
+	if (ufd < 0)
+		die_perror("Couldn't open user namespace %s", userns);
+
+	if (setns(ufd, CLONE_NEWUSER) != 0)
+		die_perror("Couldn't enter user namespace %s", userns);
+
+	close(ufd);
+}
+
+/**
+ * userns_holder() - Hold a clone()ed namespace open until killed
+ * @arg:	Unused
+ *
+ * Return: this function never returns
+ */
+static int userns_holder(void *arg)
+{
+	sigset_t set;
+
+	(void)arg;
+	/* If the parent dies with an error, so should we */
+	if (prctl(PR_SET_PDEATHSIG, SIGKILL))
+		die_perror("Couldn't set PR_SET_PDEATHSIG");
+
+	/* Wait until the parent kills us */
+	sigemptyset(&set);
+	sigwaitinfo(&set, NULL);
+
+	die("userns holder process wasn't killed");
+}
+
+/**
+ * create_userns() - Create a new userns to isolate ourselves
+ * @uid:	Parent UID to map to 0 within the namespace
+ * @gid:	Parent GID to map to 0 within the namespace
+ *
+ * Return: PID of the process holding the new userns
+ *
+ * Several things combine to make this more complicated than you'd expect.
+ * - We want to make the userns before we setuid() to nobody (or the userns
+ *   would be owned by nobody)
+ * - We still want to setuid() _after_ we enter the userns, which means
+ *   (parent-)nobody must be mapped within the userns
+ * - It's only possible to map the current user from within a userns, so we must
+ *   create that mapping from the parent
+ * - Therefore we can't create the userns with unshare(2), but must create it
+ *   by clone(2)ing a temporary holder process.
+ */
+static pid_t create_userns(uid_t uid, gid_t gid)
+{
+	char ns_fn_stack[NS_FN_STACK_SIZE]
+	__attribute__ ((aligned(__alignof__(max_align_t))));
+	pid_t pid;
+
+	pid = do_clone(userns_holder, ns_fn_stack, sizeof(ns_fn_stack),
+		       CLONE_NEWUSER | SIGCHLD, NULL);
+	if (pid < 0)
+		die_perror("Unable to create user namespace");
+
+	make_ugid_map(pid, uid, gid);
+
+	return pid;
 }
 
 /**
@@ -317,27 +403,41 @@ void isolate_user(const struct ctx *c, uid_t uid, gid_t gid, bool use_userns,
 			die_perror("Can't drop supplementary groups");
 	}
 
-	if (setgid(gid) != 0)
-		die_perror("Can't set GID to %u", gid);
+	/* If we're going to use a pre-existing userns (either named, or with
+	 * --netns-only the current one), we need to switch to drop root first.
+	 * However, if we're going to create our own userns, we need to delay
+	 * dropping root, because we don't our userns to be owned by nobody.
+	 */
+	if (*userns || !use_userns) {
+		if (setgid(gid) != 0)
+			die_perror("Can't set GID to %u", gid);
 
-	if (setuid(uid) != 0)
-		die_perror("Can't set UID to %u", uid);
+		if (setuid(uid) != 0)
+			die_perror("Can't set UID to %u", uid);
+	}
 
 	if (*userns) { /* If given a userns, join it */
-		int ufd;
+		enter_userns(userns);
+	} else if (use_userns) { /* Otherwise create our own */
+		pid_t holder_pid = create_userns(uid, gid);
+		char new_userns[PATH_MAX];
 
-		ufd = open(userns, O_RDONLY | O_CLOEXEC);
-		if (ufd < 0)
-			die_perror("Couldn't open user namespace %s", userns);
+		if (snprintf_check(new_userns, sizeof(new_userns),
+				   "/proc/%u/ns/user", holder_pid))
+			die_perror("Could not build userns path");
 
-		if (setns(ufd, CLONE_NEWUSER) != 0)
-			die_perror("Couldn't enter user namespace %s", userns);
+		enter_userns(new_userns);
 
-		close(ufd);
+		/* Now that we occupy the ns, we can kill the temporary holder */
+		if (kill(holder_pid, SIGKILL))
+			die_perror("Could not kill userns temporary holder");
 
-	} else if (use_userns) { /* Create and join a new userns */
-		if (unshare(CLONE_NEWUSER) != 0)
-			die_perror("Couldn't create user namespace");
+		/* Switch to our final uid/gid, which are mapped to 0 in the userns */
+		if (setgid(0) != 0)
+			die_perror("Can't set GID to 0 in userns");
+
+		if (setuid(0) != 0)
+			die_perror("Can't set UID to 0 in userns");
 	}
 
 	/* Joining a new userns gives us full capabilities; drop the
@@ -382,11 +482,12 @@ void isolate_user(const struct ctx *c, uid_t uid, gid_t gid, bool use_userns,
  * Should:
  *  - Move us to our own IPC and UTS namespaces
  *  - Move us to a mount namespace with only an empty directory
+ *  - Keep a detached copy of the directory of resolv.conf, if needed
  *  - Drop unneeded capabilities (in the new user namespace)
  * Mustn't:
  *  - Remove syscalls we need to daemonise
  */
-int isolate_prefork(const struct ctx *c)
+int isolate_prefork(struct ctx *c)
 {
 	int flags = CLONE_NEWIPC | CLONE_NEWNS | CLONE_NEWUTS;
 	uint64_t ns_caps = 0;
@@ -402,6 +503,9 @@ int isolate_prefork(const struct ctx *c)
 		err_perror("Failed to detach isolating namespaces");
 		return -errno;
 	}
+
+	/* This clones a mount: do it before they all become unbindable */
+	conf_resolv_watch(c);
 
 	if (mount("", "/", "", MS_UNBINDABLE | MS_REC, NULL)) {
 		err_perror("Failed to remount /");

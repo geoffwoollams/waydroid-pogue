@@ -224,20 +224,25 @@ static void udp_iov_init_one(const struct ctx *c, size_t i)
 	struct iovec *siov = &udp_iov_recv[i];
 	struct iovec *tiov = udp_l2_iov[i];
 
+	*siov = IOV_OF_LVALUE(payload->data);
+	mh->msg_iov	= siov;
+	mh->msg_iovlen	= 1;
+
+	/* The L2 buffers are only used by the tap datapath: skip them in
+	 * --splice-only mode so that their pages are never faulted in.
+	 */
+	if (c->splice_only)
+		return;
+
 	*meta = (struct udp_meta_t) {
 		.ip4h = L2_BUF_IP4_INIT(IPPROTO_UDP),
 		.ip6h = L2_BUF_IP6_INIT(IPPROTO_UDP),
 	};
 
-	*siov = IOV_OF_LVALUE(payload->data);
-
 	tiov[UDP_IOV_ETH] = IOV_OF_LVALUE(udp_eth_hdr[i]);
 	tiov[UDP_IOV_TAP] = tap_hdr_iov(c, &meta->taph);
 	tiov[UDP_IOV_PAYLOAD].iov_base = payload;
 	tiov[UDP_IOV_ETH_PAD].iov_base = eth_pad;
-
-	mh->msg_iov	= siov;
-	mh->msg_iovlen	= 1;
 }
 
 /**
@@ -705,13 +710,13 @@ static int udp_sock_errs(const struct ctx *c, int s, flow_sidx_t sidx,
 		n_err += rc;
 
 	if (rc < 0)
-		return -1; /* error reading error, unrecoverable */
+		goto fail; /* error reading error, unrecoverable */
 
 	errlen = sizeof(err);
 	if (getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &errlen) < 0 ||
 	    errlen != sizeof(err)) {
 		flow_perror_ratelimit(uflow, now, "Error reading SO_ERROR");
-		return -1;  /* error reading error, unrecoverable */
+		goto fail; /* error reading error, unrecoverable */
 	}
 
 	if (err) {
@@ -724,10 +729,16 @@ static int udp_sock_errs(const struct ctx *c, int s, flow_sidx_t sidx,
 		/* EPOLLERR, but no errors to clear !? */
 		flow_err_ratelimit(uflow, now,
 				   "EPOLLERR event without reported errors");
-		return -1; /* no way to clear, unrecoverable */
+		goto fail; /* no way to clear, unrecoverable */
 	}
 
 	return n_err;
+
+fail:
+	err_ratelimit(now,
+"UDP: Unrecoverable error on listening socket: (%s port %hu)",
+		      pif_name(pif), port);
+	return -1;
 }
 
 /**
@@ -856,12 +867,13 @@ static void udp_buf_sock_to_tap(const struct ctx *c, int s, int n,
  * udp_sock_fwd() - Forward datagrams from a possibly unconnected socket
  * @c:		Execution context
  * @s:		Socket to forward from
+ * @errors:	There are socket errors (EPOLLERR) to be flushed
  * @rule_hint:	Forwarding rule to use, or -1 if unknown
  * @frompif:	Interface to which @s belongs
  * @port:	Our (local) port number of @s
  * @now:	Current timestamp
  */
-void udp_sock_fwd(const struct ctx *c, int s, int rule_hint,
+void udp_sock_fwd(const struct ctx *c, int s, bool errors, int rule_hint,
 		  uint8_t frompif, in_port_t port, const struct timespec *now)
 {
 	union sockaddr_inany src;
@@ -876,14 +888,14 @@ void udp_sock_fwd(const struct ctx *c, int s, int rule_hint,
 		if (rc < 0) {
 			trace("Error peeking at socket address: %s",
 			      strerror_(-rc));
+
 			/* Clear errors & carry on */
 			if (udp_sock_errs(c, s, FLOW_SIDX_NONE,
 					  frompif, port, now) < 0) {
-				err_ratelimit(now,
-"UDP: Unrecoverable error on listening socket: (%s port %hu)",
-				    pif_name(frompif), port);
-				/* FIXME: what now?  close/re-open socket? */
+				; /* FIXME: what now?  close/re-open socket? */
 			}
+			errors = false;
+
 			continue;
 		}
 
@@ -918,6 +930,9 @@ void udp_sock_fwd(const struct ctx *c, int s, int rule_hint,
 				debug_perror("Failed to discard datagram");
 		}
 	}
+
+	if (errors)
+		udp_sock_errs(c, s, FLOW_SIDX_NONE, frompif, port, now);
 }
 
 /**
@@ -932,7 +947,7 @@ void udp_listen_sock_handler(const struct ctx *c,
 			     const struct timespec *now)
 {
 	if (events & (EPOLLERR | EPOLLIN)) {
-		udp_sock_fwd(c, ref.fd, ref.listen.rule,
+		udp_sock_fwd(c, ref.fd, events & EPOLLERR, ref.listen.rule,
 			     ref.listen.pif, ref.listen.port, now);
 	}
 }
@@ -1016,13 +1031,14 @@ fail:
  *
  * #syscalls sendmmsg
  */
-int udp_tap_handler(const struct ctx *c, uint8_t pif,
-		    sa_family_t af, const void *saddr, const void *daddr,
-		    uint8_t ttl, const struct pool *p, int idx,
-		    const struct timespec *now)
+unsigned int udp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+			     const void *saddr, const void *daddr, uint8_t ttl,
+			     const struct pool *p, int idx,
+			     const struct timespec *now)
 {
 	const struct flowside *toside;
 	struct mmsghdr mm[UIO_MAXIOV];
+	size_t packet_idx[UIO_MAXIOV + 1];
 	union sockaddr_inany to_sa;
 	struct iovec m[UIO_MAXIOV];
 	struct udphdr uh_storage;
@@ -1033,15 +1049,16 @@ int udp_tap_handler(const struct ctx *c, uint8_t pif,
 	flow_sidx_t tosidx;
 	in_port_t src, dst;
 	uint8_t topif;
+	size_t slot;
 
 	assert(!c->no_udp);
 
 	if (!packet_get(p, idx, &data))
-		return 1;
+		return packet_next(p, idx) - idx;
 
 	uh = IOV_PEEK_HEADER(&data, uh_storage);
 	if (!uh)
-		return 1;
+		return packet_next(p, idx) - idx;
 
 	/* The caller already checks that all the messages have the same source
 	 * and destination, so we can just take those from the first message.
@@ -1057,7 +1074,7 @@ int udp_tap_handler(const struct ctx *c, uint8_t pif,
 			       pif_name(pif),
 			       inet_ntop(af, saddr, sstr, sizeof(sstr)), src,
 			       inet_ntop(af, daddr, dstr, sizeof(dstr)), dst);
-		return 1;
+		return packet_next(p, idx) - idx;
 	}
 
 	topif = pif_at_sidx(tosidx);
@@ -1068,7 +1085,7 @@ int udp_tap_handler(const struct ctx *c, uint8_t pif,
 		flow_err_ratelimit(uflow, now,
 				   "No support for forwarding UDP from %s to %s",
 				   pif_name(frompif), pif_name(topif));
-		return 1;
+		return packet_next(p, idx) - idx;
 	}
 	toside = flowside_at_sidx(tosidx);
 
@@ -1077,10 +1094,14 @@ int udp_tap_handler(const struct ctx *c, uint8_t pif,
 
 	pif_sockaddr(c, &to_sa, topif, &toside->eaddr, toside->eport);
 
-	for (i = 0, j = 0; i < (int)p->count - idx && j < UIO_MAXIOV; i++) {
+	for (i = 0, j = 0, slot = idx;
+	     slot < p->count && j < UIO_MAXIOV && i < UIO_MAXIOV;
+	     slot = packet_next(p, slot), i++) {
 		const struct udphdr *uh_send;
 
-		if (!packet_get(p, idx + i, &data))
+		packet_idx[count] = slot;
+
+		if (!packet_get(p, slot, &data))
 			return p->count - idx;
 
 		uh_send = IOV_REMOVE_HEADER(&data, uh_storage);
@@ -1129,12 +1150,13 @@ int udp_tap_handler(const struct ctx *c, uint8_t pif,
 
 		count++;
 	}
+	packet_idx[count] = slot;
 
 	count = sendmmsg(s, mm, count, MSG_NOSIGNAL);
 	if (count < 0)
-		return 1;
+		return packet_next(p, idx) - idx;
 
-	return count;
+	return packet_idx[count] - idx;
 }
 
 /**

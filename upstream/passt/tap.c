@@ -661,6 +661,41 @@ static void tap_packet_debug(const struct iphdr *iph,
 }
 
 /**
+ * tap_filter_address() - Filter packets based on source and destination address
+ * @now:	Current timestamp
+ * @af:		Address family, AF_INET or AF_INET6
+ * @saddr:	Source address
+ * @daddr:	Destination address
+ *
+ * Return: true if packet must be dropped, false otherwise
+ */
+static bool tap_filter_address(const struct timespec *now, sa_family_t af,
+			       const void *saddr, const void *daddr)
+{
+	/* The scope of sstr and dstr could be in theory reduced into the
+	 * conditional block debug() expands to, but it's awkward and
+	 * unreadable, so ignore this warning.
+	 */
+	/* cppcheck-suppress [variableScope,unmatchedSuppression] */
+	char sstr[INANY_ADDRSTRLEN], dstr[INANY_ADDRSTRLEN];
+
+	if (af == AF_INET &&
+	    !IN4_IS_ADDR_LOOPBACK(saddr) && !IN4_IS_ADDR_LOOPBACK(daddr))
+		return false;
+
+	if (af == AF_INET6 &&
+	    !IN6_IS_ADDR_LOOPBACK(saddr) && !IN6_IS_ADDR_LOOPBACK(daddr) &&
+	    !IN6_IS_ADDR_V4MAPPED(saddr) && !IN6_IS_ADDR_V4MAPPED(daddr))
+		return false;
+
+	debug_ratelimit(now, "Invalid address on tap interface: %s -> %s",
+			inet_ntop(af, saddr, sstr, sizeof(sstr)),
+			inet_ntop(af, daddr, dstr, sizeof(dstr)));
+
+	return true;
+}
+
+/**
  * tap4_is_fragment() - Determine if a packet is an IP fragment
  * @iph:	IPv4 header (length already validated)
  * @now:	Current timestamp
@@ -700,7 +735,7 @@ static int tap4_handler(struct ctx *c, const struct pool *in,
 
 	i = 0;
 resume:
-	for (seq_count = 0, seq = NULL; i < in->count; i++) {
+	for (seq_count = 0, seq = NULL; i < in->count; i = packet_next(in, i)) {
 		struct iovec trim_iov[UIO_MAXIOV];
 		size_t l3len, hlen, l4len, check;
 		struct ethhdr eh_storage;
@@ -741,22 +776,10 @@ resume:
 
 		l4len = htons(iph->tot_len) - hlen;
 
-		if (IN4_IS_ADDR_LOOPBACK(&iph->saddr) ||
-		    IN4_IS_ADDR_LOOPBACK(&iph->daddr)) {
-			/* The scope of sstr and dstr could be in theory reduced
-			 * into the conditional block debug() expands to, but
-			 * it's awkward and unreadable, so ignore this warning.
-			 */
-			/* cppcheck-suppress [variableScope,unmatchedSuppression] */
-			char sstr[INET_ADDRSTRLEN], dstr[INET_ADDRSTRLEN];
-
-			debug("Loopback address on tap interface: %s -> %s",
-			      inet_ntop(AF_INET, &iph->saddr, sstr, sizeof(sstr)),
-			      inet_ntop(AF_INET, &iph->daddr, dstr, sizeof(dstr)));
+		if (tap_filter_address(now, AF_INET, &iph->saddr, &iph->daddr))
 			continue;
-		}
 
-		if (!c->ip4.addr_fixed &&
+		if (!fwd_get_addr(c, AF_INET, true, CONF_ADDR_USER) &&
 		    iph->saddr && c->ip4.addr_seen.s_addr != iph->saddr)
 			c->ip4.addr_seen.s_addr = iph->saddr;
 
@@ -877,6 +900,28 @@ append:
 	return in->count;
 }
 
+/**
+ * tap6_is_fragment() - Determine if header type indicates a fragment, log it
+ * @nh:		Next extension header type
+ * @now:	Current timestamp
+ *
+ * Return: true if @nh indicates a fragment header, false otherwise
+ */
+static bool tap6_is_fragment(uint8_t nh, const struct timespec *now)
+{
+	if (nh == IPPROTO_FRAGMENT) {
+		static unsigned num_dropped;
+
+		num_dropped++;
+		warn_ratelimit(now, "Can't process IPv6 fragments (%u dropped)",
+			       num_dropped);
+
+		return true;
+	}
+
+	return false;
+}
+
 #define IPV6_NH_OPT(nh)							\
 	((nh) == 0   || (nh) == 43  || (nh) == 44  || (nh) == 50  ||	\
 	 (nh) == 51  || (nh) == 60  || (nh) == 135 || (nh) == 139 ||	\
@@ -887,11 +932,13 @@ append:
  * @data:	IPv6 packet
  * @proto:	Filled with L4 protocol number
  * @dlen:	Data length (payload excluding header extensions), set on return
+ * @now:	Current timestamp
  *
  * Return: true if the L4 header is found and @data, @proto, @dlen are set,
  * 	   false on error. Outputs are indeterminate on failure.
  */
-static bool ipv6_l4hdr(struct iov_tail *data, uint8_t *proto, size_t *dlen)
+static bool ipv6_l4hdr(struct iov_tail *data, uint8_t *proto, size_t *dlen,
+		       const struct timespec *now)
 {
 	struct ipv6_opt_hdr o_storage;
 	const struct ipv6_opt_hdr *o;
@@ -908,13 +955,19 @@ static bool ipv6_l4hdr(struct iov_tail *data, uint8_t *proto, size_t *dlen)
 	if (!IPV6_NH_OPT(nh))
 		goto found;
 
+	if (tap6_is_fragment(nh, now))
+		return false;
+
 	while ((o = IOV_PEEK_HEADER(data, o_storage))) {
 		nh = o->nexthdr;
 		hdrlen = (o->hdrlen + 1) * 8;
 
-		if (IPV6_NH_OPT(nh))
-			iov_drop_header(data, hdrlen);
-		else
+		if (tap6_is_fragment(nh, now))
+			return false;
+
+		iov_drop_header(data, hdrlen);
+
+		if (!IPV6_NH_OPT(nh))
 			goto found;
 	}
 
@@ -948,7 +1001,7 @@ static int tap6_handler(struct ctx *c, const struct pool *in,
 
 	i = 0;
 resume:
-	for (seq_count = 0, seq = NULL; i < in->count; i++) {
+	for (seq_count = 0, seq = NULL; i < in->count; i = packet_next(in, i)) {
 		size_t l4len, plen, check;
 		struct in6_addr *saddr, *daddr;
 		struct ipv6hdr ip6h_storage;
@@ -980,34 +1033,27 @@ resume:
 		if (plen != check)
 			continue;
 
-		if (!ipv6_l4hdr(&data, &proto, &l4len))
+		if (!ipv6_l4hdr(&data, &proto, &l4len, now))
 			continue;
 
-		if (IN6_IS_ADDR_LOOPBACK(saddr) || IN6_IS_ADDR_LOOPBACK(daddr)) {
-			/* The scope of sstr and dstr could be in theory reduced
-			 * into the conditional block debug() expands to, but
-			 * it's awkward and unreadable, so ignore this warning.
-			 */
-			/* cppcheck-suppress [variableScope,unmatchedSuppression] */
-			char sstr[INET6_ADDRSTRLEN], dstr[INET6_ADDRSTRLEN];
-
-			debug("Loopback address on tap interface: %s -> %s",
-			      inet_ntop(AF_INET6, saddr, sstr, sizeof(sstr)),
-			      inet_ntop(AF_INET6, daddr, dstr, sizeof(dstr)));
+		if (tap_filter_address(now, AF_INET6, saddr, daddr))
 			continue;
-		}
 
 		if (IN6_IS_ADDR_LINKLOCAL(saddr)) {
 			c->ip6.addr_ll_seen = *saddr;
 
-			if (!c->ip6.addr_fixed &&
+			if (!fwd_get_addr(c, AF_INET6, true, CONF_ADDR_USER) &&
 			    IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr_seen)) {
 				c->ip6.addr_seen = *saddr;
 			}
 
-			if (IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr))
-				c->ip6.addr = *saddr;
-		} else if (!c->ip6.addr_fixed &&
+			if (!fwd_get_addr(c, AF_INET6, true, CONF_ADDR_ANY) &&
+			    !fwd_get_addr(c, AF_INET6, false, CONF_ADDR_ANY)) {
+				union inany_addr addr = { .a6 = *saddr };
+
+				fwd_set_addr(c, &addr, CONF_ADDR_GEN, 64);
+			}
+		} else if (!fwd_get_addr(c, AF_INET6, true, CONF_ADDR_USER) &&
 			   !IN6_IS_ADDR_UNSPECIFIED(saddr)) {
 			c->ip6.addr_seen = *saddr;
 		}
@@ -1041,7 +1087,7 @@ resume:
 		if (proto == IPPROTO_UDP) {
 			struct iov_tail uh_data = data;
 
-			if (dhcpv6(c, &uh_data, saddr, daddr))
+			if (dhcpv6(c, &uh_data, saddr, daddr, now))
 				continue;
 		}
 
@@ -1458,13 +1504,29 @@ static void tap_start_connection(const struct ctx *c)
 }
 
 /**
+ * tap_sock_set_bufs() - Enlarge buffers of the stream socket to the guest
+ * @c:		Execution context, with fd_tap set
+ */
+static void tap_sock_set_bufs(const struct ctx *c)
+{
+	int v = INT_MAX / 2;
+
+	if (!c->low_rmem &&
+	    setsockopt(c->fd_tap, SOL_SOCKET, SO_RCVBUF, &v, sizeof(v)))
+		trace("tap: failed to set SO_RCVBUF to %i", v);
+
+	if (!c->low_wmem &&
+	    setsockopt(c->fd_tap, SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)))
+		trace("tap: failed to set SO_SNDBUF to %i", v);
+}
+
+/**
  * tap_listen_handler() - Handle new connection on listening socket
  * @c:		Execution context
  * @events:	epoll events
  */
 void tap_listen_handler(struct ctx *c, uint32_t events)
 {
-	int v = INT_MAX / 2;
 	struct ucred ucred;
 	socklen_t len;
 
@@ -1503,14 +1565,7 @@ void tap_listen_handler(struct ctx *c, uint32_t events)
 	if (!getsockopt(c->fd_tap, SOL_SOCKET, SO_PEERCRED, &ucred, &len))
 		info("accepted connection from PID %i", ucred.pid);
 
-	if (!c->low_rmem &&
-	    setsockopt(c->fd_tap, SOL_SOCKET, SO_RCVBUF, &v, sizeof(v)))
-		trace("tap: failed to set SO_RCVBUF to %i", v);
-
-	if (!c->low_wmem &&
-	    setsockopt(c->fd_tap, SOL_SOCKET, SO_SNDBUF, &v, sizeof(v)))
-		trace("tap: failed to set SO_SNDBUF to %i", v);
-
+	tap_sock_set_bufs(c);
 	tap_start_connection(c);
 }
 
@@ -1595,12 +1650,22 @@ void tap_backend_init(struct ctx *c)
 	if (c->mode == MODE_VU) {
 		vu_init(c);
 		tap_sock_update_pool(&c->vdev->memory, 0);
-	} else {
+	} else if (!c->splice_only) {
 		tap_sock_update_pool(pkt_buf, sizeof(pkt_buf));
 	}
 
 	if (c->fd_tap != -1) { /* Passed as --fd */
+		socklen_t sl = sizeof(int);
+		int type;
+
 		assert(c->one_off);
+
+		/* Size it like an accepted socket, but only if it's one */
+		if (c->mode == MODE_PASST &&
+		    !getsockopt(c->fd_tap, SOL_SOCKET, SO_TYPE, &type, &sl) &&
+		    type == SOCK_STREAM)
+			tap_sock_set_bufs(c);
+
 		tap_start_connection(c);
 		return;
 	}

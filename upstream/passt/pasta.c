@@ -46,7 +46,7 @@
 
 #include "util.h"
 #include "passt.h"
-#include "isolation.h"
+#include "pasta.h"
 #include "netlink.h"
 #include "log.h"
 #include "epoll_ctl.h"
@@ -55,6 +55,21 @@
 
 /* PID of child, in case we created a namespace */
 int pasta_child_pid;
+
+/**
+ * pasta_exit_child() - Exit with status matching a waited child
+ * @info:	siginfo_t filled by waitid(), si_pid must be non-zero
+ */
+static void pasta_exit_child(const siginfo_t *info)
+{
+	if (info->si_code == CLD_EXITED)
+		passt_exit(info->si_status);
+
+	/* If killed by a signal, si_status is the number.
+	 * Follow common shell convention of returning it + 128.
+	 */
+	passt_exit(info->si_status + 128);
+}
 
 /**
  * pasta_child_handler() - Exit once shell exits (if we started it), reap clones
@@ -70,17 +85,8 @@ void pasta_child_handler(int signal)
 
 	if (pasta_child_pid &&
 	    !waitid(P_PID, pasta_child_pid, &infop, WEXITED | WNOHANG)) {
-		if (infop.si_pid == pasta_child_pid) {
-			if (infop.si_code == CLD_EXITED)
-				passt_exit(infop.si_status);
-
-			/* If killed by a signal, si_status is the number.
-			 * Follow common shell convention of returning it + 128.
-			 */
-			passt_exit(infop.si_status + 128);
-
-			/* Nothing to do, detached PID namespace going away */
-		}
+		if (infop.si_pid == pasta_child_pid)
+			pasta_exit_child(&infop);
 	}
 
 	waitid(P_ALL, 0, NULL, WEXITED | WNOHANG);
@@ -188,20 +194,23 @@ static int pasta_spawn_cmd(void *arg)
 	char hostname[HOST_NAME_MAX + 1] = HOSTNAME_PREFIX;
 	const struct pasta_spawn_cmd_arg *a;
 	size_t conf_hostname_len;
+	pid_t cmd_pid;
 	sigset_t set;
 
 	/* If the parent dies with an error, so should we */
 	if (prctl(PR_SET_PDEATHSIG, SIGKILL))
 		die_perror("Couldn't set PR_SET_PDEATHSIG");
 
-	/* We run in a detached PID and mount namespace: mount /proc over */
-	if (mount("", "/proc", "proc", 0, NULL))
+	a = (const struct pasta_spawn_cmd_arg *)arg;
+
+	/* We run in a detached mount namespace, and, unless --no-pidns was
+	 * given, in a detached PID namespace: mount /proc over
+	 */
+	if (!a->c->no_pidns && mount("", "/proc", "proc", 0, NULL))
 		warn_perror("Couldn't mount /proc");
 
 	if (write_file("/proc/sys/net/ipv4/ping_group_range", "0 0"))
 		warn("Cannot set ping_group_range, ICMP requests might fail");
-
-	a = (const struct pasta_spawn_cmd_arg *)arg;
 
 	conf_hostname_len = strlen(a->c->hostname);
 	if (conf_hostname_len > 0) {
@@ -220,29 +229,56 @@ static int pasta_spawn_cmd(void *arg)
 	sigaddset(&set, SIGUSR1);
 	sigwaitinfo(&set, NULL);
 
-	/* Once exec()ed this process is more valuable, and easier to see and
-	 * clean up.  Let us outlive our parent now.
+	if (a->c->no_pidns) {
+		/* Once exec()ed this process is more valuable, and easier to
+		 * see and clean up.  Let us outlive our parent now.
+		 */
+		if (prctl(PR_SET_PDEATHSIG, 0))
+			die_perror("Couldn't clear PR_SET_PDEATHSIG");
+
+		execvp(a->exe, a->argv);
+		die_perror("Failed to start command or shell");
+	}
+
+	/* Don't exec() the command directly: the kernel clears PR_SET_PDEATHSIG
+	 * on credential changes during exec(). Fork the command instead, and
+	 * remain as init of the PID namespace so that SIGKILL from
+	 * PR_SET_PDEATHSIG tears down the entire namespace.
 	 */
-	if (prctl(PR_SET_PDEATHSIG, 0))
-		die_perror("Couldn't clear PR_SET_PDEATHSIG");
 
-	execvp(a->exe, a->argv);
+	cmd_pid = fork();
+	if (cmd_pid < 0)
+		die_perror("Failed to fork command");
 
-	die_perror("Failed to start command or shell");
+	if (!cmd_pid) {
+		execvp(a->exe, a->argv);
+		die_perror("Failed to start command or shell");
+	}
+
+	/* Reap any child, not just cmd_pid */
+	for (;;) {
+		siginfo_t info;
+
+		if (waitid(P_ALL, 0, &info, WEXITED) < 0) {
+			if (errno == EINTR)
+				continue;
+			die_perror("waitid");
+		}
+
+		if (info.si_pid == cmd_pid)
+			pasta_exit_child(&info);
+	}
 }
 
 /**
  * pasta_start_ns() - Fork command in new namespace if target ns is not given
  * @c:		Execution context
- * @uid:	UID we're running as in the init namespace
- * @gid:	GID we're running as in the init namespace
- * @config_idmaps:	Whether to configure user mappings
  * @argc:	Number of arguments for spawned command
  * @argv:	Command to spawn and arguments
  */
-void pasta_start_ns(struct ctx *c, uid_t uid, gid_t gid, bool config_idmaps,
-		    int argc, char *argv[])
+void pasta_start_ns(struct ctx *c, int argc, char *argv[])
 {
+	int flags = CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWUTS | CLONE_NEWNS;
 	char ns_fn_stack[NS_FN_STACK_SIZE]
 	__attribute__ ((aligned(__alignof__(max_align_t))));
 	struct pasta_spawn_cmd_arg arg = {
@@ -257,23 +293,6 @@ void pasta_start_ns(struct ctx *c, uid_t uid, gid_t gid, bool config_idmaps,
 	c->foreground = 1;
 	if (!c->debug)
 		c->quiet = 1;
-
-	/* Configure user and group mappings */
-	if (config_idmaps) {
-		char uidmap[BUFSIZ], gidmap[BUFSIZ];
-
-		if (snprintf_check(uidmap, BUFSIZ, "0 %u 1", uid))
-			die_perror("Can't build uidmap");
-
-		if (snprintf_check(gidmap, BUFSIZ, "0 %u 1", gid))
-			die_perror("Can't build gidmap");
-
-		if (write_file("/proc/self/uid_map", uidmap) ||
-		    write_file("/proc/self/setgroups", "deny") ||
-		    write_file("/proc/self/gid_map", gidmap)) {
-			warn("Couldn't configure user mappings");
-		}
-	}
 
 	if (argc == 0) {
 		arg.exe = getenv("SHELL");
@@ -293,10 +312,11 @@ void pasta_start_ns(struct ctx *c, uid_t uid, gid_t gid, bool config_idmaps,
 	sigaddset(&set, SIGUSR1);
 	sigprocmask(SIG_BLOCK, &set, NULL);
 
+	if (!c->no_pidns)
+		flags |= CLONE_NEWPID;
+
 	pasta_child_pid = do_clone(pasta_spawn_cmd, ns_fn_stack,
-				   sizeof(ns_fn_stack),
-				   CLONE_NEWIPC | CLONE_NEWPID | CLONE_NEWNET |
-				   CLONE_NEWUTS | CLONE_NEWNS  | SIGCHLD,
+				   sizeof(ns_fn_stack), flags | SIGCHLD,
 				   (void *)&arg);
 
 	if (pasta_child_pid == -1)
@@ -308,12 +328,81 @@ void pasta_start_ns(struct ctx *c, uid_t uid, gid_t gid, bool config_idmaps,
 }
 
 /**
+ * pasta_conf_addrs() - Configure addresses for one address family in namespace
+ * @c:		Execution context
+ * @af:		Address family (AF_INET or AF_INET6)
+ * @ifi:	Host interface index for this address family
+ * @no_copy:	If true, set configured address; if false, copy from host
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int pasta_conf_addrs(const struct ctx *c, sa_family_t af, int ifi,
+			    bool no_copy)
+{
+	const struct guest_addr *a;
+	int rc = 0;
+
+	if (!ifi)
+		return 0;
+
+	if (!no_copy)
+		return nl_addr_dup(nl_sock, ifi, nl_sock_ns, c->pasta_ifi, af);
+
+	for_each_addr(a, c->addrs, c->addr_count, af) {
+		if (af == AF_INET) {
+			const struct in_addr *a4;
+			int plen = 0;
+
+			a4 = inany_prefix_v4(&a->addr, a->prefix_len, &plen);
+			rc = nl_addr_set(nl_sock_ns, c->pasta_ifi, AF_INET,
+					 a4, plen);
+		} else {
+			rc = nl_addr_set(nl_sock_ns, c->pasta_ifi, AF_INET6,
+					 &a->addr.a6, a->prefix_len);
+		}
+		if (rc < 0)
+			break;
+	}
+
+	return rc;
+}
+
+/**
+ * pasta_conf_routes() - Configure routes for one address family in namespace
+ * @c:		Execution context
+ * @af:		Address family (AF_INET or AF_INET6)
+ * @ifi:	Host interface index for this address family
+ * @no_copy:	If true, set default route; if false, copy routes from host
+ *
+ * Return: 0 on success, negative error code on failure
+ */
+static int pasta_conf_routes(struct ctx *c, sa_family_t af, int ifi,
+			     bool no_copy)
+{
+	const void *gw;
+
+	if (af == AF_INET)
+		gw = &c->ip4.guest_gw;
+	else
+		gw = &c->ip6.guest_gw;
+
+	if (!ifi)
+		return 0;
+
+	if (!no_copy)
+		return nl_route_dup(nl_sock, ifi, nl_sock_ns, c->pasta_ifi, af);
+
+	return nl_route_set_def(nl_sock_ns, c->pasta_ifi, af, gw);
+}
+
+/**
  * pasta_ns_conf() - Set up loopback and tap interfaces in namespace as needed
  * @c:		Execution context
  */
 void pasta_ns_conf(struct ctx *c)
 {
-	int rc = 0;
+	unsigned int flags = IFF_UP;
+	int rc;
 
 	rc = nl_link_set_flags(nl_sock_ns, 1 /* lo */, IFF_UP, IFF_UP);
 	if (rc < 0)
@@ -332,116 +421,68 @@ void pasta_ns_conf(struct ctx *c)
 		die("Couldn't set MAC address in namespace: %s",
 		    strerror_(-rc));
 
-	if (c->pasta_conf_ns) {
-		unsigned int flags = IFF_UP;
+	proto_update_l2_buf(c->guest_mac);
 
-		if (c->mtu)
-			nl_link_set_mtu(nl_sock_ns, c->pasta_ifi, c->mtu);
+	if (!c->pasta_conf_ns)
+		return;
 
-		if (c->ifi6) /* Avoid duplicate address detection on link up */
-			flags |= IFF_NOARP;
+	if (c->mtu)
+		nl_link_set_mtu(nl_sock_ns, c->pasta_ifi, c->mtu);
 
-		nl_link_set_flags(nl_sock_ns, c->pasta_ifi, flags, flags);
+	if (c->ifi6) /* Avoid duplicate address detection on link up */
+		flags |= IFF_NOARP;
 
-		if (c->ifi4) {
-			if (c->ip4.no_copy_addrs) {
-				rc = nl_addr_set(nl_sock_ns, c->pasta_ifi,
-						 AF_INET,
-						 &c->ip4.addr,
-						 c->ip4.prefix_len);
-			} else {
-				rc = nl_addr_dup(nl_sock, c->ifi4,
-						 nl_sock_ns, c->pasta_ifi,
-						 AF_INET);
-			}
+	nl_link_set_flags(nl_sock_ns, c->pasta_ifi, flags, flags);
 
-			if (c->ifi4 == -1 && rc == -ENOTSUP) {
-				warn("IPv4 not supported, disabling");
-				c->ifi4 = 0;
-				goto ipv4_done;
-			}
-
-			if (rc < 0) {
-				die("Couldn't set IPv4 address(es) in namespace: %s",
-				    strerror_(-rc));
-			}
-
-			if (c->ip4.no_copy_routes) {
-				rc = nl_route_set_def(nl_sock_ns, c->pasta_ifi,
-						      AF_INET,
-						      &c->ip4.guest_gw);
-			} else {
-				rc = nl_route_dup(nl_sock, c->ifi4, nl_sock_ns,
-						  c->pasta_ifi, AF_INET);
-			}
-
-			if (rc < 0) {
+	if (c->ifi4) {
+		rc = pasta_conf_addrs(c, AF_INET, c->ifi4,
+				      c->ip4.no_copy_addrs);
+		if (c->ifi4 == -1 && rc == -ENOTSUP) {
+			warn("IPv4 not supported, disabling");
+			c->ifi4 = 0;
+		} else if (rc < 0) {
+			die("Couldn't set IPv4 address(es) in namespace: %s",
+			    strerror_(-rc));
+		} else {
+			rc = pasta_conf_routes(c, AF_INET, c->ifi4,
+					       c->ip4.no_copy_routes);
+			if (rc < 0)
 				die("Couldn't set IPv4 route(s) in guest: %s",
 				    strerror_(-rc));
-			}
-		}
-ipv4_done:
-
-		if (c->ifi6) {
-			rc = nl_addr_get_ll(nl_sock_ns, c->pasta_ifi,
-					    &c->ip6.addr_ll_seen);
-			if (rc < 0) {
-				warn("Can't get LL address from namespace: %s",
-				    strerror_(-rc));
-			}
-
-			rc = nl_addr_set_ll_nodad(nl_sock_ns, c->pasta_ifi);
-			if (rc < 0) {
-				warn("Can't set nodad for LL in namespace: %s",
-				    strerror_(-rc));
-			}
-
-			/* We dodged DAD: re-enable neighbour solicitations */
-			nl_link_set_flags(nl_sock_ns, c->pasta_ifi,
-					  0, IFF_NOARP);
-
-			if (c->ip6.no_copy_addrs) {
-				if (!IN6_IS_ADDR_UNSPECIFIED(&c->ip6.addr)) {
-					rc = nl_addr_set(nl_sock_ns,
-							 c->pasta_ifi, AF_INET6,
-							 &c->ip6.addr, 64);
-				}
-			} else {
-				rc = nl_addr_dup(nl_sock, c->ifi6,
-						 nl_sock_ns, c->pasta_ifi,
-						 AF_INET6);
-			}
-
-			if (rc < 0) {
-				die("Couldn't set IPv6 address(es) in namespace: %s",
-				    strerror_(-rc));
-			}
-
-			if (c->ip6.no_copy_routes) {
-				rc = nl_route_set_def(nl_sock_ns, c->pasta_ifi,
-						      AF_INET6,
-						      &c->ip6.guest_gw);
-			} else {
-				rc = nl_route_dup(nl_sock, c->ifi6,
-						  nl_sock_ns, c->pasta_ifi,
-						  AF_INET6);
-			}
-
-			if (c->ifi6 == -1 && rc == -ENOTSUP) {
-				warn("IPv6 not supported, disabling");
-				c->ifi6 = 0;
-				goto ipv6_done;
-			}
-
-			if (rc < 0) {
-				die("Couldn't set IPv6 route(s) in guest: %s",
-				    strerror_(-rc));
-			}
 		}
 	}
-ipv6_done:
 
-	proto_update_l2_buf(c->guest_mac);
+	if (c->ifi6) {
+		rc = nl_addr_get_ll(nl_sock_ns, c->pasta_ifi,
+				    &c->ip6.addr_ll_seen);
+		if (rc < 0)
+			warn("Can't get LL address from namespace: %s",
+			     strerror_(-rc));
+
+		rc = nl_addr_set_ll_nodad(nl_sock_ns, c->pasta_ifi);
+		if (rc < 0)
+			warn("Can't set nodad for LL in namespace: %s",
+			     strerror_(-rc));
+
+		/* We dodged DAD: re-enable neighbour solicitations */
+		nl_link_set_flags(nl_sock_ns, c->pasta_ifi, 0, IFF_NOARP);
+
+		rc = pasta_conf_addrs(c, AF_INET6, c->ifi6,
+				      c->ip6.no_copy_addrs);
+		if (c->ifi6 == -1 && rc == -ENOTSUP) {
+			warn("IPv6 not supported, disabling");
+			c->ifi6 = 0;
+		} else if (rc < 0) {
+			die("Couldn't set IPv6 address(es) in namespace: %s",
+			    strerror_(-rc));
+		} else {
+			rc = pasta_conf_routes(c, AF_INET6, c->ifi6,
+					       c->ip6.no_copy_routes);
+			if (rc < 0)
+				die("Couldn't set IPv6 route(s) in guest: %s",
+				    strerror_(-rc));
+		}
+	}
 }
 
 /**
@@ -536,10 +577,13 @@ void pasta_netns_quit_inotify_handler(const struct ctx *c, int inotify_fd)
 	if ((n = read(inotify_fd, buf, sizeof(buf))) < (ssize_t)sizeof(*ev))
 		return;
 
+	/* cppcheck-suppress [negativeIndex, unmatchedSuppression] */
+	buf[n - 1] = '\0';
 	for (p = buf; p < buf + n; p += sizeof(*ev) + ev->len) {
 		ev = (const struct inotify_event *)p;
 
-		if (!strncmp(ev->name, c->netns_base, sizeof(c->netns_base))) {
+		if (ev->len &&
+		    !strncmp(ev->name, c->netns_base, sizeof(c->netns_base))) {
 			info("Namespace %s is gone, exiting", c->netns_base);
 			passt_exit(EXIT_SUCCESS);
 		}

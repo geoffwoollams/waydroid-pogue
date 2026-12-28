@@ -27,15 +27,11 @@
 #include <linux/errqueue.h>
 #include <linux/in6.h>
 
-#include "linux_dep.h"
 #include "util.h"
 #include "iov.h"
 #include "passt.h"
-#include "packet.h"
 #include "log.h"
 #include "pcap.h"
-#include "epoll_ctl.h"
-#include "pasta.h"
 #include "serialise.h"
 #ifdef HAS_GETRANDOM
 #include <sys/random.h>
@@ -51,12 +47,14 @@ uint8_t eth_pad[ETH_ZLEN] = { 0 };
  * @sa:		Socket address to bind to
  * @ifname:	Interface for binding, NULL for any
  * @v6only:	If >= 0, set IPV6_V6ONLY socket option to this value
+ * @exclusive:	Don't set SO_REUSEADDR, so that binding a port already bound
+ *		by any other socket fails with EADDRINUSE
  *
  * Return: newly created socket, negative error code on failure
  */
 static int sock_l4_(const struct ctx *c, enum epoll_type type,
 		    const union sockaddr_inany *sa, const char *ifname,
-		    int v6only)
+		    int v6only, bool exclusive)
 {
 	sa_family_t af = sa->sa_family;
 	bool freebind = false;
@@ -108,7 +106,8 @@ static int sock_l4_(const struct ctx *c, enum epoll_type type,
 		}
 	}
 
-	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &y, sizeof(y)))
+	if (!exclusive &&
+	    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &y, sizeof(y)))
 		debug("Failed to set SO_REUSEADDR on socket %i", fd);
 
 	if (proto == IPPROTO_UDP) {
@@ -177,11 +176,13 @@ static int sock_l4_(const struct ctx *c, enum epoll_type type,
  * @type:	epoll type
  * @sa:		Socket address to bind to
  * @ifname:	Interface for binding, NULL for any
+ * @exclusive:	Don't set SO_REUSEADDR (see sock_l4_())
  *
  * Return: newly created socket, negative error code on failure
  */
 int sock_l4(const struct ctx *c, enum epoll_type type,
-	    const union sockaddr_inany *sa, const char *ifname)
+	    const union sockaddr_inany *sa, const char *ifname,
+	    bool exclusive)
 {
 	int v6only = -1;
 
@@ -192,7 +193,7 @@ int sock_l4(const struct ctx *c, enum epoll_type type,
 	    IN6_IS_ADDR_UNSPECIFIED(&sa->sa6.sin6_addr))
 		v6only = 1;
 
-	return sock_l4_(c, type, sa, ifname, v6only);
+	return sock_l4_(c, type, sa, ifname, v6only, exclusive);
 }
 
 /**
@@ -219,7 +220,7 @@ int sock_l4_dualstack_any(const struct ctx *c, enum epoll_type type,
 	 * default, but sysctl net.ipv6.bindv6only can change that, so set the
 	 * sockopt explicitly.
 	 */
-	return sock_l4_(c, type, &sa, ifname, 0);
+	return sock_l4_(c, type, &sa, ifname, 0, false);
 }
 
 /**
@@ -965,7 +966,7 @@ void raw_random(void *buf, size_t buflen)
 {
 	size_t random_read = 0;
 #ifndef HAS_GETRANDOM
-	int fd = open(DEV_RANDOM, O_RDONLY);
+	int fd = open(DEV_RANDOM, O_RDONLY | O_CLOEXEC);
 
 	if (fd < 0)
 		die_perror("Couldn't open %s", DEV_RANDOM);
@@ -1073,7 +1074,7 @@ void passt_exit(int status)
 	/* Make sure we don't leave any messages incomplete */
 	(void)fflush(stderr);
 	(void)fflush(stdout);
-	
+
 	_exit(status);
 }
 
@@ -1113,4 +1114,43 @@ long clamped_scale(long x, long y, long lo, long hi, long f)
 		return x * f / 100;
 
 	return x - (x * (y - lo) / (hi - lo)) * (100 - f) / 100;
+}
+
+/**
+ * make_ugid_map() - Create userns UID & GID mappings
+ * @pid:	PID of process owning the userns, or 0 for self
+ * @uid:	Parent UID to map to 0 within userns
+ * @gid:	Parent GID to map to 0 within userns
+ */
+void make_ugid_map(pid_t pid, uid_t uid, gid_t gid)
+{
+	char setgroups_path[PATH_MAX] = "/proc/self/setgroups";
+	char uidmap_path[PATH_MAX] = "/proc/self/uid_map";
+	char gidmap_path[PATH_MAX] = "/proc/self/gid_map";
+	char uidmap[BUFSIZ], gidmap[BUFSIZ];
+
+	if (pid) {
+		if (snprintf_check(uidmap_path, sizeof(uidmap_path),
+				   "/proc/%u/uid_map", pid))
+			die_perror("Can't build uidmap path");
+
+		if (snprintf_check(gidmap_path, sizeof(gidmap_path),
+				   "/proc/%u/gid_map", pid))
+			die_perror("Can't build gidmap path");
+
+		if (snprintf_check(setgroups_path, sizeof(setgroups_path),
+				   "/proc/%u/setgroups", pid))
+			die_perror("Can't build setgroups path");
+	}
+
+	if (snprintf_check(uidmap, sizeof(uidmap), "0 %u 1", uid))
+		die_perror("Can't build uidmap");
+
+	if (snprintf_check(gidmap, BUFSIZ, "0 %u 1", gid))
+		die_perror("Can't build gidmap");
+
+	if (write_file(uidmap_path, uidmap) ||
+	    write_file(setgroups_path, "deny") ||
+	    write_file(gidmap_path, gidmap))
+		warn("Couldn't configure user mappings");
 }

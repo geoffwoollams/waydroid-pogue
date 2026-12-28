@@ -134,6 +134,13 @@ done
 echo "And at an IPv6 one:"
 echo 'nameserver fd00:3::1' > "$work/resolv.conf"
 android -- python3 "$work/ask.py" $own 198.51.100.1=vpn dns=fd00:3::1 || status=1
+echo "The computer changes to another DNS server while Android runs:"
+mkdir "$work/etc"; cp /etc/passwd /etc/group "$work/etc"; echo 'nameserver 10.1.0.9' > "$work/etc/resolv.conf"
+mount --bind "$work/etc" /etc
+android -- sh -c "touch $work/runs; until [ -e $work/changed ]; do sleep 0.05; done; sleep 0.5; python3 $work/ask.py dns=10.0.2.3" & job=$!
+until [ -e "$work/runs" ]; do sleep 0.05; done
+echo 'nameserver 172.30.0.1' > "$work/etc/new"; mv "$work/etc/new" /etc/resolv.conf; touch "$work/changed"
+wait $job || status=1
 echo "A proxy on the computer takes all connections:"
 ip route add local default dev lo src 10.1.0.2 table 52; ip rule add priority 90 table 52
 android -- python3 "$work/ask.py" $own 198.51.100.1=host || status=1

@@ -173,7 +173,7 @@ static inline bool flowside_eq(const struct flowside *left,
 }
 
 int flowside_sock_l4(const struct ctx *c, enum epoll_type type, uint8_t pif,
-		     const struct flowside *side);
+		     const struct flowside *side, bool exclusive);
 int flowside_connect(const struct ctx *c, int s,
 		     uint8_t pif, const struct flowside *tgt);
 
@@ -284,9 +284,20 @@ void flow_log__(const struct flow_common *f, int pri, bool perror, bool details,
 		enum flow_state state, const char *fmt, ...)
 	__attribute__((format(printf, 6, 7)));
 
+/**
+ * flow_log_state() - Get the state of a flow for logging, tolerating NULL
+ * @f:		Flow, or NULL if not found
+ *
+ * Return: state of @f, or FLOW_STATE_FREE if @f is NULL
+ */
+static inline enum flow_state flow_log_state(const struct flow_common *f)
+{
+	return f ? f->state : FLOW_STATE_FREE;
+}
+
 #define flow_log_(f_, pri_, perror_, ...)				\
 	flow_log__((f_), (pri_), (perror_), (pri_) > LOG_DEBUG,		\
-		   (f_)->state, __VA_ARGS__)
+		   flow_log_state(f_), __VA_ARGS__)
 
 #define flow_log(flow_, pri_, perror_, ...)				\
 	flow_log_(&(flow_)->f, (pri_), (perror_), __VA_ARGS__)

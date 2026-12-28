@@ -94,6 +94,7 @@ void icmp_sock_handler(const struct ctx *c, union epoll_ref ref,
 		struct icmphdr *ih4 = (struct icmphdr *)buf;
 
 		if (sr.sa_family != AF_INET || (size_t)n < sizeof(*ih4) ||
+		    (size_t)n > USHRT_MAX - ETH_HLEN - sizeof(struct iphdr) ||
 		    ih4->type != ICMP_ECHOREPLY)
 			goto unexpected;
 
@@ -104,6 +105,7 @@ void icmp_sock_handler(const struct ctx *c, union epoll_ref ref,
 		struct icmp6hdr *ih6 = (struct icmp6hdr *)buf;
 
 		if (sr.sa_family != AF_INET6 || (size_t)n < sizeof(*ih6) ||
+		    (size_t)n > USHRT_MAX - ETH_HLEN - sizeof(struct ipv6hdr) ||
 		    ih6->icmp6_type != ICMPV6_ECHO_REPLY)
 			goto unexpected;
 
@@ -203,7 +205,7 @@ static struct icmp_ping_flow *icmp_ping_new(const struct ctx *c,
 
 	pingf->seq = -1;
 
-	pingf->sock = flowside_sock_l4(c, EPOLL_TYPE_PING, PIF_HOST, tgt);
+	pingf->sock = flowside_sock_l4(c, EPOLL_TYPE_PING, PIF_HOST, tgt, false);
 
 	if (pingf->sock < 0) {
 		warn("Cannot open \"ping\" socket. You might need to:");
@@ -247,9 +249,10 @@ cancel:
  *
  * Return: count of consumed packets (always 1, even if malformed)
  */
-int icmp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
-		     const void *saddr, const void *daddr,
-		     struct iov_tail *data, const struct timespec *now)
+unsigned int icmp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+			      const void *saddr, const void *daddr,
+			      struct iov_tail *data,
+			      const struct timespec *now)
 {
 	struct iovec iov[MAX_IOV_ICMP];
 	struct icmp_ping_flow *pingf;
