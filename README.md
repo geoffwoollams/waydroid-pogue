@@ -27,7 +27,7 @@ keyboard and touch.
 | **AMD and Intel cards** | ✅ | ✅ |
 
 **It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
-and what time it is. Only the games use the network, and `download`, when you ask for it.
+and what time it is. Only the games use the network, and the download of Android, when you ask for it.
 
 It needs systemd, a Linux kernel with binderfs, `newuidmap` (package `uidmap` on Debian and Ubuntu, part of `shadow` on Arch), and 1.7 GB of
 disk space plus the games. The download is about 460 MB, plus 18–75 MB for ARM translation.
@@ -35,24 +35,32 @@ disk space plus the games. The download is about 460 MB, plus 18–75 MB for ARM
 ## Using it
 
 ```
-waydroid-pogue download                    # Android, and what this computer needs for it
-waydroid-pogue download arm                # also what runs games made only for ARM phones, which most are
-sudo waydroid-pogue setup                  # once, if `download` or `check` says so
+./waydroid-pogue install                   # puts it in your own programs folder and downloads all it needs, ARM translation too
+sudo ~/.local/bin/waydroid-pogue setup     # once, if `install` or `check` says so
+waydroid-pogue open Game.apk               # starts the game in the file, as a double click on it does
 waydroid-pogue install Game.apk            # also .xapk / .apks / .apkm (splits and OBB files)
 waydroid-pogue launch com.example.game     # starts Android, shows the game, returns when it ends, stops Android
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
-waydroid-pogue open --register             # a double click on an .apk file then installs and starts it
 waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
 waydroid-pogue report                      # a text file about your computer, for when you ask for help
+waydroid-pogue uninstall                   # removes waydroid-pogue; games and saves stay (--all: they go too)
 ```
+
+**A double click on an Android game starts it**, once waydroid-pogue is installed. A game that isn't there yet is installed first, and a newer
+file updates it and keeps its saves. An older file doesn't replace a newer game, and one from somebody else, with a different signature,
+changes nothing.
 
 It runs as the player, without root: only `setup` needs it, once, on computers that lack something Android needs.
 
-**Games fit their window.** Maximise it, snap it to half the screen or drag its edges: games that can change their size draw themselves anew
+**Games start in a window.** Its maximise button makes the game full screen, where the title bar drops down when the mouse is at the top;
+`--fullscreen` starts it that way. In a handheld's game mode, and in Pogue, games are full screen from the start.
+
+**Games fit their window.** Snap it to half the screen or drag its edges: games that can change their size draw themselves anew
 for it, and the others are scaled, with black bars where the shapes differ.
 
-**Controllers work** in games that support them, also when plugged in while playing. The menu (pause, volume, screenshot, quit) opens with View+B on
-a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
+**Controllers work** in games that support them, also when plugged in while playing. In Pogue, and with `--menu`, a menu (pause, volume,
+screenshot, quit) opens with View+B on a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get
+the controller.
 
 The wiki has the rest:
 - [Using it without Pogue](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders
