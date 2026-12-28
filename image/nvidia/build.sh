@@ -4,7 +4,7 @@
 #   (Waydroid's official images, as for image/build.sh: some of their libraries are linked against)
 # Writes <out dir>/nvidia.zip. A work dir given is kept, so that the next build only does what changed.
 # Needs docker, zip and about 15 GB. The compiler for Android, its headers and Mesa's build tools are downloaded, each at
-# a fixed version.
+# a fixed version. KITS=FOLDER keeps them there for the next build (each is checked against its checksum as a new one is).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -12,12 +12,22 @@ system=$(realpath "$1") vendor=$(realpath "$2") out=$(realpath -m "$3")
 if [ $# -gt 3 ]; then work=$(realpath -m "$4"); else work=$(mktemp -d); trap 'rm -rf "$work"' EXIT; fi
 mkdir -p "$out" "$work/images"
 touch "$work/images/system.img" "$work/images/vendor.img" # (docker would make them as root)
+ndk=$work/prolapse/build/android-work small=$work/hwcomposer/deps/dl
+if [ -n "${KITS:-}" ]; then
+  mkdir -p "$KITS/hwcomposer-dl" "$ndk" "$small"
+  cp -n "$KITS"/dl-ndk-*.zip "$ndk/" 2> /dev/null || true
+  cp -n "$KITS"/hwcomposer-dl/* "$small/" 2> /dev/null || true
+fi
 image=waydroid-pogue-nvidia-build
 docker build -q -t "$image" - < "$here/Dockerfile" > /dev/null
 # Always at /build, so that no folder of this computer gets into the libraries.
 docker run --rm --init --cap-drop ALL --security-opt no-new-privileges -u "$(id -u):$(id -g)" -e JOBS="${JOBS:-$(nproc)}" \
   -v "$work:/build" -v "$system:/build/images/system.img:ro" -v "$vendor:/build/images/vendor.img:ro" \
   -v "$repo/upstream/nvidia:/source:ro" -v "$here:/recipe:ro" "$image" bash /recipe/inside.sh
+if [ -n "${KITS:-}" ]; then
+  cp -n "$ndk"/dl-ndk-*.zip "$KITS/"
+  find "$small" -maxdepth 1 -type f -exec cp -n -t "$KITS/hwcomposer-dl" {} +
+fi
 
 d=$work/folder
 rm -rf "$d"
