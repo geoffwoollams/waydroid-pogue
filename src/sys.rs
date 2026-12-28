@@ -84,6 +84,18 @@ pub fn replace(path: &Path, text: &[u8]) -> Result<()> {
     std::fs::rename(&new, path).with_context(|| format!("replacing {}", path.display()))
 }
 
+/// Has two files or folders change places, in one go.
+pub fn exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+    let done = unsafe { libc::syscall(libc::SYS_renameat2, libc::AT_FDCWD, cstr(a).as_ptr(), libc::AT_FDCWD, cstr(b).as_ptr(), libc::RENAME_EXCHANGE) };
+    if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// Has the disk hold everything written to its file system so far.
+pub fn sync(folder: &Path) -> std::io::Result<()> {
+    let dir = std::fs::File::open(folder)?;
+    if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&dir)) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
 /// An empty folder for one test.
 #[cfg(test)]
 pub fn test_dir(name: &str) -> std::path::PathBuf {

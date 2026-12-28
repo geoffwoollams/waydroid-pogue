@@ -69,7 +69,7 @@ pub fn running(paths: &Paths) -> Option<State> {
 
 /// Held while Android is being started, so that two commands at once can't start two on the same
 /// data. (A lock of this kind isn't passed on to child processes.)
-fn lock(paths: &Paths) -> Result<std::fs::File> {
+pub fn lock(paths: &Paths) -> Result<std::fs::File> {
     ensure_dir(&paths.run)?;
     let file = std::fs::File::create(paths.run.join("lock"))?;
     let mut whole: libc::flock = unsafe { std::mem::zeroed() };

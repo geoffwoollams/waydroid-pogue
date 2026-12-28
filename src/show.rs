@@ -81,7 +81,12 @@ fn usual(vars: &[(String, String)], program: &Path) -> Show {
 /// Whether Pogue started this. Its versions up to 0.9.1 say nothing of it to Android games' runner, but have always kept that
 /// in a folder of their own: .../pogue/android/runtime. Later ones may say it with the menu's settings.
 fn by_pogue(vars: &[(String, String)], program: &Path) -> bool {
-    program.parent().is_some_and(|d| d.ends_with("android/runtime")) || vars.iter().any(|(k, v)| k.starts_with("POGUE_OVERLAY_") && !v.is_empty())
+    is_pogues(program) || vars.iter().any(|(k, v)| k.starts_with("POGUE_OVERLAY_") && !v.is_empty())
+}
+
+/// Whether this is the copy Pogue keeps for itself.
+pub fn is_pogues(program: &Path) -> bool {
+    program.parent().is_some_and(|d| d.ends_with("android/runtime"))
 }
 
 #[cfg(test)]

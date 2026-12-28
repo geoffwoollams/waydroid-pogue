@@ -23,10 +23,12 @@ mod props;
 mod report;
 mod sandbox;
 mod setup;
+mod shell;
 mod shortcut;
 mod show;
 mod sys;
 mod texts;
+mod update;
 mod userns;
 mod watcher;
 mod window;
@@ -51,6 +53,10 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   status                    whether Android is running (JSON)
   install                   install waydroid-pogue itself, for you alone and without root: the command, an entry
                             in the menu of programs, a double click on Android files, and all it needs to download
+                            In place of a newer one only with --force
+  update [--check]          get the newest version, for this file and the installed one, and of Android what has changed.
+                            Games and saves stay. --check only says whether there is a newer one
+  version                   the version of this one
   uninstall [--all]         undo that. Games and saves stay, unless --all: then they are deleted, and Android too
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
                             Leaves Android running, as every command but launch and open does: see stop
@@ -125,7 +131,7 @@ fn run(args: &[String]) -> Result<i32> {
     if let Some(code) = onefile::before(args)? {
         return Ok(code);
     }
-    if sys::is_root() && !matches!(cmd, "setup" | "help" | "--help" | "licenses") {
+    if sys::is_root() && !matches!(cmd, "setup" | "help" | "--help" | "licenses" | "version" | "--version") {
         bail!("run this as the player, not as root: only setup needs it");
     }
     let (session, paths) = here()?;
@@ -190,7 +196,16 @@ fn run(args: &[String]) -> Result<i32> {
             println!("{}", serde_json::json!({ "running": s.is_some(), "ready": booted, "pid": s.map(|s| s.pid) }));
             Ok(0)
         }
-        "install" if args[1..].iter().all(|a| a == "--window") => program::install(&session, &paths, args.len() > 1),
+        "install" if args[1..].iter().all(|a| a == "--window" || a == "--force") => {
+            let has = |o: &str| args.iter().any(|a| a == o);
+            program::install(&session, &paths, has("--window"), has("--force"))
+        }
+        "update" => update::run(&session, &paths, &args[1..]),
+        "__updated" => program::updated(&session, &paths),
+        "version" | "--version" => {
+            println!("{}", download::version());
+            Ok(0)
+        }
         "licenses" => {
             onefile::licenses()?;
             Ok(0)

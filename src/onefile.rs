@@ -167,8 +167,9 @@ pub fn before(args: &[String]) -> Result<Option<i32>> {
         return refuse(DAMAGED.into());
     }
     match cmd {
-        Some("help" | "--help" | "licenses") => Ok(None),
-        Some("install") if args.len() == 1 => Ok(None),
+        Some("help" | "--help" | "licenses" | "version" | "--version" | "__updated") => Ok(None),
+        Some("install") if args[1..].iter().all(|a| a == "--force") => Ok(None),
+        Some("update") => check(&own).map(|_| None),
         // (for scripts/release.sh)
         Some("__unpack") if args.len() == 2 => {
             let Kind::One { program } = kind else { unreachable!() };
@@ -184,7 +185,14 @@ pub fn before(args: &[String]) -> Result<Option<i32>> {
                 return Ok(Some(0));
             }
             let (session, paths) = crate::here()?;
-            program::install(&session, &paths, true).map(Some)
+            let r = program::install(&session, &paths, true, false);
+            if let Err(e) = &r {
+                if window::open(program::NAME) {
+                    window::message(format!("{e:#}"));
+                    window::done();
+                }
+            }
+            r.map(Some)
         }
         None => Ok(None),
         Some(_) => refuse(format!("install it first: {} install", program::word(&own.to_string_lossy()))),

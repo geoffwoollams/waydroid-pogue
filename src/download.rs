@@ -49,7 +49,7 @@ fn list() -> String {
     }
     let latest = find(&online, &here("system")).map_or("", |i| i.version);
     if number(latest) > number(version()) {
-        log::info(&format!("{latest} is out: https://github.com/geoffwoollams/waydroid-pogue/releases"));
+        log::info(&format!("{latest} is out: `waydroid-pogue update` gets it"));
     }
     choose(&online, LIST, &here("system"))
 }
@@ -62,7 +62,7 @@ fn usable(list: &str) -> bool {
 }
 
 /// The number at the end of a version: waydroid-pogue5
-fn number(version: &str) -> u32 {
+pub fn number(version: &str) -> u32 {
     version.rsplit_once("-pogue").and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
 }
 
@@ -144,6 +144,11 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     }
     let _ = std::fs::remove_dir(&folder);
     Ok(())
+}
+
+/// One file from one place, checked against its checksum.
+pub fn file(folder: &Path, name: &str, sha256: &str, from: &str) -> Result<PathBuf> {
+    fetch(folder, name, &Item { version: "", sha256, sources: vec![from] })
 }
 
 /// The file, checked. What an earlier try got of it is kept.

@@ -4,7 +4,7 @@
 use crate::container::{self, log};
 use crate::paths::{ensure_dir, Paths, Session};
 use crate::texts::{text, with};
-use crate::{addon, download, onefile, open, setup, shortcut, sys, window};
+use crate::{addon, download, onefile, open, setup, shell, shortcut, sys, update, window};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,10 +51,21 @@ pub fn word(path: &str) -> String {
     if path.chars().all(plain) { path.into() } else { format!("'{}'", path.replace('\'', "'\\''")) }
 }
 
-/// `shown`: with a window that says how far it is.
-pub fn install(session: &Session, paths: &Paths, shown: bool) -> Result<i32> {
+/// Puts a release's one file in place of the installed program.
+pub fn put_one(session: &Session, file: &Path) -> Result<()> {
+    let onefile::Kind::One { program } = onefile::kind(file)? else { bail!("{} isn't a whole release", file.display()) };
+    put(&places(session), |new| onefile::unpack(file, program, new))
+}
+
+/// `shown`: with a window that says how far it is. `force`: also in place of a newer one.
+pub fn install(session: &Session, paths: &Paths, shown: bool, force: bool) -> Result<i32> {
     if !is_installed(session) {
         let to = places(session);
+        let there = Some(installed_at(session)).filter(|p| p.is_file()).and_then(|p| update::version_of(&p));
+        if let Some(there) = there.filter(|t| !force && update::newer(t, download::version())) {
+            let own = std::env::current_exe()?;
+            bail!("{there} is installed, which is newer than this {}. To put this one in its place: {} install --force", download::version(), word(&own.to_string_lossy()));
+        }
         if container::running(paths).is_some() {
             bail!("Android is running: `waydroid-pogue stop` it first");
         }
@@ -73,9 +84,9 @@ pub fn install(session: &Session, paths: &Paths, shown: bool) -> Result<i32> {
         return Ok(status.code().unwrap_or(1));
     }
     if !shown || !window::open(NAME) {
-        return finish(session, paths);
+        return finish(session, paths, false);
     }
-    let r = finish(session, paths);
+    let r = finish(session, paths, false);
     if !window::closed() {
         window::message(match &r {
             Ok(_) if !setup::missing(session).is_empty() => setup_needed(),
@@ -87,14 +98,30 @@ pub fn install(session: &Session, paths: &Paths, shown: bool) -> Result<i32> {
     r
 }
 
-fn finish(session: &Session, paths: &Paths) -> Result<i32> {
+/// What is left to do after an update, by the new program.
+pub fn updated(session: &Session, paths: &Paths) -> Result<i32> {
+    if is_installed(session) {
+        return finish(session, paths, true);
+    }
+    if ["system.img", "vendor.img"].iter().any(|i| paths.images().join(i).exists() || container::unpacked(paths, &paths.images().join(i))) {
+        download::run(paths, &[])?;
+    }
+    log::info(&format!("not installed yet: {} install", word(&std::env::current_exe()?.to_string_lossy())));
+    Ok(0)
+}
+
+fn finish(session: &Session, paths: &Paths, update: bool) -> Result<i32> {
     open::register(session)?;
     log::info("Android games open with a double click now, and waydroid-pogue is in the menu of programs");
-    get(paths)?;
+    if update {
+        // (with the translator only where there is one)
+        download::run(paths, &[])?;
+    } else {
+        get(paths)?;
+    }
     let to = places(session);
-    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == to.command.parent().unwrap()));
-    if !found {
-        log::info(&format!("the command is {} (its folder isn't on your PATH: many desktops add it at the next login)", to.command.display()));
+    if let Some(advice) = to.command.ancestors().nth(3).and_then(|home| shell::advice(home, &to.command)) {
+        log::info(&advice);
     }
     if setup::missing(session).is_empty() {
         log::info("ready: double-click an Android game, or `waydroid-pogue open FILE`");
@@ -127,7 +154,12 @@ fn put(to: &Places, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     if to.command.symlink_metadata().is_ok() && !leads_here(to) {
         bail!("{} is there already: move it away first", to.command.display());
     }
-    let (new, old) = (to.folder.with_extension("new"), to.folder.with_extension("old"));
+    let folder = to.folder.canonicalize().unwrap_or_else(|_| to.folder.clone());
+    let (new, old) = (folder.with_extension("new"), folder.with_extension("old"));
+    // (stopped between the two steps below, the last time)
+    if !folder.exists() && old.exists() {
+        std::fs::rename(&old, &folder)?;
+    }
     for d in [&new, &old] {
         if d.exists() {
             std::fs::remove_dir_all(d)?;
@@ -138,12 +170,19 @@ fn put(to: &Places, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
         let _ = std::fs::remove_dir_all(&new);
         return Err(e);
     }
-    if to.folder.exists() {
-        std::fs::rename(&to.folder, &old)?;
-    }
-    std::fs::rename(&new, &to.folder)?;
-    if old.exists() {
-        std::fs::remove_dir_all(&old)?;
+    sys::sync(&new)?;
+    // (some file systems can't have them change places in one go)
+    if folder.exists() && sys::exchange(&new, &folder).is_ok() {
+        let _ = std::fs::remove_dir_all(&new);
+    } else {
+        if folder.exists() {
+            std::fs::rename(&folder, &old)?;
+        }
+        if let Err(e) = std::fs::rename(&new, &folder) {
+            let _ = std::fs::rename(&old, &folder);
+            return Err(e.into());
+        }
+        let _ = std::fs::remove_dir_all(&old);
     }
     if to.command.symlink_metadata().is_err() {
         ensure_dir(to.command.parent().unwrap())?;

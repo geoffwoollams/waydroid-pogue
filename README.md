@@ -24,7 +24,7 @@ Then double-click an Android game (`.apk`, `.xapk`, `.apks` or `.apkm`), or open
 waydroid-pogue open Game.apk
 ```
 
-If the terminal doesn't know the command yet, log out and in again, or write `~/.local/bin/waydroid-pogue`.
+If the terminal doesn't know the command yet, do what `install` says about it, or write `~/.local/bin/waydroid-pogue`.
 
 `install` needs no root. It puts waydroid-pogue in your own programs folder and in the menu of programs, and downloads Android and what runs games
 made for ARM phones, which most are: 460 to 520 MB. The file you downloaded can be deleted afterwards.
@@ -59,10 +59,9 @@ waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in
 waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
 waydroid-pogue uninstall com.example.game  # removes a game and its saves
 waydroid-pogue report                      # a text file about your computer, for when you ask for help
+waydroid-pogue update                      # gets the newest version; games and saves stay
 waydroid-pogue uninstall                   # removes waydroid-pogue; games and saves stay (--all: they go too)
 ```
-
-For a newer version, download the file again and write `./waydroid-pogue install` once more. Games and saves stay.
 
 The wiki has the rest:
 - [Using it](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders
@@ -87,7 +86,7 @@ than it knows, Android uses another card, or else the processor, which is slower
 keyboard and touch.
 
 **It contacts nobody.** Not us, not Waydroid, and not Google, which Android asks at every start whether it is online
-and what time it is. Only the games use the network, and the download of Android, when you ask for it.
+and what time it is. Only the games use the network, and downloads and updates of waydroid-pogue and Android, when you ask for them.
 
 It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)); no LXC, Python or Waydroid has to be installed.
 
