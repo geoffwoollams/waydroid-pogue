@@ -276,8 +276,9 @@ impl Android {
     pub fn refresh_apps(&self) -> Result<Vec<App>> {
         // PogueHome's APK holds the program (agent/src/io/pogue/home/Apps.java). Android's Java
         // stops without a word when init's variables (BOOTCLASSPATH...) are missing: zygote has them.
+        // (There are two of that name for a moment whenever it starts a program.)
         const APPS: &str = "mkdir -p /data/pogue/icons && rm -f /data/pogue/icons/* && umask 022 && \
-            for v in $(tr '\\0' '\\n' < /proc/$(pidof zygote64)/environ | grep -E '^(ANDROID_[A-Z0-9]+_ROOT|ANDROID_ROOT|ANDROID_DATA|[A-Z0-9]*CLASSPATH)='); do export $v; done; \
+            for v in $(for p in $(pidof zygote64); do tr '\\0' '\\n' < /proc/$p/environ; done | grep -E '^(ANDROID_[A-Z0-9]+_ROOT|ANDROID_ROOT|ANDROID_DATA|[A-Z0-9]*CLASSPATH)='); do export $v; done; \
             CLASSPATH=/system/app/PogueHome/PogueHome.apk app_process / io.pogue.home.Apps /data/pogue/icons";
         let out = self.sh(APPS).context("reading the games' names")?;
         let line = out.lines().find(|l| l.starts_with('[')).with_context(|| format!("unexpected answer: {out}"))?;
