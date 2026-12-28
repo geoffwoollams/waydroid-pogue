@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Web Test</title>
+<style>
+  body { margin: 0; font: 6vmin sans-serif; background: #285a3c; color: #fff; display: grid; place-content: center; height: 100vh; text-align: center }
+  #spin { width: 20vmin; height: 20vmin; background: orange; margin: 4vmin auto; animation: s 2s linear infinite }
+  @keyframes s { to { transform: rotate(1turn) } }
+</style>
+<div id="spin"></div><div id="text">…</div>
+<script>
+const say = (what, value) => game.say(what + ': ' + value)
+const tries = {
+  start() { const n = +(localStorage.starts || 0) + 1; localStorage.starts = n; text.textContent = 'start ' + n; return n },
+  canvas() {
+    const c = Object.assign(document.createElement('canvas'), {width: 2, height: 2}).getContext('2d')
+    c.fillStyle = '#123456'; c.fillRect(0, 0, 2, 2)
+    return [...c.getImageData(1, 1, 1, 1).data].join() === '18,52,86,255' ? 'ok' : 'wrong'
+  },
+  webgl() {
+    const g = document.createElement('canvas').getContext('webgl')
+    if (!g) return 'none'
+    g.clearColor(1, 0, 0, 1); g.clear(g.COLOR_BUFFER_BIT)
+    const p = new Uint8Array(4); g.readPixels(0, 0, 1, 1, g.RGBA, g.UNSIGNED_BYTE, p)
+    return p.join() === '255,0,0,255' ? 'ok' : 'wrong'
+  },
+  async wasm() {
+    // (module (func (export "f") (param i32 i32) (result i32) local.get 0 local.get 1 i32.add))
+    const code = [0,97,115,109,1,0,0,0,1,7,1,96,2,127,127,1,127,3,2,1,0,7,5,1,1,102,0,0,10,9,1,7,0,32,0,32,1,106,11]
+    return (await WebAssembly.instantiate(new Uint8Array(code))).instance.exports.f(40, 2) === 42 ? 'ok' : 'wrong'
+  },
+  async sound() {
+    const a = new OfflineAudioContext(1, 4410, 44100), o = a.createOscillator()
+    o.connect(a.destination); o.start()
+    return (await a.startRendering()).getChannelData(0).some(v => v > 0.5) ? 'ok' : 'wrong'
+  },
+  async frames() {
+    const t = performance.now()
+    for (let i = 0; i < 60; i++) await new Promise(requestAnimationFrame)
+    return Math.round(60000 / (performance.now() - t)) + ' a second'
+  },
+  async internet() { return (await fetch('https://example.com/', {mode: 'no-cors'})).type === 'opaque' ? 'ok' : 'wrong' },
+}
+;(async () => {
+  for (const [what, f] of Object.entries(tries)) {
+    try { say(what, await Promise.race([f(), new Promise((_, no) => setTimeout(no, 8000, 'took too long'))])) } catch (e) { say(what, e) }
+  }
+  game.done()
+})()
+</script>

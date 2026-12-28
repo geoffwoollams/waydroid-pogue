@@ -345,6 +345,8 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
         }
         std::fs::create_dir(&new)?;
         userns::run(session, &["unpack".as_ref(), image.as_os_str(), new.as_os_str()]).with_context(|| format!("unpacking {}", image.display()))?;
+        // What Android noted about its own apps: it goes by their dates, which are the same in every image.
+        let _ = std::fs::remove_dir_all(paths.data().join("system/package_cache"));
         std::fs::rename(&new, &dir)?;
         std::fs::write(&noted, stamp)?;
         // It was an add-on once: an old one would be laid over Android's own.

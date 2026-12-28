@@ -5,7 +5,7 @@
 #   file: its display driver, which every card can use, is put in the vendor image; image/sound/build.sh's folder:
 #   the plugin that plays Android's sound, too. x86_64 only)
 # Writes <out>/system.img and vendor.img (EROFS), their .xz downloads and SHA256SUMS.
-# Needs root (mounts, and keeping file owners), erofs-utils, e2fsprogs, unzip, openssl and python3.
+# Needs root (mounts, and keeping file owners), erofs-utils, e2fsprogs, unzip, openssl, python3 and curl.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -32,6 +32,12 @@ debugfs -R "dump /system/framework/services.jar $work/services.jar" "$system" 2>
 mkdir -p "$work/overlay/system/framework"
 python3 "$here/trust-gms.py" "$work/services.jar" "$work/overlay/system/framework/services.jar" "$work/gms.der"
 chmod 644 "$work/overlay/system/framework/services.jar"
+
+# A newer WebView than the official image has
+if [ -n "$filter" ]; then
+  mkdir -p "$work/overlay/system/product/app/webview"
+  "$here/webview.sh" "$work/overlay/system/product/app/webview/webview.apk"
+fi
 
 OVERLAY="$work/overlay" "$here/trim.sh" "$system" "$out/system.img"
 [ -z "$driver" ] || unzip -q "$driver" vendor/lib64/hw/hwcomposer.waydroid.so -d "$work/driver"

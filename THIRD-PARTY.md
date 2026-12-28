@@ -11,9 +11,9 @@ listed in [image/sources.txt](image/sources.txt) and published with each release
 changed: ALSA's PulseAudio plugin (LGPL-2.1-or-later), whose sound driver no longer runs without a pause after some starts
 (`patches/alsa-plugins`), and which has another name in the volume mixer (`image/phone.py`).
 
-**WebView**, in `system.img.xz`, is LineageOS's build of Chromium 153.0.8010.36, unchanged: BSD-3-Clause, with parts under the
-LGPL and other licences. Source: [Chromium at that version](https://chromium.googlesource.com/chromium/src/+/refs/tags/153.0.8010.36)
-and [LineageOS's build of it](https://github.com/LineageOS/android_external_chromium-webview).
+**WebView**, in `system.img.xz`, is LineageOS's build of Chromium 159.0.8154.80, unchanged: BSD-3-Clause, with parts under the
+LGPL and other licences. Source: [Chromium at that version](https://chromium.googlesource.com/chromium/src/+/refs/tags/159.0.8154.80)
+and [LineageOS's build of it](https://github.com/LineageOS/android_external_chromium-webview_prebuilt_x86_64).
 
 **ICU's ARM libraries** (the folder `icu70-arm` in `waydroid-pogue-x86_64.tar.xz`) are from Waydroid's arm64 image of the same date, unchanged: Unicode licence,
 [licenses/icu.txt](licenses/icu.txt).

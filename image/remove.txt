@@ -267,3 +267,6 @@ system/product/etc/permissions/org.lineageos.health.xml
 system/product/etc/permissions/org.lineageos.livedisplay.xml
 system/product/etc/permissions/org.lineageos.profiles.xml
 system/product/etc/permissions/org.lineageos.settings.xml
+
+# Made for the WebView that build.sh replaces
+system/product/app/webview/oat
