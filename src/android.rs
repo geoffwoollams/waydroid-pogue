@@ -144,7 +144,7 @@ impl Android {
         let mut obbs = Vec::new();
         for i in 0..zip.len() {
             let e = zip.by_index(i)?;
-            let name = e.name().to_string();
+            let name = e.name()?.into_owned();
             if name.ends_with(".apk") && !name.contains('/') {
                 parts.push((i, name, e.size()));
             } else if name.starts_with("Android/obb/") && !e.is_dir() {
@@ -197,7 +197,7 @@ impl Android {
         let mut parts = Vec::new();
         for i in 0..zip.len() {
             let e = zip.by_index(i)?;
-            if let Some(name) = e.name().strip_prefix("apk/") {
+            if let Some(name) = e.name()?.strip_prefix("apk/") {
                 parts.push((i, name.to_string(), e.size()));
             }
         }
@@ -651,7 +651,7 @@ fn pour(from: &mut dyn Read, to: &mut dyn std::io::Write) -> Result<u64> {
 }
 
 fn log_check_encrypted<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> Result<()> {
-    if zip.file_names().any(|n| n.ends_with(".apk")) {
+    if zip.file_names().flatten().any(|n| n.ends_with(".apk")) {
         return Ok(());
     }
     bail!("this .apkm bundle is encrypted; export it as an .apks or .xapk instead")

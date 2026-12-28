@@ -50,8 +50,9 @@ pub fn package(file: &Path) -> Result<String> {
     check_package_name(&package)?;
     for i in 0..zip.len() {
         let e = zip.by_index(i)?;
-        if e.name() != ABOUT && !e.name().starts_with(APKS) {
-            place(e.name())?;
+        let name = e.name()?;
+        if name != ABOUT && !name.starts_with(APKS) {
+            place(&name)?;
         }
     }
     Ok(package)
@@ -166,10 +167,11 @@ pub fn load(data: &Path, package: &str, fd: &str) -> Result<()> {
     }
     for i in 0..zip.len() {
         let mut e = zip.by_index(i)?;
-        if e.name() == ABOUT || e.name().starts_with(APKS) {
+        let name = e.name()?.into_owned();
+        if name == ABOUT || name.starts_with(APKS) {
             continue;
         }
-        let (n, rest) = place(e.name())?;
+        let (n, rest) = place(&name)?;
         let (_, at, group) = PLACES[n];
         let gid = group.unwrap_or(own);
         let mode = e.unix_mode().unwrap_or(0o660) & 0o777;
@@ -242,7 +244,7 @@ mod tests {
         let files = b.join("data").join(p).join("files");
         assert_eq!(std::fs::read_to_string(files.join("save one")).unwrap(), "42");
         assert!(!files.join("old").exists() && !files.join("link").exists() && !b.join("data").join(p).join("cache").exists());
-        let mut names: Vec<String> = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap().file_names().map(String::from).collect();
+        let mut names: Vec<String> = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["apk/base.apk", "backup.json", "data/files/", "data/files/save one"]);
         std::fs::remove_dir_all(dir).unwrap();

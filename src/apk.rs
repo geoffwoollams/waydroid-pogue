@@ -37,7 +37,8 @@ pub fn read(file: &Path, room: &Path) -> Result<Apk> {
     let mut parts = Vec::new();
     for i in 0..zip.len() {
         let e = zip.by_index_raw(i)?;
-        if e.name().ends_with(".apk") && !e.name().contains('/') {
+        let name = e.name()?;
+        if name.ends_with(".apk") && !name.contains('/') {
             parts.push((e.size(), i));
         }
     }
@@ -238,7 +239,7 @@ fn of_signer(mut signer: &[u8], v3: bool) -> Option<Vec<Vec<u8>>> {
 /// The oldest kind, a JAR's: META-INF/NAME.RSA (or .DSA, .EC) holds the certificates.
 fn of_jar(zip: &mut zip::ZipArchive<impl Read + Seek>) -> Vec<Vec<u8>> {
     let signs = |n: &str| n.starts_with("META-INF/") && n.matches('/').count() == 1 && [".RSA", ".DSA", ".EC"].iter().any(|e| n.to_uppercase().ends_with(e));
-    let names: Vec<String> = zip.file_names().filter(|n| signs(n)).map(String::from).collect();
+    let names: Vec<String> = zip.file_names().flatten().filter(|n| signs(n)).map(|n| n.into_owned()).collect();
     let mut found = Vec::new();
     for name in names {
         let mut text = Vec::new();
@@ -274,4 +275,59 @@ fn certificates(der: &[u8]) -> Option<Vec<Vec<u8>>> {
     }
     let (kind, _, mut all) = value(&mut data)?;
     (kind == FIRST).then(|| std::iter::from_fn(|| value(&mut all)).filter(|v| v.0 == SEQUENCE).map(|v| v.1.to_vec()).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use zip::write::SimpleFileOptions;
+
+    fn zip_of(at: &Path, files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for (name, text) in files {
+            z.start_file(*name, SimpleFileOptions::default()).unwrap();
+            z.write_all(text).unwrap();
+        }
+        let all = z.finish().unwrap().into_inner();
+        std::fs::write(at, &all).unwrap();
+        all
+    }
+
+    #[test]
+    fn odd_files_are_refused() {
+        let dir = crate::sys::test_dir("apk");
+        let (apk, bundle) = (dir.join("a.apk"), dir.join("a.xapk"));
+        let said = |f: &Path| format!("{:#}", read(f, &dir).unwrap_err());
+        zip_of(&apk, &[("a", b"a")]);
+        assert!(said(&apk).starts_with("not an Android file"));
+        zip_of(&bundle, &[("in/a.apk", b"a"), ("a.txt", b"a")]);
+        assert!(said(&bundle).starts_with("no APKs in"));
+        // More in it than it says: no more than that is written, and it is an error.
+        let mut all = zip_of(&bundle, &[("a.apk", &[7; 5000])]);
+        let list = all.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        all[list + 24..list + 28].copy_from_slice(&10u32.to_le_bytes());
+        std::fs::write(&bundle, all).unwrap();
+        assert!(read(&bundle, &dir).is_err());
+        // Many ends, each naming the same long list, which breaks off: looked through once.
+        const FILES: u16 = 20_000;
+        let mut busy = vec![b'x'];
+        for _ in 0..FILES {
+            busy.extend_from_slice(b"PK\x01\x02");
+            busy.extend_from_slice(&[0; 42]);
+        }
+        let size = busy.len() as u32 - 1;
+        busy.extend_from_slice(&[0; 46]);
+        for _ in 0..1000 {
+            busy.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+            busy.extend_from_slice(&[(FILES + 1).to_le_bytes(); 2].concat());
+            busy.extend_from_slice(&[size.to_le_bytes(), 1u32.to_le_bytes()].concat());
+            busy.extend_from_slice(&[0; 2]);
+        }
+        std::fs::write(&apk, busy).unwrap();
+        let begun = std::time::Instant::now();
+        assert!(read(&apk, &dir).is_err());
+        assert!(begun.elapsed().as_secs() < 5, "{:?}", begun.elapsed());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

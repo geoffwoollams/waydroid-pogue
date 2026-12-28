@@ -100,7 +100,7 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
     let mut n = 0;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i)?;
-        let Some(rel) = place(e.name()) else { continue };
+        let Some(rel) = place(&e.name()?) else { continue };
         let out = dest.join(&rel);
         // Nor through a link an earlier entry made.
         if rel.ancestors().skip(1).any(|a| dest.join(a).is_symlink()) {
@@ -122,7 +122,11 @@ fn unpack(zip_path: &Path, dest: &Path) -> Result<usize> {
         let _ = std::fs::remove_file(&out);
         if link {
             let mut target = String::new();
-            e.read_to_string(&mut target)?;
+            // (longer than any path can be)
+            e.by_ref().take(4097).read_to_string(&mut target)?;
+            if target.len() > 4096 {
+                bail!("{} is not a proper add-on ({}: a link that is too long)", zip_path.display(), rel.display());
+            }
             std::os::unix::fs::symlink(target, &out)?;
         } else {
             let mut w = std::fs::File::create(&out)?;
@@ -252,6 +256,8 @@ mod tests {
         assert!(add(&[("root/l", out, true), ("root/l/f", "f", false)]).is_err());
         assert!(add(&[("root/system/a", "a", false), ("addon.prop", &format!("{out}/new"), true)]).is_err());
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        // A link longer than a path can be.
+        assert!(add(&[("root/long", &"x".repeat(5000), true)]).is_err());
         // The one there before is still whole.
         assert_eq!(std::fs::read_to_string(there.join("addon.prop")).unwrap(), "x=1");
         std::fs::remove_dir_all(dir).unwrap();

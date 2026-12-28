@@ -83,7 +83,7 @@ pub fn unpack(file: &Path, program: u64, to: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(file)?))?;
     for i in 0..zip.len() {
         let mut e = zip.by_index(i)?;
-        let name = e.enclosed_name().with_context(|| format!("{}: a name that leads elsewhere", e.name()))?;
+        let name = e.enclosed_name().with_context(|| format!("{}: a name that leads elsewhere", String::from_utf8_lossy(e.name_raw())))?;
         let at = to.join(name);
         if e.is_dir() {
             std::fs::create_dir_all(&at)?;
@@ -105,10 +105,11 @@ pub fn licenses() -> Result<()> {
         let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(&own)?)).context(DAMAGED)?;
         for i in 0..zip.len() {
             let mut e = zip.by_index(i)?;
-            if e.is_file() && is_licence(e.name()) {
+            let name = e.name()?.into_owned();
+            if e.is_file() && is_licence(&name) {
                 let mut text = Vec::new();
                 e.read_to_end(&mut text)?;
-                texts.push((e.name().to_string(), text));
+                texts.push((name, text));
             }
         }
     } else {

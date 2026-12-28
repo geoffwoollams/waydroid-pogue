@@ -11,6 +11,9 @@ pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 9e2e8d7f2b27da7
 crates https://crates.io Cargo.lock
     # only its own tests read it
     /zlib-rs-*/src/deflate/test-data/paper-100k.pdf
+    # nothing here is built for Windows
+    /windows-sys-*/src/Windows/
+    /typed-path-*/AGENTS.md
 # ALSA's PulseAudio plugin, through which Android plays its sound (image/sound/), at the versions of Waydroid's images. Of the two libraries it uses,
 # only their headers are needed.
 sound/alsa-plugins https://github.com/waydroid/android_external_alsa-plugins fcc0a2c3002ab0e68694896ded9c76dcd4cc1352
