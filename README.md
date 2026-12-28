@@ -45,6 +45,9 @@ An older file doesn't replace a newer game, and one from somebody else, with a d
 **Games start in a window.** Its maximise button makes the game full screen, where the title bar drops down when the mouse is at the top;
 `--fullscreen` starts it that way. In a handheld's game mode games are full screen from the start.
 
+**The network is your choice.** With `--local-network` nothing on the internet can be reached, only your own network and VPNs; with `--no-network`,
+nothing at all. Both go with `start`, `launch`, `open` and `shortcut`, and count when Android starts.
+
 **Games fit their window.** Snap it to half the screen or drag its edges: games that can change their size draw themselves anew
 for it, and the others are scaled, with black bars where the shapes differ.
 
@@ -64,7 +67,7 @@ waydroid-pogue uninstall                   # removes waydroid-pogue; games and s
 ```
 
 The wiki has the rest:
-- [Using it](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it-without-Pogue): setting it up, all commands, folders
+- [Using it](https://github.com/geoffwoollams/waydroid-pogue/wiki/Using-it): setting it up, all commands, folders
 - [ARM games](https://github.com/geoffwoollams/waydroid-pogue/wiki/ARM-games): which translator fits
 - [Settings](https://github.com/geoffwoollams/waydroid-pogue/wiki/Settings): the title bar, the window, the menu
 - [Troubleshooting](https://github.com/geoffwoollams/waydroid-pogue/wiki/Troubleshooting)
