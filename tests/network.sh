@@ -6,7 +6,7 @@
 set -euo pipefail
 if [ -z "${INSIDE:-}" ]; then
   [ $# = 1 ] || { sed -n 's/^# //p' "$0" >&2; exit 2; }
-  INSIDE=1 exec timeout 60 unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc "$0" "$(realpath "$1")"
+  INSIDE=1 exec timeout 90 unshare --user --map-root-user --net --mount --pid --fork --kill-child --mount-proc "$0" "$(realpath "$1")"
 fi
 pasta=$1
 work=$(mktemp -d)
@@ -43,7 +43,7 @@ for j in jobs: threading.Thread(target=j[0], args=j[1:]).start()
 P
 cat > "$work/ask.py" <<'P'
 """ask.py WANTED...: each is ADDRESS=ANSWER, by TCP and UDP ('-': none), or dns=ADDRESS (dhcp: all that DHCP gives)"""
-import fcntl, socket, sys, threading
+import fcntl, socket, sys, threading, time
 wrong = []
 def ask(kind, address):
     s = socket.socket(socket.AF_INET6 if ':' in address else socket.AF_INET, kind); s.settimeout(1.5)
@@ -78,7 +78,22 @@ def check(what, wanted, f, *a):
     except Exception as e: got = repr(e)
     print(f"{'ok   ' if got == wanted else 'WRONG'} {what}: {got}" + ('' if got == wanted else f', not {wanted}'), flush=True)
     if got != wanted: wrong.append(what)
+def at_once(address):
+    """Refused, and before anybody would wait for it"""
+    for kind in socket.SOCK_STREAM, socket.SOCK_DGRAM:
+        s = socket.socket(socket.AF_INET6 if ':' in address else socket.AF_INET, kind); s.settimeout(1.5); begun = time.monotonic()
+        try:
+            s.connect((address, 8000))
+            if kind == socket.SOCK_DGRAM: s.send(b'?'); s.recv(9)
+            return 'reached'
+        except TimeoutError: return 'silence'
+        except OSError: pass
+        if time.monotonic() - begun > 0.3: return 'late'
+    return 'refused'
 jobs = []
+if sys.argv[1] == 'at-once':
+    jobs = [(f'{a} at once', 'refused', at_once, a) for a in sys.argv[2:]]
+    del sys.argv[1:]
 for w in sys.argv[1:]:
     address, wanted = w.split('=')
     if address == 'dns': jobs.append((f'DNS from {wanted}', 'answer', dns, wanted))
@@ -144,5 +159,13 @@ wait $job || status=1
 echo "A proxy on the computer takes all connections:"
 ip route add local default dev lo src 10.1.0.2 table 52; ip rule add priority 90 table 52
 android -- python3 "$work/ask.py" $own 198.51.100.1=host || status=1
+echo "Only the local network, with an address of the internet that the computer is in:"
+ip rule del priority 90; ip rule del priority 100; ip -6 rule del priority 100
+far near near0 203.0.113.2 203.0.113.1 2001:db8:7::2 2001:db8:7::1
+echo 'nameserver 172.30.0.1' > "$work/etc/new"; mv "$work/etc/new" /etc/resolv.conf; sleep 0.7
+android --local-only -- python3 "$work/ask.py" $own 198.51.100.1=- 2001:db8:9::1=- 10.1.0.1=router 10.2.0.1=vpn 203.0.113.1=near 2001:db8:7::1=near fd00:2::1=vpn dns=dhcp dns=10.0.2.3 || status=1
+android --local-only -- python3 "$work/ask.py" at-once 198.51.100.1 2001:db8:9::1 || status=1
+ip rule add priority 100 table 51; ip -6 rule add priority 100 table 51
+android --local-only -- python3 "$work/ask.py" $own 198.51.100.1=- 2001:db8:9::1=- 10.2.0.1=vpn || status=1
 [ $status = 0 ] && echo "All as it should be"
 exit $status

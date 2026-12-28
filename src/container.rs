@@ -19,16 +19,44 @@ use std::time::{Duration, Instant};
 const CGROUPS: &str = "/sys/fs/cgroup";
 const DNS_ADDR: &str = "10.0.2.3";
 
+/// What Android may reach.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Network {
+    Internet,
+    /// The networks this computer is in, and VPNs.
+    Local,
+    None,
+}
+
+impl Network {
+    pub const OPTIONS: [&str; 2] = ["--no-network", "--local-network"];
+
+    pub fn of(args: &[String]) -> Network {
+        let has = |o: &str| args.iter().any(|a| a == o);
+        if has("--no-network") { Network::None } else if has("--local-network") { Network::Local } else { Network::Internet }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct State {
     pub pid: i32,
     pub start_time: u64,
     /// Whether Android was started with a network.
     pub network: bool,
+    /// Whether that is only the local one.
+    #[serde(default)]
+    pub local: bool,
     pub cgroup: PathBuf,
 }
 
 impl State {
+    pub fn reaches(&self) -> Network {
+        match (self.network, self.local) {
+            (false, _) => Network::None,
+            (true, true) => Network::Local,
+            (true, false) => Network::Internet,
+        }
+    }
     pub fn load(paths: &Paths) -> Option<State> {
         let s: State = serde_json::from_slice(&std::fs::read(paths.state()).ok()?).ok()?;
         (sys::start_time(s.pid) == Some(s.start_time)).then_some(s)
@@ -78,7 +106,7 @@ pub fn lock(paths: &Paths) -> Result<std::fs::File> {
     Ok(file)
 }
 
-pub fn start(session: &Session, paths: &Paths, network: bool, show: Show) -> Result<State> {
+pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> Result<State> {
     let _lock = lock(paths)?;
     if let Some(s) = running(paths) {
         return Ok(s);
@@ -211,8 +239,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, show: Show) -> Res
         let userns = std::fs::File::open(format!("/proc/{pid}/ns/user"))?;
         // systemd takes a moment: start the network meanwhile.
         let scope = Scope::ask(session, pid)?;
-        if network {
-            start_network(pid, paths)?;
+        if network != Network::None {
+            start_network(pid, paths, network == Network::Local)?;
             if !paths.settled().exists() {
                 // The first time it is paused before Android runs: settle lets it go on.
                 signal_network(paths, &[libc::SIGSTOP]);
@@ -247,7 +275,8 @@ pub fn start(session: &Session, paths: &Paths, network: bool, show: Show) -> Res
     let state = State {
         pid,
         start_time: sys::start_time(pid).unwrap_or(0),
-        network,
+        network: network != Network::None,
+        local: network == Network::Local,
         cgroup,
     };
     sys::replace(&paths.state(), &serde_json::to_vec(&state)?)?;
@@ -447,12 +476,15 @@ fn stop_network(paths: &Paths) {
     signal_network(paths, &[libc::SIGTERM, libc::SIGCONT]);
 }
 
-fn start_network(pid: i32, paths: &Paths) -> Result<()> {
+fn start_network(pid: i32, paths: &Paths, local: bool) -> Result<()> {
     let Some(pasta) = which("pasta") else {
         log::warn("pasta not found: Android has no network");
         return Ok(());
     };
     if !ours(&pasta) {
+        if local {
+            bail!("the system's pasta can't keep Android to the local network");
+        }
         log::warn("using the system's pasta: Android can reach services on this computer's other addresses");
     }
     let pidfile = paths.run.join("pasta.pid");
@@ -465,6 +497,8 @@ fn start_network(pid: i32, paths: &Paths) -> Result<()> {
     // reading the host's resolv.conf, leaving nothing to forward to.
     let status = Command::new(pasta)
         .args(["--quiet", "-I", "eth0", "-t", "none", "-u", "none", "-T", "none", "-U", "none"])
+        // (--local-only is patches/passt's too)
+        .args(local.then_some("--local-only"))
         .args(["--no-map-gw", "--dns-forward", DNS_ADDR, "--dhcp-dns", "-P"])
         .arg(&pidfile)
         // It joins the container's user namespace as well, and runs as the player.
@@ -805,7 +839,7 @@ fn with_kernel(list: &str, release: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::with_kernel;
+    use super::*;
 
     #[test]
     fn a_folder_is_one() {
@@ -832,5 +866,16 @@ mod tests {
         assert_eq!(with_kernel(list, "6.11.11-valve12-1-neptune-611\n").as_deref(), Some(with));
         assert_eq!(with_kernel(list, "6.11-rc3\n").as_deref(), Some(with));
         assert_eq!(with_kernel("", "6.11.0"), None);
+    }
+
+    #[test]
+    fn what_android_may_reach() {
+        let of = |a: &[&str]| Network::of(&a.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+        assert_eq!((of(&["launch", "a.b"]), of(&["a.b", "--local-network"])), (Network::Internet, Network::Local));
+        // (the stricter one)
+        assert_eq!(of(&["--local-network", "--no-network"]), Network::None);
+        // (as an older one wrote it)
+        let old: State = serde_json::from_str(r#"{"pid":1,"start_time":2,"network":true,"cgroup":"/x"}"#).unwrap();
+        assert_eq!(old.reaches(), Network::Internet);
     }
 }

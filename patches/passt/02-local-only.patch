@@ -1,0 +1,408 @@
+diff --git a/conf.c b/conf.c
+index 94cdeeb..3f1c661 100644
+--- a/conf.c
++++ b/conf.c
+@@ -12,7 +12,7 @@
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+  * Changed for waydroid-pogue in December 2026: a resolver at the host's main
+- * addresses goes by way of --dns-forward too
++ * addresses goes by way of --dns-forward too, and --local-only
+  */
+ 
+ #include <arpa/inet.h>
+@@ -955,6 +955,7 @@ static void usage(const char *name, FILE *f, int status)
+ 		"  --no-ra		Disable router advertisements\n"
+ 		"  --freebind		Bind to any address for forwarding\n"
+ 		"  --no-map-gw		Don't map gateway address to host\n"
++		"  --local-only		Refuse connections to the internet\n"
+ 		"  --chroot-fallback	Use chroot() if pivot_root() fails\n"
+ 		"  -4, --ipv4-only	Enable IPv4 operation only\n"
+ 		"  -6, --ipv6-only	Enable IPv6 operation only\n"
+@@ -1577,6 +1578,7 @@ void conf(struct ctx *c, int argc, char **argv)
+ 		{"no-splice",	no_argument,		&c->no_splice,	1 },
+ 		{"splice-only",	no_argument,		&c->splice_only, 1 },
+ 		{"freebind",	no_argument,		&c->freebind,	1 },
++		{"local-only",	no_argument,		&c->local_only,	1 },
+ 		{"no-map-gw",	no_argument,		&no_map_gw,	1 },
+ 		{"ipv4-only",	no_argument,		NULL,		'4' },
+ 		{"ipv6-only",	no_argument,		NULL,		'6' },
+diff --git a/fwd.c b/fwd.c
+index 9d27c9b..0db1f98 100644
+--- a/fwd.c
++++ b/fwd.c
+@@ -13,7 +13,7 @@
+  * Author: David Gibson <david@gibson.dropbear.id.au>
+  *
+  * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
+- * host's own addresses from the guest
++ * host's own addresses from the guest, and --local-only refuses the internet
+  */
+ 
+ #include <assert.h>
+@@ -985,6 +985,63 @@ static bool fwd_is_kept_host(const struct ctx *c, const union inany_addr *addr)
+ 			       IN6_IS_ADDR_LINKLOCAL(&addr->a6) ? c->ifi6 : 0);
+ }
+ 
++/**
++ * fwd_is_local() - Is this an address of a local network or a VPN?
++ * @addr:	Address as the guest gave it
++ *
++ * Return: true for private, link-local, shared and multicast addresses, and for
++ *         those of a network that one of the host's interfaces is in
++ */
++static bool fwd_is_local(const union inany_addr *addr)
++{
++	const struct in_addr *v4 = inany_v4(addr);
++
++	if (inany_is_unspecified(addr) || inany_is_loopback(addr))
++		return true;
++
++	if (v4) {
++		uint32_t a = ntohl(v4->s_addr);
++
++		return a >> 24 == 10 || a >> 20 == 0xac1 ||
++		       a >> 16 == 0xc0a8 || a >> 16 == 0xa9fe ||
++		       a >> 22 == 0x191 || a >> 28 == 0xe || a == 0xffffffff ||
++		       nl_addr_is_attached(AF_INET, v4);
++	}
++
++	return (addr->a6.s6_addr[0] & 0xfe) == 0xfc ||
++	       (addr->a6.s6_addr[0] == 0xfe &&
++		(addr->a6.s6_addr[1] & 0xc0) == 0x80) ||
++	       addr->a6.s6_addr[0] == 0xff ||
++	       nl_addr_is_attached(AF_INET6, &addr->a6);
++}
++
++/**
++ * fwd_is_refused() - Is this out of the guest's reach because of --local-only?
++ * @c:		Execution context
++ * @proto:	Protocol (IP L4 protocol number)
++ * @addr:	Address as the guest gave it
++ * @port:	Port as the guest gave it
++ *
++ * The nameservers we told the guest to use go on answering, wherever they are.
++ *
++ * Return: true if @addr isn't to be reached
++ */
++bool fwd_is_refused(const struct ctx *c, uint8_t proto,
++		    const union inany_addr *addr, in_port_t port)
++{
++	const struct flowside ini = { .oaddr = *addr, .oport = port };
++
++	if (!c->local_only || fwd_is_local(addr))
++		return false;
++
++	if (!is_dns_flow(proto, &ini))
++		return true;
++
++	return !fwd_is_given_dns(c, addr) &&
++	       !inany_equals4(addr, &c->ip4.dns_match) &&
++	       !inany_equals6(addr, &c->ip6.dns_match);
++}
++
+ /**
+  * fwd_nat_from_tap() - Determine to forward a flow from the tap interface
+  * @c:		Execution context
+@@ -1009,6 +1066,8 @@ uint8_t fwd_nat_from_tap(const struct ctx *c, uint8_t proto,
+ 	else if (!(is_dns_flow(proto, ini) && fwd_is_given_dns(c, &ini->oaddr)) &&
+ 		 fwd_is_kept_host(c, &ini->oaddr))
+ 		return PIF_NONE;
++	else if (fwd_is_refused(c, proto, &ini->oaddr, ini->oport))
++		return PIF_NONE;
+ 	else
+ 		nat_outbound(c, &ini->oaddr, &tgt->eaddr);
+ 
+diff --git a/fwd.h b/fwd.h
+index 1b24428..bf14774 100644
+--- a/fwd.h
++++ b/fwd.h
+@@ -2,6 +2,8 @@
+  * Copyright Red Hat
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  * Author: David Gibson <david@gibson.dropbear.id.au>
++ *
++ * Changed for waydroid-pogue in December 2026: --local-only
+  */
+ 
+ #ifndef FWD_H
+@@ -65,6 +67,8 @@ int fwd_listen_switch(struct ctx *c);
+ 
+ bool nat_inbound(const struct ctx *c, const union inany_addr *addr,
+ 		 union inany_addr *translated);
++bool fwd_is_refused(const struct ctx *c, uint8_t proto,
++		    const union inany_addr *addr, in_port_t port);
+ uint8_t fwd_nat_from_tap(const struct ctx *c, uint8_t proto,
+ 			 const struct flowside *ini, struct flowside *tgt);
+ uint8_t fwd_nat_from_splice(const struct fwd_rule *rule, uint8_t proto,
+diff --git a/netlink.c b/netlink.c
+index 0cf2f78..fdd93c8 100644
+--- a/netlink.c
++++ b/netlink.c
+@@ -12,7 +12,7 @@
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+  * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
+- * host's own addresses from the guest
++ * host's own addresses from the guest, and --local-only refuses the internet
+  */
+ 
+ #include <sched.h>
+@@ -330,6 +330,78 @@ bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi)
+ 	return false;
+ }
+ 
++/**
++ * nl_addr_is_attached() - Is an address in a network the host is in now?
++ * @af:		Address family, AF_INET or AF_INET6
++ * @addr:	Address, struct in_addr or struct in6_addr
++ *
++ * By the addresses of the host's interfaces, not by its routes: a VPN may take
++ * the whole internet without a gateway. Like nl_addr_is_host(), it neither waits
++ * nor terminates.
++ *
++ * Return: true if one of the host's interfaces is in the same network
++ */
++bool nl_addr_is_attached(sa_family_t af, const void *addr)
++{
++	size_t alen = af == AF_INET ? sizeof(struct in_addr)
++				    : sizeof(struct in6_addr);
++	struct {
++		struct nlmsghdr nlh;
++		struct ifaddrmsg ifa;
++	} req = {
++		.nlh.nlmsg_type		= RTM_GETADDR,
++		.nlh.nlmsg_flags	= NLM_F_REQUEST | NLM_F_DUMP,
++		.nlh.nlmsg_len		= sizeof(req),
++		.nlh.nlmsg_seq		= nl_seq++,
++		.ifa.ifa_family		= af,
++	};
++	char buf[NLBUFSIZ] __attribute__((aligned(__alignof__(struct nlmsghdr))));
++	bool found = false;
++	ssize_t n;
++
++	if (send(nl_sock, &req, sizeof(req), MSG_DONTWAIT) < 0)
++		return false;
++
++	/* Each part is there as soon as the one before it was read */
++	while ((n = recv(nl_sock, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
++		const struct nlmsghdr *nh = (struct nlmsghdr *)buf;
++
++		for (; NLMSG_OK(nh, n); nh = NLMSG_NEXT(nh, n)) {
++			const struct ifaddrmsg *ifa = NLMSG_DATA(nh);
++			const struct rtattr *rta;
++			size_t na;
++
++			if (nh->nlmsg_seq != req.nlh.nlmsg_seq)
++				continue; /* Left over from something else */
++
++			if (nh->nlmsg_type != RTM_NEWADDR)
++				return found; /* The end, or an error */
++
++			if (ifa->ifa_family != af || !ifa->ifa_prefixlen ||
++			    ifa->ifa_prefixlen > alen * 8)
++				continue;
++
++			/* The other end's, where there is one: it comes first */
++			for (rta = IFA_RTA(ifa), na = IFA_PAYLOAD(nh);
++			     RTA_OK(rta, na); rta = RTA_NEXT(rta, na)) {
++				const uint8_t *a = RTA_DATA(rta), *b = addr;
++				unsigned whole = ifa->ifa_prefixlen / 8;
++				unsigned rest = ifa->ifa_prefixlen % 8;
++
++				if (rta->rta_type != IFA_ADDRESS ||
++				    RTA_PAYLOAD(rta) != alen)
++					continue;
++
++				if (!memcmp(a, b, whole) &&
++				    (!rest || !((a[whole] ^ b[whole]) >> (8 - rest))))
++					found = true;
++			}
++		}
++	}
++
++	return found;
++}
++
+ /**
+  * nl_get_ext_if() - Get interface index supporting IP version being probed
+  * @s:	Netlink socket
+diff --git a/netlink.h b/netlink.h
+index 3dd0c58..a6e41bd 100644
+--- a/netlink.h
++++ b/netlink.h
+@@ -18,6 +18,7 @@ extern int nl_sock_ns;
+ 
+ void nl_sock_init(const struct ctx *c, bool ns);
+ unsigned int nl_get_ext_if(int s, sa_family_t af);
++bool nl_addr_is_attached(sa_family_t af, const void *addr);
+ bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi);
+ int nl_route_get_def(int s, unsigned int ifi, sa_family_t af, void *gw);
+ int nl_route_set_def(int s, unsigned int ifi, sa_family_t af, const void *gw);
+diff --git a/passt.1 b/passt.1
+index 3afe015..8c8ce06 100644
+--- a/passt.1
++++ b/passt.1
+@@ -1,7 +1,7 @@
+ .\" SPDX-License-Identifier: GPL-2.0-or-later
+ .\" Copyright (c) 2020-2022 Red Hat GmbH
+ .\" Author: Stefano Brivio <sbrivio@redhat.com>
+-.\" Changed for waydroid-pogue in December 2026: --no-map-gw
++.\" Changed for waydroid-pogue in December 2026: --local-only, and --no-map-gw
+ .TH passt 1
+ 
+ .SH NAME
+@@ -388,6 +388,12 @@ takes effect.
+ Default is to translate the guest's default gateway address, unless
+ \fB--no-map-gw\fR is given, in which case no address is mapped.
+ 
++.TP
++.BR \-\-local-only
++Refuse connections and datagrams of the guest to anything but private,
++link-local, shared and multicast addresses, and the networks the host's
++interfaces are in. The resolvers given to the guest go on answering.
++
+ .TP
+ .BR \-\-no-map-gw
+ Don't remap TCP connections and untracked UDP traffic, with the gateway address
+diff --git a/passt.h b/passt.h
+index 97972ef..f512a46 100644
+--- a/passt.h
++++ b/passt.h
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later
+  * Copyright (c) 2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --local-only
+  */
+ 
+ #ifndef PASST_H
+@@ -233,6 +235,7 @@ struct ip6_ctx {
+  * @splice_only:	Only enable loopback forwarding
+  * @host_lo_to_ns_lo:	Map host loopback addresses to ns loopback addresses
+  * @freebind:		Allow binding of non-local addresses for forwarding
++ * @local_only:	Guest reaches only the networks the host is in, and private ones
+  * @chroot_fallback:	Use chroot() in case pivot_root() fails
+  * @low_wmem:		Low probed net.core.wmem_max
+  * @low_rmem:		Low probed net.core.rmem_max
+@@ -325,6 +328,7 @@ struct ctx {
+ 	int splice_only;
+ 	int host_lo_to_ns_lo;
+ 	int freebind;
++	int local_only;
+ 	bool chroot_fallback;
+ 
+ 	int low_wmem;
+diff --git a/tcp.c b/tcp.c
+index 0b44cf8..ac4a9a3 100644
+--- a/tcp.c
++++ b/tcp.c
+@@ -10,6 +10,8 @@
+  *
+  * Copyright (c) 2020-2022 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --local-only
+  */
+ 
+ /**
+@@ -2315,7 +2317,7 @@ static void tcp_rst_no_conn(const struct ctx *c, int af,
+ 		rsth->seq = th->ack_seq;
+ 	} else {
+ 		size_t dlen = l4len - th->doff * 4UL;
+-		uint32_t ack = ntohl(th->seq) + dlen;
++		uint32_t ack = ntohl(th->seq) + dlen + th->syn + th->fin;
+ 
+ 		rsth->ack_seq = htonl(ack);
+ 		rsth->ack = 1;
+@@ -2379,7 +2381,11 @@ unsigned int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 
+ 	/* New connection from tap */
+ 	if (!flow) {
+-		if (opts && th->syn && !th->ack)
++		union inany_addr to;
++
++		inany_from_af(&to, af, daddr);
++		if (opts && th->syn && !th->ack &&
++		    !fwd_is_refused(c, IPPROTO_TCP, &to, ntohs(th->dest)))
+ 			tcp_conn_from_tap(c, af, saddr, daddr, th,
+ 					  opts, optlen, now);
+ 		else
+diff --git a/udp.c b/udp.c
+index bfac8bf..1f26375 100644
+--- a/udp.c
++++ b/udp.c
+@@ -10,6 +10,8 @@
+  *
+  * Copyright (c) 2020-2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --local-only
+  */
+ 
+ /**
+@@ -501,6 +503,42 @@ static void udp_send_tap_icmp6(const struct ctx *c,
+ 	tap_icmp6_send(c, saddr, eaddr, &msg, tap_omac, msglen);
+ }
+ 
++/**
++ * udp_refuse() - Tell the guest at once that an address can't be reached
++ * @c:		Execution context
++ * @af:		Address family, AF_INET or AF_INET6
++ * @saddr:	Source address of its datagram
++ * @daddr:	Destination address of its datagram
++ * @src:	Source port of its datagram
++ * @dst:	Destination port of its datagram
++ */
++static void udp_refuse(const struct ctx *c, sa_family_t af,
++		       const void *saddr, const void *daddr,
++		       in_port_t src, in_port_t dst)
++{
++	struct flowside side = { .eport = src, .oport = dst };
++
++	inany_from_af(&side.eaddr, af, saddr);
++	inany_from_af(&side.oaddr, af, daddr);
++
++	if (af == AF_INET) {
++		const struct sock_extended_err ee = {
++			.ee_type = ICMP_DEST_UNREACH,
++			.ee_code = ICMP_PORT_UNREACH,
++		};
++
++		udp_send_tap_icmp4(c, &ee, &side, *(const struct in_addr *)daddr,
++				   NULL, 0);
++	} else {
++		const struct sock_extended_err ee = {
++			.ee_type = ICMP6_DST_UNREACH,
++			.ee_code = ICMP6_DST_UNREACH_NOPORT,
++		};
++
++		udp_send_tap_icmp6(c, &ee, &side, daddr, NULL, 0, 0);
++	}
++}
++
+ /**
+  * udp_pktinfo() - Retrieve packet destination address from cmsg
+  * @msg:	msghdr into which message has been received
+@@ -1044,6 +1082,7 @@ unsigned int udp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 	struct udphdr uh_storage;
+ 	const struct udphdr *uh;
+ 	struct udp_flow *uflow;
++	union inany_addr to;
+ 	int i, j, s, count = 0;
+ 	struct iov_tail data;
+ 	flow_sidx_t tosidx;
+@@ -1066,6 +1105,12 @@ unsigned int udp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 	src = ntohs(uh->source);
+ 	dst = ntohs(uh->dest);
+ 
++	inany_from_af(&to, af, daddr);
++	if (fwd_is_refused(c, IPPROTO_UDP, &to, dst)) {
++		udp_refuse(c, af, saddr, daddr, src, dst);
++		return packet_next(p, idx) - idx;
++	}
++
+ 	tosidx = udp_flow_from_tap(c, pif, af, saddr, daddr, src, dst, now);
+ 	if (!(uflow = udp_at_sidx(tosidx))) {
+ 		char sstr[INET6_ADDRSTRLEN], dstr[INET6_ADDRSTRLEN];

@@ -147,7 +147,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     if desktop && !(working && window::open(&title)) {
         tell(file, &if plan == Plan::Keep { with("A newer version of {game} is installed: that one starts.", &[("game", &title)]) } else { String::new() });
     }
-    let network = !args.iter().any(|a| a == "--no-network");
+    let network = container::Network::of(args);
     // (being asked to end stops Android from here on)
     ending::expect();
     let package = match plan {
