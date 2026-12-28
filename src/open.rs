@@ -1,14 +1,19 @@
-//! Android files opened with a double click.
+//! Android files opened as programs are: with a double click the game in the file starts, and is installed or updated first where
+//! that is needed.
 
-use crate::paths::{ensure_dir, Session};
-use crate::shortcut;
-use anyhow::Result;
+use crate::apk::{self, Apk};
+use crate::paths::{ensure_dir, Paths, Session};
+use crate::show::Asked;
+use crate::texts::{text, with};
+use crate::{android, container, ending, program, shortcut, window};
+use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const APK: &str = "application/vnd.android.package-archive";
 const BUNDLE: &str = "application/x-waydroid-pogue-bundle";
 const ENTRY: &str = "waydroid-pogue-open.desktop";
+const ICON: &str = include_str!("../.github/waydroid-pogue.svg");
 
 /// Bundles of APKs have no type of their own in Linux's list.
 const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -23,22 +28,192 @@ const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </mime-info>
 "#;
 
-fn files(session: &Session) -> [PathBuf; 2] {
+fn files(session: &Session) -> [PathBuf; 3] {
     let data = shortcut::data(session);
-    [data.join("applications").join(ENTRY), data.join("mime/packages/waydroid-pogue.xml")]
+    [data.join("applications").join(ENTRY), data.join("mime/packages/waydroid-pogue.xml"), data.join("icons/hicolor/scalable/apps/waydroid-pogue.svg")]
 }
 
-/// Has file managers open them with this program.
+// ---------------------------------------------------------------------------------------
+// Opening one
+
+#[derive(Debug, PartialEq)]
+enum Plan {
+    Install,
+    Update,
+    Run,
+    /// The one that is installed is newer.
+    Keep,
+}
+
+/// `whole`: nothing of the installed one is missing.
+fn plan(new: &Apk, old: Option<&Apk>, whole: bool) -> Result<Plan> {
+    let Some(old) = old else { return Ok(Plan::Install) };
+    if !new.signed() {
+        bail!(text("This file isn't signed, so Android can't tell whether it belongs to the game that is installed. Nothing was changed."));
+    }
+    if old.signed() && !new.same_makers(old) {
+        bail!(others(&new.package));
+    }
+    Ok(match new.version.cmp(&old.version) {
+        std::cmp::Ordering::Greater => Plan::Update,
+        std::cmp::Ordering::Equal if !whole => Plan::Update,
+        std::cmp::Ordering::Equal => Plan::Run,
+        std::cmp::Ordering::Less => Plan::Keep,
+    })
+}
+
+fn others(package: &str) -> String {
+    let places = [("remove", format!("waydroid-pogue uninstall {package}")), ("backup", format!("waydroid-pogue backup {package}"))];
+    let places: Vec<_> = places.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    with("This game is installed already, from somebody else: the file has a different signature, so it can't update that one. Nothing was changed.\n\nTo play this file's game, first remove the installed one, and its saves with it, in a terminal: {remove}\nThis keeps a copy of it: {backup}", &places)
+}
+
+/// What Android's reasons mean. Its own words where it is none of these.
+fn explain(e: &str) -> String {
+    let has = |s: &str| e.contains(s);
+    if has("INSTALL_FAILED_NO_MATCHING_ABIS") {
+        text("This game isn't made for this kind of processor. If it is for ARM phones, write this in a terminal and open it again: waydroid-pogue download arm")
+    } else if has("INSTALL_FAILED_OLDER_SDK") {
+        text("This game needs a newer Android than Android 13.")
+    } else if has("INSTALL_FAILED_MISSING_SPLIT") {
+        text("This file is only a part of the game: use its .xapk, .apks or .apkm file.")
+    } else if has("INSTALL_FAILED_INSUFFICIENT_STORAGE") {
+        text("There isn't enough room on the disk.")
+    } else if has("INSTALL_PARSE_FAILED") {
+        text("The file is damaged, or isn't an Android game.")
+    } else if has("the game crashed") {
+        text("The game crashed.")
+    } else {
+        e.to_string()
+    }
+}
+
+/// `open` with what follows it. Without a file, as from the menu of programs, the player chooses one.
+pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<()> {
+    let desktop = unsafe { libc::isatty(2) } != 1;
+    let file = match args.iter().find(|a| !a.starts_with("--")) {
+        Some(f) => PathBuf::from(f),
+        None if desktop => match choose() {
+            Some(f) => f,
+            None => return Ok(()),
+        },
+        None => bail!("open which file?"),
+    };
+    let was_running = container::running(paths).is_some();
+    let r = play(session, paths, &file, args, desktop);
+    if !was_running {
+        let _ = container::stop(paths);
+    }
+    // (stopped by the player: nothing went wrong)
+    let r = if ending::asked() || window::closed() { Ok(()) } else { r };
+    if let Err(e) = &r {
+        let why = explain(&format!("{e:#}"));
+        if desktop && !((window::open(&name(&file))) && window::message(why.clone())) {
+            tell(&file, &why);
+        }
+    }
+    window::done();
+    r
+}
+
+fn name(file: &Path) -> String {
+    file.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop: bool) -> Result<()> {
+    if !file.is_file() {
+        bail!(with("{file} isn't there.", &[("file", &file.to_string_lossy())]));
+    }
+    if !program::ready(session, paths, desktop)? {
+        return Ok(());
+    }
+    let (package, plan) = match apk::read(file, &paths.root) {
+        Ok(new) => {
+            let whole = std::fs::read_to_string(paths.unfinished()).map_or(true, |p| p != new.package);
+            let plan = plan(&new, apk::installed(paths, &new.package).as_ref(), whole)?;
+            (new.package, plan)
+        }
+        // Android may make more of it. (It doesn't put an older one in place of a newer.)
+        Err(e) => {
+            container::log::info(&format!("{}: {e:#}", file.display()));
+            (String::new(), Plan::Install)
+        }
+    };
+    let label = |package: &str| android::known_apps(paths).unwrap_or_default().into_iter().find(|a| a.package == package).map(|a| a.label);
+    let title = label(&package).unwrap_or_else(|| name(file));
+    let first = !["system.img", "vendor.img"].iter().all(|i| container::unpacked(paths, &paths.images().join(i)));
+    // (the game's own window comes soon enough where nothing has to be done first)
+    let working = matches!(plan, Plan::Install | Plan::Update) || first;
+    if desktop && !(working && window::open(&title)) {
+        tell(file, &if plan == Plan::Keep { with("A newer version of {game} is installed: that one starts.", &[("game", &title)]) } else { String::new() });
+    }
+    // (being asked to end stops Android from here on)
+    ending::expect();
+    let package = match plan {
+        Plan::Install | Plan::Update => {
+            window::step(if plan == Plan::Install { text("Installing the game…") } else { text("Updating the game. Its saves stay…") });
+            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false);
+            match installed {
+                Ok(apps) => apps[0].package.clone(),
+                Err(e) if format!("{e:#}").contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => bail!(others(&package)),
+                Err(e) => return Err(e),
+            }
+        }
+        Plan::Run => {
+            container::log::info(&format!("{package}: this version is installed"));
+            package
+        }
+        Plan::Keep => {
+            container::log::info(&format!("{package}: a newer version is installed, and stays"));
+            package
+        }
+    };
+    if ending::asked() {
+        return Ok(());
+    }
+    window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
+    crate::launch(session, paths, &package, !args.iter().any(|a| a == "--no-network"), Asked::of(args), false)
+}
+
+/// Asks for a file with the desktop's own window for that.
+fn choose() -> Option<PathBuf> {
+    let kinds = "*.apk *.xapk *.apks *.apkm";
+    let title = text("Choose an Android game");
+    let mut zenity = Command::new("zenity");
+    zenity.args(["--file-selection", "--title", &title, "--file-filter", &format!("APK | {kinds}")]);
+    let mut kdialog = Command::new("kdialog");
+    kdialog.args(["--title", &title, "--getopenfilename", "~", &format!("APK ({kinds})")]);
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+    for c in if kde { [&mut kdialog, &mut zenity] } else { [&mut zenity, &mut kdialog] } {
+        if let Ok(out) = c.stdin(Stdio::null()).stderr(Stdio::null()).output() {
+            let said = String::from_utf8_lossy(&out.stdout).trim_end_matches('\n').to_string();
+            return Some(PathBuf::from(said)).filter(|p| p.is_absolute());
+        }
+    }
+    let how = text("Double-click an Android game (.apk, .xapk, .apks or .apkm) where your files are, and it starts.");
+    if !(window::open("waydroid-pogue") && window::message(how.clone())) {
+        tell(Path::new("waydroid-pogue"), &how);
+    }
+    window::done();
+    None
+}
+
+// ---------------------------------------------------------------------------------------
+// The double click
+
+/// Has file managers open them with this program. Once it is installed, its entry is in the menu of programs too.
 pub fn register(session: &Session) -> Result<()> {
-    let [entry, types] = files(session);
+    let [entry, types, icon] = files(session);
     let mut command = shortcut::this_program()?;
     command.push("open".into());
     let exec: Vec<String> = command.iter().map(|a| shortcut::argument(a)).collect();
+    let shown = program::is_installed(session);
+    let about = if shown { "Icon=waydroid-pogue\nComment=Android games\nCategories=Game;\n" } else { "Icon=package-x-generic\nNoDisplay=true\n" };
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=waydroid-pogue\nExec={} %f\nIcon=package-x-generic\nTerminal=false\nNoDisplay=true\nMimeType={APK};{BUNDLE};\n",
+        "[Desktop Entry]\nType=Application\nName=waydroid-pogue\nExec={} %f\n{about}Terminal=false\nMimeType={APK};{BUNDLE};\n",
         shortcut::value(&exec.join(" "))
     );
-    for (file, text) in [(&entry, text.as_str()), (&types, TYPES)] {
+    for (file, text) in [(&entry, text.as_str()), (&types, TYPES), (&icon, ICON)].iter().take(if shown { 3 } else { 2 }) {
         ensure_dir(file.parent().unwrap())?;
         std::fs::write(file, text)?;
     }
@@ -51,7 +226,28 @@ pub fn unregister(session: &Session) {
     for f in files(session) {
         let _ = std::fs::remove_file(f);
     }
+    let list = shortcut::config(session).join("mimeapps.list");
+    if let Some(without) = std::fs::read_to_string(&list).ok().and_then(|t| without_us(&t)) {
+        let _ = crate::sys::replace(&list, without.as_bytes());
+    }
     update(session);
+}
+
+/// The player's list of what opens what, without this program. None: it isn't in there.
+fn without_us(list: &str) -> Option<String> {
+    let mut out = String::new();
+    for line in list.lines() {
+        match line.split_once('=').filter(|(_, v)| v.split(';').any(|p| p == ENTRY)) {
+            Some((kind, programs)) => {
+                let others: Vec<&str> = programs.split(';').filter(|p| !p.is_empty() && *p != ENTRY).collect();
+                if !others.is_empty() {
+                    out += &format!("{kind}={};\n", others.join(";"));
+                }
+            }
+            None => out += &format!("{line}\n"),
+        }
+    }
+    list.contains(ENTRY).then_some(out)
 }
 
 /// The desktop's own lists of types and programs.
@@ -66,9 +262,100 @@ pub fn tell(file: &Path, text: &str) {
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     // (its text may hold HTML)
     let text = text.replace('&', "&amp;").replace('<', "&lt;");
-    quiet(Command::new("notify-send").args(["-a", "waydroid-pogue", "-i", "package-x-generic", "--"]).arg(&*name).arg(text));
+    let icon = if name.ends_with("waydroid-pogue") { "waydroid-pogue" } else { "package-x-generic" };
+    quiet(Command::new("notify-send").args(["-a", "waydroid-pogue", "-i", icon, "--"]).arg(&*name).arg(text));
 }
 
 fn quiet(c: &mut Command) {
     let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn file(name: &str) -> Apk {
+        let dir = crate::sys::test_dir(&format!("open-{name}"));
+        let apk = apk::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/open/files").join(name), &dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(apk.package, "io.pogue.opentest");
+        apk
+    }
+
+    #[test]
+    fn a_file_is_compared_with_what_is_installed() {
+        let [v1, v2, v3] = ["v1.apk", "v2.apk", "v3.apk"].map(file);
+        assert_eq!((v1.version, v2.version, v3.version), (1, 2, 3));
+        let plan = |new: &Apk, old: &Apk| plan(new, Some(old), true);
+        assert_eq!(super::plan(&v2, None, true).unwrap(), Plan::Install);
+        assert_eq!(plan(&v3, &v2).unwrap(), Plan::Update);
+        assert_eq!(plan(&v2, &v2).unwrap(), Plan::Run);
+        assert_eq!(plan(&v1, &v2).unwrap(), Plan::Keep);
+        // not all of it was there the last time
+        assert_eq!(super::plan(&v2, Some(&v2), false).unwrap(), Plan::Update);
+        assert_eq!(super::plan(&v1, Some(&v2), false).unwrap(), Plan::Keep);
+    }
+
+    #[test]
+    fn signatures_of_every_kind() {
+        let (v1, v2, other) = (file("v1.apk"), file("v2.apk"), file("v2-other.apk"));
+        for same in ["v2-jar.apk", "v2-scheme2.apk", "v2.apks"].map(file) {
+            assert_eq!(same.version, 2);
+            assert_eq!(plan(&same, Some(&v2), true).unwrap(), Plan::Run);
+            assert_eq!(plan(&v2, Some(&same), true).unwrap(), Plan::Run);
+            assert!(plan(&same, Some(&other), true).is_err());
+        }
+        // from somebody else, whatever its version
+        for (new, old) in [(&other, &v1), (&other, &v2), (&v1, &other), (&v2, &other)] {
+            let why = plan(new, Some(old), true).unwrap_err().to_string();
+            assert!(why.contains("different signature") && why.contains("waydroid-pogue uninstall io.pogue.opentest"));
+        }
+        // its makers have a new key, and say so with the old one
+        assert_eq!(plan(&file("v3-rotated.apk"), Some(&v2), true).unwrap(), Plan::Update);
+        let unsigned = file("v2-unsigned.apk");
+        assert!(!unsigned.signed() && plan(&unsigned, Some(&v1), true).is_err());
+        assert_eq!(plan(&unsigned, None, true).unwrap(), Plan::Install);
+    }
+
+    #[test]
+    fn the_installed_game_is_found() {
+        let dir = crate::sys::test_dir("open-installed");
+        let paths = Paths { root: dir.clone(), run: dir.join("run") };
+        assert!(apk::installed(&paths, "io.pogue.opentest").is_none());
+        for (folder, name) in [("~~a==/io.pogue.opentest-b==", "v2.apk"), ("~~c==/io.pogue.opentest2-d==", "v3.apk")] {
+            let to = paths.data().join("app").join(folder);
+            std::fs::create_dir_all(&to).unwrap();
+            std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/open/files").join(name), to.join("base.apk")).unwrap();
+        }
+        assert_eq!(apk::installed(&paths, "io.pogue.opentest").unwrap().version, 2);
+        // (a file that says it is another's)
+        assert!(apk::installed(&paths, "io.pogue.opentest2").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn damaged_files_are_no_games() {
+        let dir = crate::sys::test_dir("open-damaged");
+        let whole = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/open/files/v2.apk")).unwrap();
+        let bad = dir.join("bad.apk");
+        for len in (0..whole.len()).step_by(97) {
+            std::fs::write(&bad, &whole[..len]).unwrap();
+            assert!(apk::read(&bad, &dir).is_err());
+        }
+        for at in (0..whole.len()).step_by(5) {
+            let mut other = whole.clone();
+            other[at] ^= 0xff;
+            std::fs::write(&bad, other).unwrap();
+            let _ = apk::read(&bad, &dir); // (it only has to end)
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_list_of_what_opens_what() {
+        let list = format!("[Default Applications]\ntext/plain=a.desktop\n{APK}={ENTRY}\n{BUNDLE}=b.desktop;{ENTRY};\n");
+        assert_eq!(without_us(&list).unwrap(), format!("[Default Applications]\ntext/plain=a.desktop\n{BUNDLE}=b.desktop;\n"));
+        assert_eq!(without_us("[Default Applications]\n"), None);
+    }
 }

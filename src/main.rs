@@ -2,6 +2,7 @@
 
 mod addon;
 mod android;
+mod apk;
 mod backup;
 mod bar;
 mod bar_draw;
@@ -16,6 +17,7 @@ mod notify;
 mod open;
 mod pads;
 mod paths;
+mod program;
 mod props;
 mod report;
 mod sandbox;
@@ -23,8 +25,10 @@ mod setup;
 mod shortcut;
 mod show;
 mod sys;
+mod texts;
 mod userns;
 mod watcher;
+mod window;
 mod wire;
 mod x11;
 mod x11_input;
@@ -44,6 +48,9 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             start Android and wait until it is ready
   stop [--now]              stop Android. A game that is running is closed first, so that it can save, unless --now
   status                    whether Android is running (JSON)
+  install                   install waydroid-pogue itself, for you alone and without root: the command, an entry
+                            in the menu of programs, a double click on Android files, and all it needs to download
+  uninstall [--all]         undo that. Games and saves stay, unless --all: then they are deleted, and Android too
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
                             Leaves Android running, as every command but launch does: see stop
   uninstall <package>       remove an app and its data
@@ -60,7 +67,9 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             put the game, with its icon, on the desktop and in its menu
   shortcut --remove <package>
                             take it away again (uninstall does too)
-  open <file>               install an .apk / .xapk / .apks / .apkm file and start the game
+  open <file> [--no-network] [--fullscreen] [--menu]
+                            start the game in an .apk / .xapk / .apks / .apkm file. It is installed first if it
+                            isn't yet, or updated if the file is newer (saves stay); a newer one is kept
   open --register           have a double click on such files do that (--unregister: no longer)
   backup <package> [file]   the game and its saves in one ZIP file
   restore <file>            install the game from such a file, with the saves in it in place of those here
@@ -171,15 +180,16 @@ fn run(args: &[String]) -> Result<i32> {
             println!("{}", serde_json::json!({ "running": s.is_some(), "ready": booted, "pid": s.map(|s| s.pid) }));
             Ok(0)
         }
+        "install" if args.len() == 1 => program::install(&session, &paths),
         "install" => {
-            println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..])?)?);
+            println!("{}", serde_json::to_string_pretty(&install(&session, &paths, &args[1..], true)?)?);
             Ok(0)
         }
         "download" => {
             download::run(&paths, &args[1..])?;
             let missing = setup::missing(&session);
             if !missing.is_empty() {
-                container::log::info("one thing left, once: sudo waydroid-pogue setup");
+                container::log::info(&format!("one thing left, once: {}", program::setup_command()));
             }
             Ok(0)
         }
@@ -192,20 +202,10 @@ fn run(args: &[String]) -> Result<i32> {
                 open::unregister(&session);
                 Ok(0)
             }
-            Some(file) if !file.starts_with("--") => {
-                let path = std::path::Path::new(file);
-                open::tell(path, "");
-                let was_running = container::running(&paths).is_some();
-                let r = install(&session, &paths, &args[1..2]).and_then(|apps| launch(&session, &paths, &apps[0].package, true, Asked::of(args), was_running));
-                if let Err(e) = &r {
-                    open::tell(path, &format!("{e:#}"));
-                    if !was_running {
-                        let _ = container::stop(&paths);
-                    }
-                }
-                r.map(|_| 0)
+            _ => {
+                open::run(&session, &paths, &args[1..])?;
+                Ok(0)
             }
-            _ => bail!("open which file?"),
         },
         "backup" => {
             let package = args.get(1).context("back up which package? `apps` lists them")?;
@@ -245,6 +245,10 @@ fn run(args: &[String]) -> Result<i32> {
                 android::known_apps(&paths)?
             };
             println!("{}", serde_json::to_string_pretty(&apps)?);
+            Ok(0)
+        }
+        "uninstall" if args[1..].iter().all(|a| a == "--all") => {
+            program::uninstall(&session, &paths, args.len() > 1)?;
             Ok(0)
         }
         "uninstall" => {
@@ -309,16 +313,13 @@ fn run(args: &[String]) -> Result<i32> {
 }
 
 /// Installs the files and returns the games that were in them.
-fn install(session: &Session, paths: &Paths, files: &[String]) -> Result<Vec<android::App>> {
-    if files.is_empty() {
-        bail!("install what?");
-    }
+fn install(session: &Session, paths: &Paths, files: &[String], older: bool) -> Result<Vec<android::App>> {
     let a = start(session, paths, None, Asked::default())?;
     // The clock is the computer's, so this tells which games are the new ones.
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     for f in files {
         let t0 = Instant::now();
-        a.install(std::path::Path::new(f)).with_context(|| format!("installing {f}"))?;
+        a.install(std::path::Path::new(f), older).with_context(|| format!("installing {f}"))?;
         container::log::info(&format!("installed {f} in {} ms", t0.elapsed().as_millis()));
     }
     let mut apps = a.refresh_apps()?;
@@ -339,6 +340,7 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, network: bool, show: Aske
         show.note(paths);
         ending::listen();
         let since = a.launch(pkg)?;
+        window::done();
         container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
         let r = a.wait_game_end(pkg, since);
         container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));

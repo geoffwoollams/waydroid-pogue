@@ -120,20 +120,21 @@ impl Android {
     // Packages
 
     /// Installs an .apk, or the split APKs and OBB files of an .xapk / .apks / .apkm bundle.
-    pub fn install(&self, file: &Path) -> Result<()> {
+    /// `older`: also in place of a newer version.
+    pub fn install(&self, file: &Path, older: bool) -> Result<()> {
         let ext = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
         match ext.as_str() {
             "apk" => {
                 let size = std::fs::metadata(file)?.len();
                 let name = file.file_name().unwrap().to_string_lossy().into_owned();
-                self.install_session(vec![(name, size)], |_, to| pour(&mut File::open(file)?, to))
+                self.install_session(vec![(name, size)], older, |_, to| pour(&mut File::open(file)?, to))
             }
-            "xapk" | "apks" | "apkm" => self.install_bundle(file),
+            "xapk" | "apks" | "apkm" => self.install_bundle(file, older),
             _ => bail!("{} is not an APK or an APK bundle", file.display()),
         }
     }
 
-    fn install_bundle(&self, file: &Path) -> Result<()> {
+    fn install_bundle(&self, file: &Path, older: bool) -> Result<()> {
         let mut zip = zip::ZipArchive::new(std::io::BufReader::new(File::open(file)?)).context("reading the bundle")?;
         if zip.by_name("info.json").is_err() && file.extension().map_or(false, |e| e == "apkm") {
             // Older APKMirror bundles are encrypted.
@@ -156,7 +157,12 @@ impl Android {
         if parts.is_empty() {
             bail!("no APKs in {}", file.display());
         }
-        self.install_parts(&mut zip, parts)?;
+        // (until its other files are there too: `open` installs it again then, though it is no newer)
+        let noted = self.paths.unfinished();
+        if !obbs.is_empty() {
+            let _ = std::fs::write(&noted, crate::apk::read(file, &self.paths.root).map(|a| a.package).unwrap_or_default());
+        }
+        self.install_parts(&mut zip, parts, older)?;
         // OBB files go through Android's shared storage, so they get its owners and permissions.
         for (i, name) in obbs {
             let dest = format!("/storage/emulated/0/{name}");
@@ -173,13 +179,14 @@ impl Android {
                 bail!("copying {name} failed");
             }
         }
+        let _ = std::fs::remove_file(noted);
         Ok(())
     }
 
     /// Installs APKs of a ZIP, given as (number in it, name, size).
-    fn install_parts(&self, zip: &mut zip::ZipArchive<impl Read + Seek>, parts: Vec<(usize, String, u64)>) -> Result<()> {
+    fn install_parts(&self, zip: &mut zip::ZipArchive<impl Read + Seek>, parts: Vec<(usize, String, u64)>, older: bool) -> Result<()> {
         let numbers: Vec<usize> = parts.iter().map(|p| p.0).collect();
-        self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), |n, to| {
+        self.install_session(parts.into_iter().map(|(_, name, size)| (name, size)).collect(), older, |n, to| {
             pour(&mut zip.by_index(numbers[n])?, to)
         })
     }
@@ -194,20 +201,22 @@ impl Android {
                 parts.push((i, name.to_string(), e.size()));
             }
         }
-        self.install_parts(&mut zip, parts)
+        self.install_parts(&mut zip, parts, true)
     }
 
     /// Installs APKs, given as (name, size). `copy` writes one, by its number.
-    fn install_session(&self, parts: Vec<(String, u64)>, mut copy: impl FnMut(usize, &mut dyn std::io::Write) -> Result<u64>) -> Result<()> {
+    fn install_session(&self, parts: Vec<(String, u64)>, older: bool, mut copy: impl FnMut(usize, &mut dyn std::io::Write) -> Result<u64>) -> Result<()> {
         let total: u64 = parts.iter().map(|p| p.1).sum();
         // -r replace, -d allow downgrade, -t test packages, -g grant all permissions
         // (there is no one to ask: no permission dialogs).
-        let out = self.sh(&format!("cmd package install-create -r -d -t -g -S {total}"))?;
+        let older = if older { "-d" } else { "" };
+        let out = self.sh(&format!("cmd package install-create -r {older} -t -g -S {total}"))?;
         let session = out
             .split(['[', ']'])
             .nth(1)
             .and_then(|s| s.parse::<u64>().ok())
             .with_context(|| format!("unexpected answer: {out}"))?;
+        let mut done = 0;
         let result = (|| -> Result<()> {
             for (n, (part, size)) in parts.iter().enumerate() {
                 let name = format!("{n}_{}", part.replace(['/', ' ', '\''], "_"));
@@ -219,7 +228,7 @@ impl Android {
                     .spawn()?;
                 let to = child.stdin.take().unwrap();
                 widen(&to);
-                let copied = copy(n, &mut &to);
+                let copied = copy(n, &mut Told { to: &to, done: &mut done, of: total });
                 drop(to);
                 // Android's own words say more than the broken pipe they come with.
                 let out = child.wait_with_output()?;
@@ -605,6 +614,25 @@ const PIECE: usize = 1 << 20;
 /// Has a pipe hold a whole piece, where Linux allows that much.
 fn widen(pipe: &impl AsRawFd) {
     unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETPIPE_SZ, PIECE as libc::c_int) };
+}
+
+/// Has the window tell how much has gone through.
+struct Told<'a, W> {
+    to: W,
+    done: &'a mut u64,
+    of: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for Told<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(bytes)?;
+        *self.done += n as u64;
+        crate::window::part(*self.done, self.of);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
 }
 
 /// Copies everything, in whole pieces.

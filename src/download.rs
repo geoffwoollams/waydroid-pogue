@@ -2,7 +2,8 @@
 
 use crate::container::{log, which};
 use crate::paths::{ensure_dir, Paths};
-use crate::{addon, container};
+use crate::texts::text;
+use crate::{addon, container, window};
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -118,7 +119,8 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         let packed = fetch(&folder, name, &item)?;
         log::info(&format!("{name}: unpacking"));
         let new = image.with_extension("new");
-        let status = Command::new("xz").args(["-dc", "-T0"]).arg(&packed).stdout(std::fs::File::create(&new)?).status()?;
+        window::step(text("Unpacking Android…"));
+        let status = window::run(Command::new("xz").args(["-dc", "-T0"]).arg(&packed).stdout(std::fs::File::create(&new)?), || ())?;
         if !status.success() {
             bail!("unpacking {} failed", packed.display());
         }
@@ -158,7 +160,18 @@ fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
             let mut c = Command::new("curl");
             c.args(["-fL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "20", "-C", "-"]);
             c.arg(if unsafe { libc::isatty(2) } == 1 { "--progress-bar" } else { "-sS" });
-            let got = c.arg("-o").arg(&to).arg("--").arg(from).stdin(Stdio::null()).status()?.success();
+            let heads = to.with_extension("heads");
+            window::step(if ["system", "vendor"].contains(&name) { text("Downloading Android…") } else { text("Downloading what runs games made for ARM phones…") });
+            c.arg("-D").arg(&heads).arg("-o").arg(&to).arg("--").arg(from).stdin(Stdio::null());
+            let got = window::run(&mut c, || {
+                let whole = whole_size(&std::fs::read_to_string(&heads).unwrap_or_default());
+                window::part(std::fs::metadata(&to).map_or(0, |m| m.len()), whole);
+            });
+            let _ = std::fs::remove_file(&heads);
+            let got = got?.success();
+            if window::closed() {
+                bail!("stopped");
+            }
             if got && hash(&to).is_some_and(|h| h == item.sha256) {
                 return Ok(to);
             }
@@ -175,6 +188,14 @@ fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
         }
     }
     bail!("{name} could not be downloaded");
+}
+
+/// How large the whole file is, as the last server that was asked says, or 0. (What is there already isn't sent again.)
+fn whole_size(heads: &str) -> u64 {
+    let last = heads.rfind("HTTP/").map_or("", |i| &heads[i..]);
+    let of = |name: &str| last.lines().find_map(|l| l.split_once(':').filter(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim()));
+    let range = of("content-range").and_then(|r| r.rsplit_once('/')).map(|(_, all)| all);
+    range.or(of("content-length")).and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
 fn hash(file: &Path) -> Option<String> {
@@ -198,6 +219,15 @@ mod tests {
         }
         assert!(usable(LIST) && !usable("") && !usable("<html>404</html>") && !usable(&LIST.replace("https://", "http://")));
         assert!(number("waydroid-pogue10") > number("waydroid-pogue9") && number("x") == 0);
+    }
+
+    #[test]
+    fn a_files_size_comes_from_the_last_server() {
+        let moved = "HTTP/2 302\r\ncontent-length: 0\r\nlocation: https://b/\r\n\r\n";
+        assert_eq!(whole_size(moved), 0);
+        assert_eq!(whole_size(&format!("{moved}HTTP/2 200\r\nContent-Length: 500\r\n\r\n")), 500);
+        assert_eq!(whole_size(&format!("{moved}HTTP/2 206\r\ncontent-length: 100\r\ncontent-range: bytes 400-499/500\r\n\r\n")), 500);
+        assert_eq!(whole_size(""), 0);
     }
 
     #[test]

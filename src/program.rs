@@ -1,0 +1,254 @@
+//! This program put in place for good, without root: its files in the player's own folder for programs, the command, its entry in
+//! the menu of programs, and files opened with a double click. And all of that taken away again.
+
+use crate::container::{self, log};
+use crate::paths::{ensure_dir, Paths, Session};
+use crate::texts::{text, with};
+use crate::{addon, download, open, setup, shortcut, window};
+use anyhow::{bail, Context, Result};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const NAME: &str = "waydroid-pogue";
+/// What a release holds. Nothing else is taken from the folder it was unpacked in, which may be anyone's.
+const FILES: [&str; 8] = [NAME, "pasta", "nvidia", "icu70-arm", "licenses", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
+
+struct Places {
+    /// ~/.local/lib/waydroid-pogue
+    folder: PathBuf,
+    /// ~/.local/bin/waydroid-pogue
+    command: PathBuf,
+}
+
+fn places(session: &Session) -> Places {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute()).unwrap_or_else(|| session.home.clone());
+    Places { folder: home.join(".local/lib").join(NAME), command: home.join(".local/bin").join(NAME) }
+}
+
+/// Whether this is the copy that was put in place.
+pub fn is_installed(session: &Session) -> bool {
+    let own = std::env::current_exe().ok();
+    own.is_some() && own == places(session).folder.join(NAME).canonicalize().ok()
+}
+
+/// What to write in a terminal for the one part that needs root. (sudo doesn't look in the player's own folders.)
+pub fn setup_command() -> String {
+    let own = std::env::current_exe().unwrap_or_else(|_| NAME.into());
+    format!("sudo {} setup", word(&own.to_string_lossy()))
+}
+
+fn word(path: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+".contains(c);
+    if path.chars().all(plain) { path.into() } else { format!("'{}'", path.replace('\'', "'\\''")) }
+}
+
+pub fn install(session: &Session, paths: &Paths) -> Result<i32> {
+    if !is_installed(session) {
+        let to = places(session);
+        if container::running(paths).is_some() {
+            bail!("Android is running: `waydroid-pogue stop` it first");
+        }
+        let own = std::env::current_exe()?;
+        put(own.parent().context("folder")?, &to)?;
+        log::info(&format!("installed in {}", to.folder.display()));
+        let new = to.folder.join(NAME);
+        for f in shortcut::now_at(session, &own, &new) {
+            log::info(&format!("{} starts the installed one now", f.display()));
+        }
+        // The rest is done by the copy: what it writes down leads to itself, and what a computer allows can go by its path.
+        let status = Command::new(new).arg("install").status().context("starting the installed waydroid-pogue")?;
+        return Ok(status.code().unwrap_or(1));
+    }
+    open::register(session)?;
+    log::info("Android games open with a double click now, and waydroid-pogue is in the menu of programs");
+    get(paths)?;
+    let to = places(session);
+    let found = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d == to.command.parent().unwrap()));
+    if !found {
+        log::info(&format!("the command is {} (its folder isn't on your PATH: many desktops add it at the next login)", to.command.display()));
+    }
+    if setup::missing(session).is_empty() {
+        log::info("ready: double-click an Android game, or `waydroid-pogue open FILE`");
+    } else {
+        log::info(&format!("one thing left, once: {}", setup_command()));
+    }
+    Ok(0)
+}
+
+/// Android, and what runs games made for ARM phones, which most are.
+pub fn get(paths: &Paths) -> Result<()> {
+    let arm: Vec<String> = addon::translator_for_cpu().iter().map(|_| "arm".to_string()).collect();
+    download::run(paths, &arm)
+}
+
+/// Copies the program. The one that was there stays until the new one is whole.
+fn put(from: &Path, to: &Places) -> Result<()> {
+    if to.folder.exists() && !to.folder.join(NAME).is_file() {
+        bail!("{} is there already, and not from waydroid-pogue", to.folder.display());
+    }
+    if to.command.symlink_metadata().is_ok() && !leads_here(to) {
+        bail!("{} is there already: move it away first", to.command.display());
+    }
+    let (new, old) = (to.folder.with_extension("new"), to.folder.with_extension("old"));
+    for d in [&new, &old] {
+        if d.exists() {
+            std::fs::remove_dir_all(d)?;
+        }
+    }
+    ensure_dir(&new)?;
+    for name in FILES {
+        let file = from.join(name);
+        if file.symlink_metadata().is_ok() {
+            copy(&file, &new.join(name)).with_context(|| format!("copying {}", file.display()))?;
+        }
+    }
+    if to.folder.exists() {
+        std::fs::rename(&to.folder, &old)?;
+    }
+    std::fs::rename(&new, &to.folder)?;
+    if old.exists() {
+        std::fs::remove_dir_all(&old)?;
+    }
+    if to.command.symlink_metadata().is_err() {
+        ensure_dir(to.command.parent().unwrap())?;
+        std::os::unix::fs::symlink(to.folder.join(NAME), &to.command).with_context(|| format!("making {}", to.command.display()))?;
+    }
+    Ok(())
+}
+
+fn leads_here(to: &Places) -> bool {
+    std::fs::read_link(&to.command).is_ok_and(|l| l == to.folder.join(NAME))
+}
+
+fn copy(from: &Path, to: &Path) -> Result<()> {
+    let m = from.symlink_metadata()?;
+    if m.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)?;
+    } else if m.is_dir() {
+        std::fs::create_dir(to)?;
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
+            copy(&e.path(), &to.join(e.file_name()))?;
+        }
+    } else {
+        std::fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
+/// Takes away what `install` made. The games, their saves and Android stay for another time, unless `all`.
+pub fn uninstall(session: &Session, paths: &Paths, all: bool) -> Result<()> {
+    if container::running(paths).is_some() {
+        bail!("Android is running: `waydroid-pogue stop` it first");
+    }
+    if all && pogues(session) {
+        bail!("Pogue keeps its Android games in {} too: remove them in Pogue. (`uninstall` without --all removes the program alone)", paths.root.display());
+    }
+    let to = places(session);
+    let there = to.folder.join(NAME).is_file();
+    if !there && !all {
+        bail!("waydroid-pogue isn't installed");
+    }
+    if all {
+        remove_games(session, paths)?;
+        log::info("the games, their saves and Android are deleted");
+    }
+    if there {
+        open::unregister(session);
+        for f in shortcut::remove_all(session, &to.folder.join(NAME)) {
+            log::info(&format!("removed {}", f.display()));
+        }
+        if leads_here(&to) {
+            std::fs::remove_file(&to.command)?;
+        }
+        std::fs::remove_dir_all(&to.folder)?;
+        log::info("waydroid-pogue is removed");
+    }
+    if !all && paths.root.exists() {
+        log::info(&format!("your games and their saves are still in {}, for when you install it again", paths.root.display()));
+    }
+    Ok(())
+}
+
+/// Whether Pogue has Android games here, which are in the same folder.
+fn pogues(session: &Session) -> bool {
+    std::env::var_os("WAYDROID_POGUE_HOME").is_none() && shortcut::data(session).join("pogue/android/runtime").join(NAME).exists()
+}
+
+fn remove_games(session: &Session, paths: &Paths) -> Result<()> {
+    let apps = crate::android::known_apps(paths).unwrap_or_default();
+    container::purge(session, paths)?;
+    for a in apps {
+        shortcut::remove(session, &a.package);
+    }
+    // (only what is ours: the folder can be one the player chose. Pictures of games stay)
+    for d in [paths.images(), paths.addons(), paths.root.join("downloads")] {
+        if d.exists() {
+            std::fs::remove_dir_all(&d).with_context(|| format!("deleting {}", d.display()))?;
+        }
+    }
+    for f in ["downloaded.json", "x11-software", "unfinished"] {
+        let _ = std::fs::remove_file(paths.root.join(f));
+    }
+    let _ = std::fs::remove_dir(&paths.root);
+    Ok(())
+}
+
+/// Before a game is opened: asks whether Android may be downloaded, if it isn't here. False: the player would rather not.
+pub fn ready(session: &Session, paths: &Paths, desktop: bool) -> Result<bool> {
+    if !setup::missing(session).is_empty() {
+        bail!(with("This computer has to be set up for Android first, once. Write this in a terminal:\n{command}", &[("command", &setup_command())]));
+    }
+    if ["system.img", "vendor.img"].iter().all(|i| paths.images().join(i).exists() || container::unpacked(paths, &paths.images().join(i))) {
+        return Ok(true);
+    }
+    if !desktop || !window::open(NAME) {
+        bail!(text("Android isn't here yet. Write this in a terminal: waydroid-pogue install"));
+    }
+    if !window::question(text("Android games need Android itself, which has to be downloaded once (about 540 MB)."), text("Download")) {
+        return Ok(false);
+    }
+    get(paths)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_program_is_put_in_place_and_replaced() {
+        let dir = crate::sys::test_dir("program");
+        let from = dir.join("unpacked");
+        let to = Places { folder: dir.join("lib/waydroid-pogue"), command: dir.join("bin/waydroid-pogue") };
+        std::fs::create_dir_all(from.join("nvidia/root/lib")).unwrap();
+        for (f, t) in [(NAME, "1"), ("pasta", "p"), ("nvidia/root/lib/a.so", "a"), ("holiday.jpg", "mine")] {
+            std::fs::write(from.join(f), t).unwrap();
+        }
+        std::os::unix::fs::symlink("a.so", from.join("nvidia/root/lib/b.so")).unwrap();
+        put(&from, &to).unwrap();
+        let read = |f: &str| std::fs::read_to_string(to.folder.join(f)).ok();
+        assert_eq!((read(NAME), read("nvidia/root/lib/b.so"), read("holiday.jpg")), (Some("1".into()), Some("a".into()), None));
+        assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "1");
+        std::fs::write(from.join(NAME), "2").unwrap();
+        std::fs::remove_file(from.join("pasta")).unwrap();
+        put(&from, &to).unwrap();
+        assert_eq!((std::fs::read_to_string(&to.command).unwrap().as_str(), read("pasta")), ("2", None));
+        assert_eq!(std::fs::read_dir(dir.join("lib")).unwrap().count(), 1);
+        // somebody else's are left alone
+        std::fs::remove_file(&to.command).unwrap();
+        std::fs::write(&to.command, "other").unwrap();
+        assert!(put(&from, &to).is_err());
+        assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "other");
+        std::fs::remove_file(&to.command).unwrap();
+        std::fs::remove_file(to.folder.join(NAME)).unwrap();
+        assert!(put(&from, &to).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_path_in_a_terminal() {
+        assert_eq!(word("/home/player/.local/lib/waydroid-pogue/waydroid-pogue"), "/home/player/.local/lib/waydroid-pogue/waydroid-pogue");
+        assert_eq!(word("/home/player/my games/it's"), "'/home/player/my games/it'\\''s'");
+    }
+}

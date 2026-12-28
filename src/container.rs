@@ -336,6 +336,7 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
             return Ok(());
         }
         log::info(&format!("unpacking {} (only the first time)", image.display()));
+        crate::window::step(crate::texts::text("Getting Android ready. This is only needed once…"));
         let _ = std::fs::remove_file(&noted);
         for old in [&dir, &new] {
             if old.exists() {

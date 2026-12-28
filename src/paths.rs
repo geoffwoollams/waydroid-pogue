@@ -144,6 +144,10 @@ impl Paths {
     pub fn icons(&self) -> PathBuf {
         self.root.join("icons")
     }
+    /// Names a game whose files were being installed. Still there afterwards: not all of them were.
+    pub fn unfinished(&self) -> PathBuf {
+        self.root.join("unfinished")
+    }
     /// There once Android's first start is over (container::settle)
     pub fn settled(&self) -> PathBuf {
         self.root.join("settled")

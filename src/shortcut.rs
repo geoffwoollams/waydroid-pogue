@@ -51,6 +51,42 @@ pub fn remove(session: &Session, package: &str) -> Vec<PathBuf> {
     files(session, package).into_iter().filter(|p| ours(p) && std::fs::remove_file(p).is_ok()).collect()
 }
 
+/// Every file of ours, for any game.
+fn all(session: &Session) -> Vec<PathBuf> {
+    let folders = [Some(data(session).join("applications")), desktop(session)];
+    let files = folders.into_iter().flatten().filter_map(|d| std::fs::read_dir(d).ok()).flatten().flatten().map(|e| e.path());
+    files.filter(|p| p.extension().is_some_and(|e| e == "desktop") && ours(p)).collect()
+}
+
+/// Has the shortcuts that start the program at `old` start the one at `new`. Returns those.
+pub fn now_at(session: &Session, old: &Path, new: &Path) -> Vec<PathBuf> {
+    let word = |p: &Path| p.to_str().map(|p| value(&argument(p)));
+    let (Some(old), Some(new)) = (word(old), word(new)) else { return vec![] };
+    let change = |p: &PathBuf| {
+        let text = std::fs::read_to_string(p).ok()?;
+        let changed = moved(&text, &old, &new)?;
+        let at = p.with_extension("new");
+        std::fs::write(&at, changed).ok()?;
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).ok()?;
+        std::fs::rename(&at, p).ok()
+    };
+    all(session).into_iter().filter(|p| change(p).is_some()).collect()
+}
+
+/// The entry with one program in place of another, if it has that.
+fn moved(entry: &str, old: &str, new: &str) -> Option<String> {
+    let line = entry.lines().find(|l| l.starts_with("Exec="))?;
+    let (before, after) = line.split_once(&format!("{old} launch "))?;
+    before.ends_with(['=', ' ']).then(|| entry.replacen(line, &format!("{before}{new} launch {after}"), 1))
+}
+
+/// Removes the shortcuts that start this program. Returns those.
+pub fn remove_all(session: &Session, program: &Path) -> Vec<PathBuf> {
+    let Some(word) = program.to_str().map(|p| value(&argument(p))) else { return vec![] };
+    let mine = |p: &PathBuf| std::fs::read_to_string(p).is_ok_and(|t| moved(&t, &word, "").is_some());
+    all(session).into_iter().filter(|p| mine(p) && std::fs::remove_file(p).is_ok()).collect()
+}
+
 fn ours(file: &Path) -> bool {
     std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l == OURS))
 }
@@ -67,14 +103,17 @@ pub fn data(session: &Session) -> PathBuf {
     folder("XDG_DATA_HOME").unwrap_or_else(|| session.home.join(".local/share"))
 }
 
+pub fn config(session: &Session) -> PathBuf {
+    folder("XDG_CONFIG_HOME").unwrap_or_else(|| session.home.join(".config"))
+}
+
 fn folder(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).map(PathBuf::from).filter(|p| p.is_absolute())
 }
 
 /// The folder whose files are shown on the desktop, whatever it is called in the player's language.
 fn desktop(session: &Session) -> Option<PathBuf> {
-    let config = folder("XDG_CONFIG_HOME").unwrap_or_else(|| session.home.join(".config"));
-    let dir = std::fs::read_to_string(config.join("user-dirs.dirs"))
+    let dir = std::fs::read_to_string(config(session).join("user-dirs.dirs"))
         .ok()
         .and_then(|t| desktop_in(&t, &session.home))
         .unwrap_or_else(|| session.home.join("Desktop"));
@@ -134,6 +173,17 @@ mod tests {
         assert_eq!(argument("/opt/my games/100%"), "\"/opt/my games/100%%\"");
         assert_eq!(argument("a$b\"c"), "\"a\\$b\\\"c\"");
         assert_eq!(value("Two\nlines \\ here\n"), "Two lines \\\\ here");
+    }
+
+    #[test]
+    fn a_shortcut_follows_the_program() {
+        let app = App { package: "a.b".into(), label: "Game".into(), version: "1".into(), updated: 0, icon: None, resize: None };
+        let from = |program: &str| entry(&app, &["env".into(), "WAYDROID_POGUE_HOME=/data/x".into(), program.into(), "launch".into(), "a.b".into(), "--windowed".into()]);
+        let word = |p: &str| value(&argument(p));
+        let (old, new) = ("/home/player/my games/waydroid-pogue", "/home/player/.local/lib/waydroid-pogue/waydroid-pogue");
+        assert_eq!(moved(&from(old), &word(old), &word(new)), Some(from(new)));
+        assert_eq!(moved(&from(new), &word(old), &word(new)), None);
+        assert_eq!(moved(&from("/opt/waydroid-pogue"), "waydroid-pogue", "x"), None);
     }
 
     #[test]

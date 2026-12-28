@@ -304,10 +304,10 @@ struct Formats {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Monitor {
-    x: i16,
-    y: i16,
-    size: (u16, u16),
+pub struct Monitor {
+    pub x: i16,
+    pub y: i16,
+    pub size: (u16, u16),
     /// Thousandths of a Hz.
     refresh: u32,
 }
@@ -350,7 +350,7 @@ fn picture_formats(x: &RustConnection, visual: Visualid) -> Result<Formats> {
 }
 
 /// The screen the pointer is on.
-fn monitor(x: &RustConnection, root: Window) -> Result<Monitor> {
+pub fn monitor(x: &RustConnection, root: Window) -> Result<Monitor> {
     let whole = x.get_geometry(root)?.reply()?;
     let mut best = Monitor { x: 0, y: 0, size: (whole.width, whole.height), refresh: 60_000 };
     let Ok(Ok(version)) = x.randr_query_version(1, 5).map(|c| c.reply()) else { return Ok(best) };

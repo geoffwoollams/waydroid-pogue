@@ -183,21 +183,25 @@ impl Setup {
         }
     }
 
-    /// Dark or light: as Pogue says, else as the desktop is set.
     fn dark(&self) -> bool {
-        *self.dark.get_or_init(|| match std::env::var("WAYDROID_POGUE_THEME").as_deref() {
-            Ok("light") => false,
-            Ok("dark") => true,
-            _ => {
-                let out = std::process::Command::new("busctl")
-                    .args(["--user", "--timeout=2", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"])
-                    .args(["org.freedesktop.portal.Settings", "ReadOne", "ss", "org.freedesktop.appearance", "color-scheme"])
-                    .stderr(std::process::Stdio::null())
-                    .output();
-                // "v u 2": the player prefers light. 0: no preference, as GNOME says of its light style
-                !out.is_ok_and(|o| [" 0", " 2"].iter().any(|v| String::from_utf8_lossy(&o.stdout).trim().ends_with(v)))
-            }
-        })
+        *self.dark.get_or_init(dark)
+    }
+}
+
+/// Dark or light: as Pogue says, else as the desktop is set.
+pub fn dark() -> bool {
+    match std::env::var("WAYDROID_POGUE_THEME").as_deref() {
+        Ok("light") => false,
+        Ok("dark") => true,
+        _ => {
+            let out = std::process::Command::new("busctl")
+                .args(["--user", "--timeout=2", "call", "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"])
+                .args(["org.freedesktop.portal.Settings", "ReadOne", "ss", "org.freedesktop.appearance", "color-scheme"])
+                .stderr(std::process::Stdio::null())
+                .output();
+            // "v u 2": the player prefers light. 0: no preference, as GNOME says of its light style
+            !out.is_ok_and(|o| [" 0", " 2"].iter().any(|v| String::from_utf8_lossy(&o.stdout).trim().ends_with(v)))
+        }
     }
 }
 
