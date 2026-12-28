@@ -87,7 +87,10 @@ pub fn replace(path: &Path, text: &[u8]) -> Result<()> {
 /// An empty folder for one test.
 #[cfg(test)]
 pub fn test_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("waydroid-pogue-{name}-{}", std::process::id()));
+    // (tests run at the same time, and may ask for the same name)
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("waydroid-pogue-{name}-{}-{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
