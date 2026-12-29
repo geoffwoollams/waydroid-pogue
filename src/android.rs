@@ -1,11 +1,12 @@
 //! Talking to the running Android: commands are run inside its namespaces with Android's own
 //! tools (`cmd package`, `cmd activity`), so nothing has to run inside Android for us.
 
-use crate::container::{self, State};
+use crate::container::{self, log, State};
 use crate::ending::{self, Patience};
 use crate::notify;
-use crate::paths::Paths;
+use crate::paths::{Paths, Session};
 use crate::sandbox;
+use crate::userns;
 use anyhow::{bail, Context, Result};
 use std::fs::File;
 use std::io::{Read, Seek};
@@ -250,13 +251,31 @@ impl Android {
         result
     }
 
-    pub fn uninstall(&self, package: &str) -> Result<()> {
+    /// An error when it is still there as it was. What it left on the shared storage goes too, if it can.
+    pub fn uninstall(&self, session: &Session, package: &str) -> Result<()> {
         check_package_name(package)?;
         let out = self.sh(&format!("cmd package uninstall {package}"))?;
         if !out.contains("Success") {
             bail!("{}", out.trim());
         }
+        // (of a program of Android's own, only the updates go)
+        let tidied = self.is_installed(package).and_then(|there| match there {
+            true => Ok(log::info(&format!("{package} is still installed: its files stay"))),
+            false => userns::run(session, &["clear-shared".as_ref(), self.paths.data().as_os_str(), package.as_ref()]),
+        });
+        if let Err(e) = tidied {
+            log::warn(&format!("{package} was uninstalled, but files of it may be left on Android's shared storage: {e:#}"));
+        }
         Ok(())
+    }
+
+    fn is_installed(&self, package: &str) -> Result<bool> {
+        // (also when only its files were kept; Android itself is always there, so an answer without it is none)
+        let out = self.sh("cmd package list packages -u")?;
+        if !out.lines().any(|l| l.trim() == "package:android") {
+            bail!("Android doesn't say what is installed: {}", out.trim());
+        }
+        Ok(out.lines().any(|l| l.trim().strip_prefix("package:") == Some(package)))
     }
 
     /// Third-party packages with their versions and launchable activity.

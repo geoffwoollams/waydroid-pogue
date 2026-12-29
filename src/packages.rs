@@ -16,7 +16,7 @@ const PLACES: [&str; 5] = ["data", "user_de/0", "media/0/Android/data", "media/0
 /// Files that came with a game: it doesn't run without them.
 const OBB: &str = "media/0/Android/obb";
 /// The folders in those that a game can do without.
-const CACHES: [&str; 2] = ["cache", "code_cache"];
+pub const CACHES: [&str; 2] = ["cache", "code_cache"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,6 +138,28 @@ pub fn clear(data: &Path, package: &str, what: &str) -> Result<()> {
         gone.with_context(|| format!("deleting {}", f.display()))?;
     }
     Ok(())
+}
+
+/// As Android's root: deletes what a game that was uninstalled had on the shared storage, where Android leaves it.
+pub fn clear_shared(data: &Path, package: &str) -> Result<()> {
+    check_package_name(package)?;
+    // (a part of the path that is empty or only dots would be a folder of all games, or the one above)
+    if !package.contains('.') || package.split('.').any(str::is_empty) {
+        bail!("not a game's name: {package}");
+    }
+    let mut failed = Ok(());
+    for at in PLACES.iter().filter(|at| at.starts_with("media/")) {
+        let f = data.join(at).join(package);
+        let gone = match std::fs::symlink_metadata(&f) {
+            Ok(m) if m.is_dir() => std::fs::remove_dir_all(&f),
+            // (a link goes, not what it leads to)
+            Ok(_) => std::fs::remove_file(&f),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        };
+        failed = failed.and(gone.with_context(|| format!("deleting {}", f.display())));
+    }
+    failed
 }
 
 /// `clearcache [package]`: of all of them, without one.
@@ -268,6 +290,47 @@ mod tests {
         std::fs::write(paths.data().join("data/a.game/cache/x/y"), vec![1; 50_000]).unwrap();
         let v = sizes();
         assert!(v["a.game"].all >= 150_000 && (50_000..100_000).contains(&v["a.game"].cache));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_left_of_a_game() {
+        let dir = crate::sys::test_dir("shared");
+        let (data, sd) = (dir.join("data"), dir.join("data/media/0/Android"));
+        let write = |f: PathBuf| {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        };
+        for f in ["data/a.game/files/x", "data/a.game.two/x", "data/b/x", "obb/a.game/main.obb", "obb/b.game/x", "media/b.game/x", "x"] {
+            write(sd.join(f));
+        }
+        for f in ["mine/x", "data/data/a.game/x", "data/x"] {
+            write(dir.join(f));
+        }
+        std::os::unix::fs::symlink(dir.join("mine"), sd.join("media/a.game")).unwrap();
+        std::os::unix::fs::symlink(dir.join("mine"), sd.join("data/a.game/link")).unwrap();
+        let all = || {
+            let mut v = vec![dir.clone()];
+            let mut n = 0;
+            while n < v.len() {
+                let more = inside(&v[n]);
+                v.extend(more);
+                n += 1;
+            }
+            v.sort();
+            v
+        };
+        let before = all();
+        for bad in ["", ".", "..", "...", "/", "b", "a.", ".a", "a..game", "../data", "a.game/..", "a.game/../b.game", "/a.game", "a.game ", "*", "a.*", "a.game;x", "a.game\nb.game", "$x.y"] {
+            assert!(clear_shared(&data, bad).is_err(), "{bad:?}");
+            assert_eq!(all(), before, "{bad:?}");
+        }
+        clear_shared(&data, "c.game").unwrap();
+        assert_eq!(all(), before);
+        clear_shared(&data, "a.game").unwrap();
+        let left: Vec<PathBuf> = before.into_iter().filter(|f| !["data", "obb", "media"].iter().any(|d| f.starts_with(sd.join(d).join("a.game")))).collect();
+        assert_eq!(all(), left);
+        assert!(left.contains(&dir.join("mine/x")) && left.contains(&dir.join("data/data/a.game/x")));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -303,7 +303,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "uninstall" => {
             let a = start(&session, &paths, None, Asked::default())?;
-            a.uninstall(args.get(1).context("uninstall which package?")?)?;
+            a.uninstall(&session, args.get(1).context("uninstall which package?")?)?;
             // (its user id can be another app's next)
             let mut access = Settings::load(&paths)?;
             if access.own(&args[1]).is_some() {

@@ -3,6 +3,7 @@
 //! The files belong to Android's users, so `save` and `load` run as Android's root (userns.rs), Android running or not.
 
 use crate::android::{App, check_package_name};
+use crate::packages::CACHES;
 use crate::paths::{Paths, Session};
 use crate::userns;
 use anyhow::{bail, Context, Result};
@@ -23,6 +24,8 @@ const PLACES: [(&str, &str, Option<u32>); 5] = [
 ];
 const ABOUT: &str = "backup.json";
 const APKS: &str = "apk/";
+/// Android's program for the media folder, by whichever name: everything in there is its own, or games can't change it.
+const MEDIA: [&str; 2] = ["com.android.providers.media.module", "com.google.android.providers.media.module"];
 
 pub fn create(session: &Session, paths: &Paths, app: &App, to: &Path) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
@@ -125,7 +128,7 @@ fn add_folder(zip: &mut zip::ZipWriter<File>, dir: &Path, name: &str, top: bool)
     for e in std::fs::read_dir(dir)?.flatten() {
         // (links and pipes are not saves; what Android can make again isn't either)
         let (m, own) = (e.metadata()?, e.file_name());
-        if top && ["cache", "code_cache", "lib"].iter().any(|c| own == *c) {
+        if top && CACHES.iter().chain(&["lib"]).any(|c| own == *c) {
             continue;
         }
         let own = own.to_str().with_context(|| format!("a file name that is not text in {}", dir.display()))?.to_owned();
@@ -153,11 +156,20 @@ pub fn load(data: &Path, package: &str, fd: &str) -> Result<()> {
     check_package_name(package)?;
     let mut zip = zip::ZipArchive::new(handed(fd)?)?;
     let own = std::fs::symlink_metadata(data.join("data").join(package)).with_context(|| format!("{package} is not installed"))?.uid();
+    let media = MEDIA.iter().find_map(|p| Some(std::fs::symlink_metadata(data.join("data").join(p)).ok()?.uid())).unwrap_or(own);
     for (_, at, group) in PLACES {
         let dir = data.join(at).join(package);
         match std::fs::read_dir(&dir) {
             Ok(old) => {
                 for e in old.flatten() {
+                    // (Android knows these by their numbers on the disk: another folder that got the number of one that was
+                    // deleted would be taken for it)
+                    if CACHES.iter().any(|c| e.file_name() == *c) && e.file_type()?.is_dir() {
+                        for e in std::fs::read_dir(e.path())?.flatten() {
+                            if e.file_type()?.is_dir() { std::fs::remove_dir_all(e.path())? } else { std::fs::remove_file(e.path())? }
+                        }
+                        continue;
+                    }
                     if e.file_type()?.is_dir() { std::fs::remove_dir_all(e.path())? } else { std::fs::remove_file(e.path())? }
                 }
             }
@@ -172,7 +184,8 @@ pub fn load(data: &Path, package: &str, fd: &str) -> Result<()> {
             continue;
         }
         let (n, rest) = place(&name)?;
-        let (_, at, group) = PLACES[n];
+        let (first, at, group) = PLACES[n];
+        let own = if first == "media" { media } else { own };
         let gid = group.unwrap_or(own);
         let mode = e.unix_mode().unwrap_or(0o660) & 0o777;
         let base = data.join(at).join(package);
@@ -231,6 +244,9 @@ mod tests {
         write(a.join("data/com.example.other/files/save"), "other");
         std::os::unix::fs::symlink("/etc/passwd", a.join("data").join(p).join("files/link")).unwrap();
         write(b.join("data").join(p).join("files/old"), "old");
+        write(b.join("data").join(p).join("cache/junk"), "junk");
+        let cache = |b: &Path| std::fs::metadata(b.join("data").join(p).join("cache")).unwrap().ino();
+        let before = cache(&b);
         std::fs::create_dir_all(b.join("user_de/0").join(p)).unwrap();
         let file = dir.join("x.zip");
         let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
@@ -243,7 +259,8 @@ mod tests {
         load(&b, p, &fd(File::open(&file).unwrap())).unwrap();
         let files = b.join("data").join(p).join("files");
         assert_eq!(std::fs::read_to_string(files.join("save one")).unwrap(), "42");
-        assert!(!files.join("old").exists() && !files.join("link").exists() && !b.join("data").join(p).join("cache").exists());
+        assert!(!files.join("old").exists() && !files.join("link").exists());
+        assert!(cache(&b) == before && std::fs::read_dir(b.join("data").join(p).join("cache")).unwrap().count() == 0);
         let mut names: Vec<String> = zip::ZipArchive::new(File::open(&file).unwrap()).unwrap().file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert_eq!(names, ["apk/base.apk", "backup.json", "data/files/", "data/files/save one"]);
