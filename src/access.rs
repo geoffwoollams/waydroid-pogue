@@ -3,8 +3,9 @@
 //! The internet: a setting for all of them, and one of its own for each game that has it.
 //!
 //! A game that may not is started in an Android without a network. Where Android has one, for others' sake or because it was
-//! running, Linux finds no way out for the programs of that game: rules for its user id, before those of Android's netd.
-//! (Android's own way is BPF, which only the host's root may load: watcher.rs.)
+//! running, nothing that the programs of that game send leaves it: a filter for its user id (filter.rs), and rules by which
+//! Linux finds no way out for it, before those of Android's netd, so that it is told at once. Android is told too, for what its
+//! services do for games: downloads. (Android's own way for the rest is BPF, which only the host's root may load: watcher.rs.)
 //!
 //! The microphone and the clipboard: only for games that were allowed them. Games get every permission they ask for when they
 //! are installed, since nobody can be asked later, so Android is told that this one doesn't count: the game hears silence,
@@ -25,6 +26,13 @@ const ALL: &str = "*";
 /// userns.rs has ids: Linux refuses a rule whose ends don't exist.
 const APPS: (u32, u32) = (10000, 14999);
 const ISOLATED: (u32, u32) = (90000, 99999);
+/// An app's part in Android's "SDK sandbox" has the app's id and this.
+const SANDBOX: u32 = 10000;
+/// Android's own that open connections for apps: the system, whose sockets for IPsec are given to apps, and the media server,
+/// which gets RTSP streams. They need no network themselves, so they have none while a game may not.
+const SERVICES: [(u32, u32); 2] = [(1000, 1000), (1013, 1013)];
+/// In Android's network policies: nothing, whatever the network.
+const REJECT_ALL: u32 = 0x40000;
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
@@ -36,6 +44,8 @@ pub struct Settings {
     microphone: BTreeSet<String>,
     /// The games that may see what the player copies, and copy something themselves
     clipboard: BTreeSet<String>,
+    /// The games that Android was told to do nothing on the network for, with their user ids: it remembers that
+    told: BTreeMap<String, u32>,
 }
 
 /// What no game may use unless it was allowed.
@@ -47,7 +57,7 @@ pub enum Private {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, packages: BTreeMap::new(), microphone: BTreeSet::new(), clipboard: BTreeSet::new() }
+        Settings { enabled: true, packages: BTreeMap::new(), microphone: BTreeSet::new(), clipboard: BTreeSet::new(), told: BTreeMap::new() }
     }
 }
 
@@ -97,7 +107,7 @@ impl Settings {
     /// Forgets a game's own settings. False: it had none.
     pub fn forget(&mut self, package: &str) -> bool {
         let net = self.packages.remove(package).is_some();
-        net | self.microphone.remove(package) | self.clipboard.remove(package)
+        net | self.microphone.remove(package) | self.clipboard.remove(package) | self.told.remove(package).is_some()
     }
 
     /// Forgets the games' own settings.
@@ -206,9 +216,11 @@ pub fn asked(paths: &Paths, package: Option<&str>, asked: bool) -> Result<()> {
 
 /// The same as `apply`, for an Android that may have only just been started: at first it has no shell yet.
 pub fn apply_starting(paths: &Paths) -> Result<()> {
+    let Some((state, blocked)) = wanted(paths)? else { return Ok(()) };
+    filter(&state, &blocked)?;
     let end = Instant::now() + Duration::from_secs(30);
     loop {
-        let r = apply(paths);
+        let r = lead(paths, &blocked);
         let over = Instant::now() > end || crate::ending::asked() || container::running(paths).is_none();
         if r.is_ok() || over {
             return r;
@@ -225,15 +237,57 @@ pub fn may_reach(paths: &Paths, state: &State, package: &str) -> Result<bool> {
     Ok(state.reaches() != Network::None && !blocked.iter().any(|(a, b)| (*a..=*b).contains(&uid)))
 }
 
-/// Has the settings count in the running Android. While it starts, this waits until netd has made its own rules, since it
-/// takes away all others before that; no app runs until then.
+/// The running Android that has a network, and whom to keep from it. None: there is nothing to do.
+fn wanted(paths: &Paths) -> Result<Option<(State, Vec<(u32, u32)>)>> {
+    let Some(state) = container::running(paths).filter(|s| s.reaches() != Network::None) else { return Ok(None) };
+    let settings = Settings::load(paths)?;
+    let blocked = settings.blocked(&users(paths)?, &state.asked);
+    Ok((!blocked.is_empty() || state.blocks || !settings.told.is_empty()).then_some((state, blocked)))
+}
+
+/// Has the settings count in the running Android, which has started.
 pub fn apply(paths: &Paths) -> Result<()> {
-    let Some(state) = container::running(paths).filter(|s| s.reaches() != Network::None) else { return Ok(()) };
-    let blocked = Settings::load(paths)?.blocked(&users(paths)?, &state.asked);
-    if blocked.is_empty() && !state.blocks {
+    let Some((state, blocked)) = wanted(paths)? else { return Ok(()) };
+    filter(&state, &blocked)?;
+    lead(paths, &blocked)?;
+    tell(paths, &blocked)
+}
+
+fn filter(state: &State, blocked: &[(u32, u32)]) -> Result<()> {
+    let services = if blocked.is_empty() { &[][..] } else { &SERVICES };
+    crate::filter::set(state.pid, &[&with_sandboxes(blocked)[..], services].concat()).context("keeping games from the network")
+}
+
+/// These users, and theirs in the SDK sandbox.
+fn with_sandboxes(blocked: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    let apps = blocked.iter().filter(|b| **b != ISOLATED);
+    blocked.iter().copied().chain(apps.map(|(a, b)| (a + SANDBOX, b + SANDBOX))).collect()
+}
+
+/// Has Android's services do nothing on the network for the games that may not use it, and for the others again.
+fn tell(paths: &Paths, blocked: &[(u32, u32)]) -> Result<()> {
+    let mut settings = Settings::load(paths)?;
+    let games = crate::packages::installed(paths)?;
+    let kept = |uid: u32| blocked.iter().any(|(a, b)| (*a..=*b).contains(&uid));
+    let now: BTreeMap<String, u32> = users(paths)?.into_iter().filter(|(p, uid)| kept(*uid) && games.contains(p)).collect();
+    if now == settings.told {
         return Ok(());
     }
-    Android::attach(paths)?.sh(&script(&blocked)).context("keeping games from the network")?;
+    let (new, old): (BTreeSet<u32>, BTreeSet<u32>) = (now.values().copied().collect(), settings.told.values().copied().collect());
+    let policies = new.iter().map(|uid| (*uid, REJECT_ALL)).chain(old.difference(&new).map(|uid| (*uid, 0)));
+    // (INetworkPolicyManager: 1 sets a user's policy, 4 says what it is)
+    let script: String = policies.map(|(uid, policy)| {
+        format!("service call netpolicy 1 i32 {uid} i32 {policy} >/dev/null; service call netpolicy 4 i32 {uid} | grep -q '00000000 {policy:08x} ' || exit 1; ")
+    }).collect();
+    Android::attach(paths)?.sh(&script).context("telling Android which games may not use the network")?;
+    settings.told = now;
+    settings.save(paths)
+}
+
+/// Makes the rules. While Android starts, this waits until netd has made its own, since it takes away all others before that;
+/// no app runs until then.
+fn lead(paths: &Paths, blocked: &[(u32, u32)]) -> Result<()> {
+    Android::attach(paths)?.sh(&script(&with_sandboxes(blocked))).context("keeping games from the network")?;
     if let Some(mut state) = State::load(paths).filter(|s| s.blocks == blocked.is_empty()) {
         state.blocks = !blocked.is_empty();
         state.save(paths)?;
@@ -337,6 +391,12 @@ mod tests {
         // (a file from before there was such a thing)
         let old: Settings = serde_json::from_str(r#"{"enabled":false,"packages":{"a.a":true}}"#).unwrap();
         assert!(!old.may(Private::Microphone, "a.a") && !old.enabled() && old.allows("a.a"));
+    }
+
+    #[test]
+    fn sandboxes_are_the_games_too() {
+        assert_eq!(with_sandboxes(&[(10021, 10021), ISOLATED]), [(10021, 10021), ISOLATED, (20021, 20021)]);
+        assert_eq!(with_sandboxes(&[APPS, ISOLATED]), [APPS, ISOLATED, (20000, 24999)]);
     }
 
     #[test]

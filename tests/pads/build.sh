@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the test game that writes down what the controllers do, for run.sh, or the one in another folder (tests/lan, for two.sh).
+# Build the test game that writes down what the controllers do, for run.sh, or the one in another folder (tests/lan for two.sh, tests/block for block.sh).
 # usage: build.sh <the APK to make> [folder]    env (optional): ANDROID_SDK, JAVA_HOME
 set -euo pipefail
 here=$(cd "${2:-$(dirname "$0")}" && pwd)
@@ -18,5 +18,12 @@ javac -source 11 -target 11 -nowarn -Xlint:-options -classpath "$jar" -d "$b/cla
 "$bt/d8" --min-api 26 --lib "$jar" --output "$b/dex" $(find "$b/classes" -name '*.class')
 "$bt/aapt2" link -I "$jar" --manifest "$here/AndroidManifest.xml" -o "$b/plain.apk"
 (cd "$b/dex" && zip -q "$b/plain.apk" classes.dex)
+# (a program in C goes along as if it were a library: Android puts those where the game can run them)
+if [ -e "$here/try.c" ]; then
+  cc=("${ANDROID_NDK:-$(dirname "$sdk")/NDK}"/toolchains/llvm/prebuilt/linux-x86_64/bin/clang --target=x86_64-linux-android26 -O1)
+  mkdir -p "$b/lib/x86_64"; "${cc[@]}" -o "$b/lib/x86_64/libtry.so" "$here/try.c"
+  "${cc[@]}" -shared -o "$b/lib/x86_64/libtie.so" "$here/tie.c"
+  (cd "$b" && zip -q plain.apk lib/x86_64/*.so)
+fi
 "$bt/zipalign" -f 4 "$b/plain.apk" "$b/aligned.apk"
 "$bt/apksigner" sign --v4-signing-enabled false --ks "$b/key.p12" --ks-pass pass:pads-test --out "$out" "$b/aligned.apk"

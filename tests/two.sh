@@ -146,7 +146,7 @@ cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
   one enablenet $lan 2>/dev/null
   is "there again when it may" "$(soon "1 1" ends)" "1 1"
   one stop; is "the first ends" "$(soon 0 end two)" 0
-  play one; is "and comes again" "$(soon "1 1" ends), $(soon "$all" heard two)" "1 1, $all"
+  play one; is "and comes again" "$(soon "1 1" ends), $(soon "$all" heard one), $(soon "$all" heard two)" "1 1, $all, $all"
   quit; play one; play two; is "none without --with" "$(soon "0 0" ends)" "0 0"
   words="don't go together"; is "not without a network" "$(refused two launch $lan --with "$folder/one" --no-network)" "$words"
   quit; two disablenet $lan 2>/dev/null; play two --with "$folder/one"; sleep 5

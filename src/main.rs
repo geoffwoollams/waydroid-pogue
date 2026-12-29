@@ -14,6 +14,7 @@ mod controllers;
 mod download;
 mod ending;
 mod erofs;
+mod filter;
 mod gpu;
 mod menu;
 mod midi;
@@ -164,6 +165,9 @@ fn run(args: &[String]) -> Result<i32> {
     }
     if cmd == "__bar" {
         return bar::main(&args[1..]);
+    }
+    if cmd == "__filter" {
+        return filter::main(&args[1..]);
     }
     if cmd == "__cable-end" {
         return cable::end_main(&args[1..]);
@@ -682,6 +686,7 @@ fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked, 
         }
         if !was {
             access::guard_others(&a, paths)?;
+            access::apply(paths)?;
         }
         Ok::<_, anyhow::Error>((a, t))
     };

@@ -50,7 +50,9 @@ nothing at all. Both go with `start`, `launch`, `open` and `shortcut`, and count
 
 `waydroid-pogue disablenet` keeps all games from the internet until `enablenet`, and with a package name behind it, only that game. A game's own
 setting counts for more than the one for all, so one game can be let through, or kept out; `defaultnet` with its name takes that setting away
-again. A game kept from the internet has no network at all. The two options above count for more than these settings.
+again. A game kept from the internet has no network at all, and Android downloads nothing for it. While a game is kept from it, video streams by
+RTSP don't work in the others either. The two options above count for more than these settings. Keeping single games from the internet takes
+Linux's packet filter, nf_tables, which nearly every distribution has.
 
 **The microphone and the clipboard are off.** A game hears only silence, and can't see what you copied elsewhere or copy anything itself, until you
 allow it by name: `waydroid-pogue enablemic` and `enableclipboard`. `disablemic` and `disableclipboard` take that back.

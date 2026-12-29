@@ -223,15 +223,20 @@ fn tap(state: &State) -> Result<OwnedFd> {
     got?.with_context(|| format!("making the cable's end failed ({status})"))
 }
 
-/// `__cable-end PID`: makes the device in that Android's network and hands it to standard input.
-pub fn end_main(args: &[String]) -> Result<i32> {
-    let [pid] = args else { bail!("__cable-end <pid>") };
-    let pid: i32 = pid.parse()?;
+/// Takes this process into an Android's network.
+pub fn enter(pid: i32) -> Result<()> {
     // (the user namespace first: it is what allows entering the other)
     let open = |ns: &str| std::fs::File::open(format!("/proc/{pid}/ns/{ns}")).with_context(|| format!("opening Android's {ns} namespace"));
     for (ns, kind) in [(open("user")?, libc::CLONE_NEWUSER), (open("net")?, libc::CLONE_NEWNET)] {
         sys::check(unsafe { libc::setns(ns.as_raw_fd(), kind) }, "entering Android's network")?;
     }
+    Ok(())
+}
+
+/// `__cable-end PID`: makes the device in that Android's network and hands it to standard input.
+pub fn end_main(args: &[String]) -> Result<i32> {
+    let [pid] = args else { bail!("__cable-end <pid>") };
+    enter(pid.parse()?)?;
     let tun = std::fs::OpenOptions::new().read(true).write(true).open("/dev/net/tun").context("opening /dev/net/tun")?;
     // struct ifreq: the name, and flags in what follows
     let mut wanted = [0u8; 40];
