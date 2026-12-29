@@ -122,6 +122,17 @@ pub fn start_time(pid: i32) -> Option<u64> {
     rest.split(' ').nth(19)?.parse().ok()
 }
 
+/// Whether a process has ended, but for what it waits for: the first one of a container is there until the last of the others,
+/// and the commands run in there, are gone.
+pub fn ending(pid: i32) -> bool {
+    const PF_EXITING: u32 = 4;
+    let flags = || -> Option<u32> {
+        let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        s[s.rfind(')')? + 2..].split(' ').nth(6)?.parse().ok()
+    };
+    flags().is_some_and(|f| f & PF_EXITING != 0)
+}
+
 /// A process's number in the innermost PID namespace it is in.
 pub fn inner_pid(pid: i32) -> Option<i32> {
     let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;

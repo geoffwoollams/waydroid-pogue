@@ -76,8 +76,13 @@ is "one is frozen, the other answers" "$(timeout 5 bash -c "WAYDROID_POGUE_HOME=
 echo 0 > "$frozen/cgroup.freeze"
 is "it goes on" "$(answers one)" 1
 
-# crashed: its first process ends, as at once as can be
-kill -9 "$(pid one)"; sleep 1
+# crashed: its first process ends, as at once as can be. It is there until the last of the others is, which a command run in
+# there keeps up here for some seconds: one that ends isn't one that runs, and the next start waits for it
+crashed=$(pid one)
+WAYDROID_POGUE_HOME="$folder/one" "$bin" shell sleep 77 & asked=$!
+sleep 1; kill -STOP $asked; kill -9 "$crashed"; sleep 1
+is "it has yet to go" "$([ -e "/proc/$crashed" ] && echo yes)" yes
+(sleep 6; kill -CONT $asked) &
 is "one crashes" "$(one status)" '{"pid":null,"ready":false,"running":false}'
 is "the other plays on" "$(kill -0 $others && two shell pidof $game | wc -w) $(online two)" "1 HTTP/"
 one start || bad=1

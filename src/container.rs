@@ -71,7 +71,7 @@ impl State {
     }
     /// The home's running Android.
     pub fn load(paths: &Paths) -> Option<State> {
-        State::any(&paths.run).filter(|s| s.is_of(paths) != Some(false))
+        State::any(&paths.run).filter(|s| s.is_of(paths) != Some(false) && !sys::ending(s.pid))
     }
     /// The running Android noted in this folder, whosever it is.
     fn any(run: &Path) -> Option<State> {
@@ -161,8 +161,23 @@ pub fn lock(paths: &Paths) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// Waits for the last processes of this home's Android if it crashed just now, or was ended by something else.
+fn gone(paths: &Paths) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(s) = State::any(&paths.run).filter(|s| sys::ending(s.pid) && s.is_of(paths) != Some(false)) {
+        if Instant::now() > deadline {
+            bail!("Android ended, but some of its processes are still there");
+        }
+        // (it is our child if this process started it)
+        unsafe { libc::waitpid(s.pid, std::ptr::null_mut(), libc::WNOHANG) };
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> Result<State> {
     let _lock = lock(paths)?;
+    gone(paths)?;
     if let Some(s) = running(paths) {
         return Ok(s);
     }
@@ -363,6 +378,7 @@ pub fn settle(paths: &Paths) -> Result<()> {
 
 pub fn stop(paths: &Paths) -> Result<bool> {
     let Some(state) = running(paths) else {
+        gone(paths)?;
         if State::any(&paths.run).is_some() {
             return Ok(false); // another home's: all that is in the folder is its
         }
