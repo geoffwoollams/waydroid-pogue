@@ -34,13 +34,19 @@ else()
 endif()
 target_link_libraries(pogue-overlay INTERFACE ${core} m pthread ${CMAKE_DL_LIBS})
 
+# Which program a controller is for. By itself it needs nothing else
+find_package(Threads REQUIRED)
+add_library(pogue-controllers STATIC controllers/pogue_controllers.c)
+target_include_directories(pogue-controllers PUBLIC controllers)
+target_link_libraries(pogue-controllers PUBLIC Threads::Threads)
+
 if(NOT TARGET SDL3::SDL3)
   find_package(SDL3)
 endif()
 if(TARGET SDL3::SDL3)
   add_library(pogue-overlay-sdl3 STATIC sdl3/pogue_overlay_sdl3.c)
   target_include_directories(pogue-overlay-sdl3 PUBLIC sdl3)
-  target_link_libraries(pogue-overlay-sdl3 PUBLIC pogue-overlay SDL3::SDL3)
+  target_link_libraries(pogue-overlay-sdl3 PUBLIC pogue-overlay pogue-controllers SDL3::SDL3)
 endif()
 
 if(POGUE_OVERLAY_DEMO)

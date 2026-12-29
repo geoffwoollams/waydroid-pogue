@@ -278,6 +278,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pogue-controllers"
+version = "0.1.0"
+
+[[package]]
 name = "pogue-overlay"
 version = "0.1.0"
 dependencies = [
@@ -516,6 +520,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "pogue-controllers",
  "pogue-overlay",
  "serde",
  "serde_json",

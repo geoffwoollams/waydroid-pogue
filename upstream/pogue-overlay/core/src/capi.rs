@@ -279,6 +279,7 @@ calls! {
     pogue_overlay_pad(id: u32, buttons: u32, left_x: i32, left_y: i32) -> u32 { buttons }
         |o| o.pad(id, buttons, left_x, left_y);
     pogue_overlay_pad_removed(id: u32) { () } |o| o.pad_removed(id);
+    pogue_overlay_pad_elsewhere(id: u32) { () } |o| o.pad_elsewhere(id);
     pogue_overlay_set_pad_style(style: i32) { () } |o| o.set_pad_style(match style {
         1 => PadStyle::PlayStation,
         2 => PadStyle::Nintendo,

@@ -179,6 +179,8 @@ enum {
  * pogue_overlay_has_input. */
 uint32_t pogue_overlay_pad(PogueOverlay *overlay, uint32_t id, uint32_t buttons, int32_t left_x, int32_t left_y);
 void pogue_overlay_pad_removed(PogueOverlay *overlay, uint32_t id);
+/* It is another program's for now (controllers/pogue_controllers.h), which isn't losing it. pogue_overlay_pad has it back. */
+void pogue_overlay_pad_elsewhere(PogueOverlay *overlay, uint32_t id);
 
 enum { POGUE_OVERLAY_PAD_XBOX = 0, POGUE_OVERLAY_PAD_PLAYSTATION = 1, POGUE_OVERLAY_PAD_NINTENDO = 2 };
 /* How the hints name the buttons. */

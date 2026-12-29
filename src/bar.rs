@@ -14,9 +14,9 @@ use crate::access::{Private, Settings};
 use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
-use crate::front::Front;
+use crate::controllers::Whose;
 use crate::menu::{key_for, Menu};
-use crate::pads::{Pads, Shared};
+use crate::pads::{Now, Pads, Shared};
 use crate::show::Show;
 use crate::paths::{Display, Paths, Session};
 use crate::wire::*;
@@ -98,10 +98,10 @@ pub fn main(args: &[String]) -> Result<i32> {
     let session = Session::detect()?;
     let paths = Paths { run: run.into(), ..Paths::new(&session) };
     crate::midi::start(container, paths.clone());
+    let whose = std::sync::Arc::new(Whose::new(&session.runtime_dir, paths.controllers()));
     if mode == "none" {
-        return controllers(container);
+        return controllers(container, whose);
     }
-    let front = std::sync::Arc::new(Front::new(session.runtime_dir.join("waydroid-pogue-front"), std::process::id().to_string()));
     let listener = unsafe { UnixListener::from_raw_fd(libc::dup(0)) };
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
     if pidfd < 0 {
@@ -112,7 +112,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         display: Display::from_arg(display),
         show: Show::from_arg(mode),
         dark: std::sync::OnceLock::new(),
-        front: front.clone(),
+        whose: whose.clone(),
     });
     let early = setup.clone();
     std::thread::spawn(move || early.dark());
@@ -131,7 +131,7 @@ pub fn main(args: &[String]) -> Result<i32> {
             s.look(fds[2].revents != 0);
         }
         if fds[0].revents != 0 {
-            shared.get_or_insert_with(|| Shared::new("/dev/input", container, Some(front.clone()))).look(false);
+            shared.get_or_insert_with(|| Shared::new("/dev/input", container, whose.clone())).look(false);
             let (client, _) = listener.accept()?;
             let setup = setup.clone();
             std::thread::spawn(move || {
@@ -144,7 +144,7 @@ pub fn main(args: &[String]) -> Result<i32> {
 }
 
 /// Only the controllers (and MIDI keyboards), until Android ends.
-fn controllers(container: i32) -> Result<i32> {
+fn controllers(container: i32, whose: std::sync::Arc<Whose>) -> Result<i32> {
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
     if pidfd < 0 {
         return Ok(0); // it has ended already
@@ -153,7 +153,7 @@ fn controllers(container: i32) -> Result<i32> {
     let mut shared: Option<Shared> = None;
     loop {
         if shared.is_none() && crate::pads::ready(container) {
-            shared.insert(Shared::new("/dev/input", container, None)).look(false);
+            shared.insert(Shared::new("/dev/input", container, whose.clone())).look(false);
         }
         let news = shared.as_ref().and_then(|s| s.fd());
         let wait = match &shared {
@@ -177,7 +177,7 @@ struct Setup {
     display: Display,
     show: Show,
     dark: std::sync::OnceLock<bool>,
-    front: std::sync::Arc<Front>,
+    whose: std::sync::Arc<Whose>,
 }
 
 impl Setup {
@@ -552,7 +552,7 @@ struct Conn {
     pads: Pads,
     /// Whether the controllers have something to say.
     pads_told: bool,
-    /// What was last noted of whether a window of these is in front (front.rs).
+    /// What was last noted of whether a window of these is in front (controllers.rs).
     in_front: Option<bool>,
     setup: std::sync::Arc<Setup>,
     memory: Memory,
@@ -581,7 +581,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
             Some(Conn {
                 keyboards: HashMap::new(),
                 fingers: HashMap::new(),
-                pads: Pads::new("/dev/input", setup.front.clone()),
+                pads: Pads::new("/dev/input", setup.whose.clone()),
                 pads_told: false,
                 in_front: None,
                 setup,
@@ -691,7 +691,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
 impl Drop for Conn {
     fn drop(&mut self) {
         if self.in_front.is_some() {
-            self.setup.front.say(None);
+            self.setup.whose.say(None);
         }
     }
 }
@@ -1480,7 +1480,7 @@ impl Conn {
         self.bars.iter().flat_map(|b| [b.wait(), b.arrives(), b.menu.as_ref().and_then(|m| m.wait())]).chain(pads).flatten().min()
     }
 
-    /// Tells the other Androids whether a window of this one is in front.
+    /// Tells Pogue's other programs whether a window of this Android is in front.
     fn note_front(&mut self) {
         let places: Vec<_> = self.bars.iter().map(Bar::in_front).collect();
         let now = if places.contains(&Some(true)) {
@@ -1492,7 +1492,7 @@ impl Conn {
         };
         if now != self.in_front {
             self.in_front = now;
-            self.setup.front.say(now);
+            self.setup.whose.say(now);
         }
     }
 
@@ -1618,24 +1618,27 @@ impl Conn {
             return;
         }
         let pads = self.pads.read(std::mem::take(&mut self.pads_told));
+        // For the window used last, also while another program's is in front
+        let hears = |found: fn(&Bar) -> bool| self.bars.iter().position(|b| b.menu.is_some() && found(b));
+        let hears = hears(|b| b.mode.active).or_else(|| hears(|b| b.has_pads)).or_else(|| hears(|_| true));
         for i in 0..self.bars.len() {
             let b = &mut self.bars[i];
             let (size, scale) = (b.size, b.menu_scale());
             let Some(m) = b.menu.as_mut().filter(|_| b.settled) else { continue };
             m.overlay.set_size(bar_draw::scaled(size.0, scale), bar_draw::scaled(size.1, scale), scale as f32 / 120.0);
             m.overlay.set_window_state(b.mode.fullscreen, b.mode.maximized, b.mode.active);
-            if std::mem::replace(&mut b.has_pads, b.mode.active) && !b.mode.active {
+            let has_pads = hears == Some(i);
+            if std::mem::replace(&mut b.has_pads, has_pads) && !has_pads {
                 // What is held now is another window's from here on.
                 for id in self.pads.ids() {
-                    m.overlay.pad(id, 0, 0, 0);
+                    m.overlay.pad_elsewhere(id);
                 }
             }
             for (id, now) in &pads {
                 match now {
-                    // Another window's, while that is in front.
-                    Some(_) if !b.mode.active => drop(m.overlay.pad(*id, 0, 0, 0)),
-                    Some((buttons, x, y)) => drop(m.overlay.pad(*id, *buttons, *x, *y)),
-                    None => m.overlay.pad_removed(*id),
+                    Now::Held(buttons, x, y) if has_pads => drop(m.overlay.pad(*id, *buttons, *x, *y)),
+                    Now::Unplugged => m.overlay.pad_removed(*id),
+                    _ => m.overlay.pad_elsewhere(*id),
                 }
             }
             m.tick();

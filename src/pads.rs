@@ -1,8 +1,8 @@
 //! The controllers. Android reads them itself, by the links to them made here; the menu's part is read here. While the
-//! menu is open, it alone has them. With several Androids open, only one has them (front.rs).
+//! menu is open, it alone has them. Of all that are plugged in, only this Android's are heard (controllers.rs).
 
 use crate::container::log;
-use crate::front::Front;
+use crate::controllers::Whose;
 use crate::notify::Files;
 use pogue_overlay::overlay::pad;
 use std::collections::HashMap;
@@ -84,13 +84,15 @@ struct Device {
     file: File,
     id: u32,
     state: State,
+    /// Whether it is this Android's. If not, nothing on it is held.
+    ours: bool,
     /// Whether Android is kept from it.
     held: bool,
 }
 
 impl Device {
     fn change(&self) -> Change {
-        (self.id, Some((self.state.buttons, self.state.x, self.state.y)))
+        (self.id, if self.ours { Now::Held(self.state.buttons, self.state.x, self.state.y) } else { Now::Elsewhere })
     }
 
     /// Whether Linux had room for all that happened: if not, what is left of it is no use.
@@ -103,7 +105,7 @@ impl Device {
             }
             self.state.event(kind, code, i32::from_ne_bytes(e[20..24].try_into().unwrap()));
             // One by one, so that a short press isn't lost.
-            if kind == EV_SYN {
+            if kind == EV_SYN && self.ours {
                 changes.push(self.change());
             }
         }
@@ -114,22 +116,33 @@ impl Device {
 pub struct Pads {
     /// Where the devices are: /dev/input
     folder: PathBuf,
-    front: Arc<Front>,
-    /// Tells of new ones, and of the right to read one.
+    whose: Arc<Whose>,
+    /// Tells of new ones, of the right to read one, and of whose they are.
     news: Option<Files>,
     devices: HashMap<PathBuf, Device>,
     /// Those that are none, or not ours to read, by when they came.
     others: HashMap<PathBuf, SystemTime>,
     next: u32,
     looked: Option<Instant>,
+    /// When to look again whose they are, without being told.
+    again: Option<Instant>,
 }
 
-/// What a controller did: its number, buttons and stick; or None when it is gone.
-pub type Change = (u32, Option<(u32, i32, i32)>);
+/// What a controller did: its number, and how it is now.
+pub type Change = (u32, Now);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Now {
+    /// The buttons that are down, and where the left stick is.
+    Held(u32, i32, i32),
+    /// Another program has it.
+    Elsewhere,
+    Unplugged,
+}
 
 impl Pads {
-    pub fn new(folder: impl Into<PathBuf>, front: Arc<Front>) -> Pads {
-        Pads { folder: folder.into(), front, news: None, devices: HashMap::new(), others: HashMap::new(), next: 0, looked: None }
+    pub fn new(folder: impl Into<PathBuf>, whose: Arc<Whose>) -> Pads {
+        Pads { folder: folder.into(), whose, news: None, devices: HashMap::new(), others: HashMap::new(), next: 0, looked: None, again: None }
     }
 
     pub fn fds(&self) -> impl Iterator<Item = RawFd> + '_ {
@@ -137,25 +150,26 @@ impl Pads {
     }
 
     /// Keeps them from Android, or no longer. Each is taken once nothing on it is held, or Android would never hear of its
-    /// being let go. Another Android that is in front isn't kept from them. Returns whether all are as asked.
+    /// being let go. Other programs aren't kept from theirs. Returns whether all are as asked.
     pub fn keep(&mut self, on: bool) -> bool {
-        let ours = self.front.ours();
-        let on = on && ours;
-        for (path, d) in self.devices.iter_mut().filter(|(_, d)| d.held != on) {
+        for (path, d) in &mut self.devices {
+            let on = on && d.ours;
+            if d.held == on {
+                continue;
+            }
             // (looked at through another file: Linux drops what a file has yet to tell of the buttons when it is asked)
             if (!on || File::open(path).is_ok_and(|f| at_rest(&f))) && unsafe { libc::ioctl(d.file.as_raw_fd(), EVIOCGRAB, on as libc::c_int) } == 0 {
                 d.held = on;
             }
         }
-        !ours || self.devices.values().all(|d| d.held == on)
+        self.devices.values().all(|d| d.held == (on && d.ours))
     }
 
     /// How long until `read` has something to do without being told.
     pub fn wait(&self) -> Option<Duration> {
-        match (self.looked, &self.news) {
-            (None, _) => Some(Duration::ZERO),
-            (Some(_), Some(_)) => None,
-            (Some(t), None) => Some((t + LOOK_EVERY).saturating_duration_since(Instant::now())),
+        match self.looked {
+            None => Some(Duration::ZERO),
+            Some(t) => until(t, self.news.is_some(), self.again),
         }
     }
 
@@ -173,11 +187,11 @@ impl Pads {
         }
         if self.looked.is_none() {
             // (before looking, so that none is missed in between)
-            self.news = watch(&self.folder, Some(&self.front));
+            self.news = watch(&self.folder, &self.whose);
         }
         if self.news.as_ref().is_some_and(|n| n.changed()) || due {
             self.looked = Some(Instant::now());
-            self.front.look();
+            self.whose.look();
             self.look(&mut changes);
         }
         let before = self.devices.len();
@@ -191,7 +205,7 @@ impl Pads {
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(_) => {
-                        changes.push((d.id, None));
+                        changes.push((d.id, Now::Unplugged));
                         return false;
                     }
                 }
@@ -221,8 +235,7 @@ impl Pads {
             match open(&path) {
                 Some((file, state)) => {
                     self.next += 1;
-                    changes.push((self.next, Some((state.buttons, state.x, state.y))));
-                    self.devices.insert(path, Device { file, id: self.next, state, held: false });
+                    self.devices.insert(path, Device { file, id: self.next, state, ours: false, held: false });
                 }
                 None => {
                     self.others.insert(path, since);
@@ -230,21 +243,37 @@ impl Pads {
             }
         }
         self.others.retain(|p, _| there.contains(p));
+        for (path, d) in &mut self.devices {
+            let ours = self.whose.mine(path);
+            if ours != d.ours {
+                (d.ours, d.state) = (ours, now(&d.file));
+                changes.push(d.change());
+            }
+        }
+        self.again = self.whose.wait().map(|w| Instant::now() + w);
     }
 }
 
-/// The controllers as Android gets them: links in its folder of devices, which it watches. While they are another Android's
-/// there are none: it lets go of all that is held then, as when a controller is unplugged.
+/// How long until there is something to do without being told. `told`: whether Linux tells of new ones.
+fn until(looked: Instant, told: bool, again: Option<Instant>) -> Option<Duration> {
+    let next = (!told).then_some(looked + LOOK_EVERY);
+    next.into_iter().chain(again).min().map(|t| t.saturating_duration_since(Instant::now()))
+}
+
+/// The controllers as Android gets them: links in its folder of devices, which it watches. There are none to those that are
+/// another program's: Android lets go of all that is held then, as when a controller is unplugged.
 pub struct Shared {
     folder: PathBuf,
-    front: Option<Arc<Front>>,
+    whose: Arc<Whose>,
     /// Android's folder of devices, and what `folder` is called there.
     android: PathBuf,
     there: PathBuf,
     news: Option<Files>,
-    /// By when they came.
+    /// All that are there, by when they came, and whether each is a controller.
+    known: HashMap<PathBuf, (SystemTime, bool)>,
     links: HashMap<PathBuf, SystemTime>,
     looked: Option<Instant>,
+    again: Option<Instant>,
 }
 
 /// Whether Android has its folder of devices, for `Shared` to write to. (Until it has a root of its own, the
@@ -256,14 +285,14 @@ pub fn ready(container: i32) -> bool {
 }
 
 impl Shared {
-    /// `container`: Android's first process. `front`: None when it has no windows.
-    pub fn new(folder: impl Into<PathBuf>, container: i32, front: Option<Arc<Front>>) -> Shared {
-        Shared::between(folder.into(), front, format!("/proc/{container}/root/dev/input").into(), "/dev/pads/input".into())
+    /// `container`: Android's first process.
+    pub fn new(folder: impl Into<PathBuf>, container: i32, whose: Arc<Whose>) -> Shared {
+        Shared::between(folder.into(), whose, format!("/proc/{container}/root/dev/input").into(), "/dev/pads/input".into())
     }
 
-    fn between(folder: PathBuf, front: Option<Arc<Front>>, android: PathBuf, there: PathBuf) -> Shared {
-        let news = watch(&folder, front.as_deref());
-        Shared { folder, front, android, there, news, links: HashMap::new(), looked: None }
+    fn between(folder: PathBuf, whose: Arc<Whose>, android: PathBuf, there: PathBuf) -> Shared {
+        let news = watch(&folder, &whose);
+        Shared { folder, whose, android, there, news, known: HashMap::new(), links: HashMap::new(), looked: None, again: None }
     }
 
     /// What tells of a new one, and of whose they are.
@@ -273,7 +302,7 @@ impl Shared {
 
     /// How long until `look` has something to do without being told.
     pub fn wait(&self) -> Option<Duration> {
-        self.looked.filter(|_| self.news.is_none()).map(|t| (t + LOOK_EVERY).saturating_duration_since(Instant::now()))
+        self.looked.and_then(|t| until(t, self.news.is_some(), self.again))
     }
 
     pub fn look(&mut self, told: bool) {
@@ -282,20 +311,31 @@ impl Shared {
             return;
         }
         self.looked = Some(Instant::now());
-        let ours = self.front.as_ref().is_none_or(|f| {
-            f.look();
-            f.ours()
-        });
-        let there = if ours { events(&self.folder) } else { vec![] };
-        let there: HashMap<PathBuf, SystemTime> = there.into_iter().filter_map(|(path, since)| Some((path, since?))).collect();
+        self.whose.look();
+        let there: HashMap<PathBuf, SystemTime> = events(&self.folder).into_iter().filter_map(|(path, since)| Some((path, since?))).collect();
+        let before = self.known.len();
+        self.known.retain(|p, (since, _)| there.get(p) == Some(since));
+        let mut others = self.known.len() != before;
+        for (path, since) in &there {
+            self.known.entry(path.clone()).or_insert_with(|| {
+                others = true;
+                (*since, open(path).is_some())
+            });
+        }
+        if others {
+            let pads: Vec<PathBuf> = self.known.iter().filter(|(_, k)| k.1).map(|(p, _)| p.clone()).collect();
+            self.whose.plugged(&pads);
+        }
+        let ours: HashMap<PathBuf, SystemTime> = self.known.iter().filter(|(p, k)| k.1 && self.whose.mine(p)).map(|(p, k)| (p.clone(), k.0)).collect();
+        self.again = self.whose.wait().map(|w| Instant::now() + w);
         // (or another came under its name: Android notices when the link is a new one)
-        let gone: Vec<PathBuf> = self.links.iter().filter(|(p, since)| there.get(*p) != Some(*since)).map(|(p, _)| p.clone()).collect();
+        let gone: Vec<PathBuf> = self.links.iter().filter(|(p, since)| ours.get(*p) != Some(*since)).map(|(p, _)| p.clone()).collect();
         for path in gone {
             self.links.remove(&path);
             let _ = std::fs::remove_file(self.link(&path));
         }
-        for (path, since) in there {
-            if self.links.contains_key(&path) || open(&path).is_none() {
+        for (path, since) in ours {
+            if self.links.contains_key(&path) {
                 continue;
             }
             match std::os::unix::fs::symlink(self.there.join(path.file_name().unwrap_or_default()), self.link(&path)) {
@@ -310,9 +350,27 @@ impl Shared {
     }
 }
 
-fn watch(folder: &Path, front: Option<&Front>) -> Option<Files> {
+/// All that are in this folder and may be read.
+pub fn all(folder: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<PathBuf> = events(folder).into_iter().map(|(p, _)| p).filter(|p| open(p).is_some()).collect();
+    all.sort();
+    all
+}
+
+/// What it calls itself.
+pub fn name(path: &Path) -> String {
+    let name = |file: File| {
+        let mut text = [0u8; 256];
+        // EVIOCGNAME
+        let length = unsafe { libc::ioctl(file.as_raw_fd(), read_ioctl(0x06, text.len()), text.as_mut_ptr()) };
+        String::from_utf8_lossy(&text[..length.clamp(0, 255) as usize]).trim_end_matches('\0').to_string()
+    };
+    File::open(path).map(name).unwrap_or_default()
+}
+
+fn watch(folder: &Path, whose: &Whose) -> Option<Files> {
     let news = Files::new().filter(|n| n.watch(folder, libc::IN_CREATE | libc::IN_DELETE | libc::IN_ATTRIB | libc::IN_MOVED_TO))?;
-    if let Some((folder, kind)) = front.map(|f| f.news()) {
+    for (folder, kind) in whose.news() {
         news.watch(folder, kind);
     }
     Some(news)
@@ -390,8 +448,8 @@ fn now(file: &File) -> State {
 mod tests {
     use super::*;
 
-    fn alone() -> Arc<Front> {
-        Arc::new(Front::new("/nonexistent/front", "1"))
+    fn alone() -> Arc<Whose> {
+        Arc::new(Whose::new(Path::new("/nonexistent"), "/nonexistent/controllers".into()))
     }
 
     #[test]
@@ -422,10 +480,10 @@ mod tests {
     fn after_events_were_lost_the_rest_is_not_used() {
         let event = |kind: u16, code: u16, value: i32| [&[0; 16][..], &kind.to_ne_bytes(), &code.to_ne_bytes(), &value.to_ne_bytes()].concat();
         let press = [event(EV_KEY, BTN_SOUTH, 1), event(EV_SYN, 0, 0)].concat();
-        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default(), held: false };
+        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default(), ours: true, held: false };
         let mut changes = vec![];
         assert!(d.events(&press, &mut changes));
-        assert_eq!(changes, [(3, Some((pad::A, 0, 0)))]);
+        assert_eq!(changes, [(3, Now::Held(pad::A, 0, 0))]);
         let release = event(EV_KEY, BTN_SOUTH, 0);
         assert!(!d.events(&[release, event(EV_SYN, SYN_DROPPED, 0), press].concat(), &mut changes));
         assert_eq!((changes.len(), d.state.buttons), (1, 0));
@@ -439,8 +497,8 @@ mod tests {
         pads.read(false);
         // One that can no longer be read (a folder can't), and nothing more to be told of.
         pads.others.clear();
-        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default(), held: false });
-        assert_eq!(pads.read(true), [(1, None)]);
+        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default(), ours: true, held: false });
+        assert_eq!(pads.read(true), [(1, Now::Unplugged)]);
         assert!(pads.devices.is_empty() && pads.others.len() == 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -456,9 +514,9 @@ mod tests {
     fn android_has_links_to_controllers_alone() {
         let (dir, android) = (crate::sys::test_dir("shared"), crate::sys::test_dir("android"));
         std::fs::write(dir.join("event7"), "").unwrap();
-        let mut shared = Shared::between(dir.clone(), None, android.clone(), "/dev/pads/input".into());
+        let mut shared = Shared::between(dir.clone(), alone(), android.clone(), "/dev/pads/input".into());
         shared.look(false);
-        assert!(shared.links.is_empty() && shared.wait().is_none() && std::fs::read_dir(&android).unwrap().count() == 0);
+        assert!(shared.known.len() == 1 && shared.links.is_empty() && shared.wait().is_none() && std::fs::read_dir(&android).unwrap().count() == 0);
         // one that went
         shared.links.insert(dir.join("event8"), SystemTime::now());
         std::fs::write(android.join("event8"), "").unwrap();
@@ -473,35 +531,30 @@ mod tests {
     #[test]
     fn an_android_behind_another_has_none() {
         let (dir, android, all) = (crate::sys::test_dir("behind"), crate::sys::test_dir("behind-android"), crate::sys::test_dir("behind-all"));
-        std::fs::write(dir.join("event7"), "").unwrap();
-        let (own, other) = (Arc::new(Front::new(&all, "1")), Front::new(&all, "2"));
-        let mut shared = Shared::between(dir.clone(), Some(own.clone()), android.clone(), "/dev/pads/input".into());
+        std::fs::write(dir.join("event99999"), "").unwrap();
+        let (own, other) = (Arc::new(Whose::new(&all, all.join("one/controllers"))), Whose::new(&all, all.join("two/controllers")));
+        let mut shared = Shared::between(dir.clone(), own.clone(), android.clone(), "/dev/pads/input".into());
         shared.look(false);
         // (a plain file isn't taken for a controller: one that was)
-        let since = events(&dir)[0].1.unwrap();
-        let linked = |shared: &mut Shared| {
-            shared.links.insert(dir.join("event7"), since);
-            std::fs::write(android.join("event7"), "").unwrap();
-        };
-        linked(&mut shared);
+        shared.known.get_mut(&dir.join("event99999")).unwrap().1 = true;
         let told = |shared: &Shared| unsafe { libc::poll(&mut crate::bar::poll_in(shared.fd().unwrap()), 1, 0) > 0 };
         own.say(Some(true));
         assert!(told(&shared));
         shared.look(true);
-        assert!(android.join("event7").exists() && !told(&shared));
+        assert!(android.join("event99999").is_symlink() && !told(&shared));
         // its window goes to the back, and only then the other's comes to the front
         own.say(Some(false));
         shared.look(true);
-        assert!(android.join("event7").exists());
+        assert!(android.join("event99999").is_symlink());
         other.say(Some(true));
         assert!(told(&shared));
         shared.look(true);
-        assert!(!android.join("event7").exists() && shared.links.is_empty());
+        assert!(!android.join("event99999").is_symlink() && shared.links.is_empty());
         // the other ends without a word
         drop(other);
         assert!(told(&shared));
         shared.look(true);
-        assert!(own.ours());
+        assert!(android.join("event99999").is_symlink());
         for d in [dir, android, all] {
             std::fs::remove_dir_all(d).unwrap();
         }

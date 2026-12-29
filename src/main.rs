@@ -9,10 +9,10 @@ mod bar;
 mod bar_draw;
 mod binder;
 mod container;
+mod controllers;
 mod download;
 mod ending;
 mod erofs;
-mod front;
 mod gpu;
 mod menu;
 mod midi;
@@ -87,16 +87,21 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   cleardata <package> [--yes]
                             delete a game's saves and settings, as if it had just been installed. Asks first, unless --yes
   launch <package> [--no-network | --local-network] [--fullscreen] [--menu] [--keep-running]
+         [--controller <id>]...
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
                             The game is in a window; its maximise button makes it full screen.
                             --fullscreen: so from the start. --menu: a menu over the game (pause, volume,
-                            screenshot, quit) with View+B, Shift+Esc or the title bar's button
-  shortcut <package> [--no-network | --local-network] [--fullscreen] [--menu]
+                            screenshot, quit) with View+B, Shift+Esc or the title bar's button.
+                            --controller: this start has the controller for itself, also while another window is
+                            in front, and no other; once for each controller. Without it, the game used last has
+                            the controllers. All of an Android has the same: the last launch counts
+  controllers               the controllers that are plugged in, with their ids and names (JSON)
+  shortcut <package> [--no-network | --local-network] [--fullscreen] [--menu] [--controller <id>]...
                             put the game, with its icon, on the desktop and in its menu
   shortcut --remove <package>
                             take it away again (uninstall does too)
-  open <file> [--no-network | --local-network] [--fullscreen] [--menu]
+  open <file> [--no-network | --local-network] [--fullscreen] [--menu] [--controller <id>]...
                             start the game in an .apk / .xapk / .apks / .apkm file. It is installed first if it
                             isn't yet, or updated if the file is newer (saves stay); a newer one is kept
   open --register           have a double click on such files do that (--unregister: no longer)
@@ -189,7 +194,7 @@ fn run(args: &[String]) -> Result<i32> {
             let t0 = Instant::now();
             let asked = Network::of(args);
             let network = asked.map_or_else(|| Ok(Settings::load(&paths)?.network(None)), Ok::<_, anyhow::Error>)?;
-            start(&session, &paths, Some(Wanted { network, asked: asked.is_some() }), Asked::of(args))?;
+            start(&session, &paths, Some(Wanted { network, asked: asked.is_some() }), Asked::of(args), None)?;
             if asked.is_some() {
                 access::asked(&paths, None, true)?;
                 access::apply(&paths)?;
@@ -279,7 +284,7 @@ fn run(args: &[String]) -> Result<i32> {
         "restore" => {
             let file = std::path::Path::new(args.get(1).context("restore which file?")?);
             let package = backup::package(file)?;
-            let a = start(&session, &paths, None, Asked::default())?;
+            let a = start(&session, &paths, None, Asked::default(), None)?;
             a.install_backup(file)?;
             access::guard(&a, &paths, &[&package])?;
             a.force_stop(&package)?;
@@ -298,7 +303,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "apps" => {
             let apps = if args.iter().any(|a| a == "--refresh") {
-                start(&session, &paths, None, Asked::default())?.refresh_apps()?
+                start(&session, &paths, None, Asked::default(), None)?.refresh_apps()?
             } else {
                 android::known_apps(&paths)?
             };
@@ -310,7 +315,7 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "uninstall" => {
-            let a = start(&session, &paths, None, Asked::default())?;
+            let a = start(&session, &paths, None, Asked::default(), None)?;
             a.uninstall(&session, args.get(1).context("uninstall which package?")?)?;
             // (its user id can be another app's next)
             let mut access = Settings::load(&paths)?;
@@ -324,7 +329,7 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "list" => {
-            let a = start(&session, &paths, None, Asked::default())?;
+            let a = start(&session, &paths, None, Asked::default(), None)?;
             println!("{}", serde_json::to_string_pretty(&a.list()?)?);
             Ok(0)
         }
@@ -366,7 +371,8 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "shortcut" => {
-            let (options, names): (Vec<&str>, Vec<&str>) = args[1..].iter().map(String::as_str).partition(|a| a.starts_with("--"));
+            let given = controllers::asked(args)?;
+            let (options, names): (Vec<&str>, Vec<&str>) = controllers::others(&args[1..]).partition(|a| a.starts_with("--"));
             let [package] = names[..] else { bail!("a shortcut for which package? `apps` lists them") };
             android::check_package_name(package)?;
             let files = match options[..] {
@@ -377,6 +383,8 @@ fn run(args: &[String]) -> Result<i32> {
                     }
                     let apps = android::known_apps(&paths)?;
                     let app = apps.iter().find(|a| a.package == package);
+                    let given = given.iter().flatten().flat_map(|id| ["--controller", id]);
+                    let options: Vec<&str> = options.into_iter().chain(given).collect();
                     shortcut::create(&session, &paths, app.with_context(|| format!("{package} is not installed: `apps` lists what is"))?, &options)?
                 }
             };
@@ -385,10 +393,14 @@ fn run(args: &[String]) -> Result<i32> {
             }
             Ok(0)
         }
+        "controllers" => {
+            println!("{}", controllers::list());
+            Ok(0)
+        }
         "launch" => {
             let pkg = args.get(1).context("launch which package?")?;
             let keep = args.iter().any(|a| a == "--keep-running");
-            launch(&session, &paths, pkg, Network::of(args), Asked::of(args), keep)?;
+            launch(&session, &paths, pkg, Network::of(args), Asked::of(args), controllers::asked(args)?, keep)?;
             Ok(0)
         }
         "shell" => {
@@ -468,7 +480,7 @@ fn private(paths: &Paths, cmd: &str, what: Private, name: &str, args: &[String])
 
 /// Installs the files and returns the games that were in them.
 fn install(session: &Session, paths: &Paths, files: &[String], older: bool, network: Option<Wanted>) -> Result<Vec<android::App>> {
-    let a = start(session, paths, network, Asked::default())?;
+    let a = start(session, paths, network, Asked::default(), None)?;
     // The clock is the computer's, so this tells which games are the new ones.
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
     for f in files {
@@ -488,23 +500,25 @@ fn install(session: &Session, paths: &Paths, files: &[String], older: bool, netw
 }
 
 /// Runs a game until it ends. Android stops then, unless it was running before or is to be kept.
-fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, show: Asked, keep: bool) -> Result<()> {
+fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, show: Asked, given: Option<Vec<String>>, keep: bool) -> Result<()> {
     let was_running = container::running(paths).is_some();
     let t0 = Instant::now();
     ending::expect();
     let play = || -> Result<()> {
         let network = asked.map_or_else(|| Ok(Settings::load(paths)?.network(Some(pkg))), Ok::<_, anyhow::Error>)?;
-        let a = start(session, paths, Some(Wanted { network, asked: asked.is_some() }), show)?;
+        let a = start(session, paths, Some(Wanted { network, asked: asked.is_some() }), show, given.as_deref())?;
         access::asked(paths, Some(pkg), asked.is_some())?;
         access::apply(paths)?;
         access::guard(&a, paths, &[pkg])?;
         show.note(paths);
+        controllers::note(paths, given.as_deref())?;
         ending::listen();
         let since = a.launch(pkg)?;
         window::done();
         container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
         let r = a.wait_game_end(pkg, since);
         container::log::info(&format!("{pkg} ended after {} s", t0.elapsed().as_secs()));
+        controllers::free(paths);
         if was_running || keep {
             let _ = a.hide();
             let _ = a.force_stop(pkg);
@@ -531,8 +545,8 @@ struct Wanted {
 }
 
 /// Starts Android if it is not running, and waits until it is ready. `wanted`: the network it must
-/// have, or None when that doesn't matter.
-fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked) -> Result<android::Android> {
+/// have, or None when that doesn't matter. `given`: the controllers it has from the start.
+fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked, given: Option<&[String]>) -> Result<android::Android> {
     let was = container::running(paths);
     if let (Some(s), Some(w)) = (&was, &wanted) {
         // (one that has more than the settings allow keeps it from the games that may not: access.rs)
@@ -550,6 +564,9 @@ fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked) 
         Some(w) => w.network,
         None => Settings::load(paths)?.network(None),
     };
+    if !was {
+        controllers::note(paths, given)?;
+    }
     let boot = || {
         container::start(session, paths, network, show.complete())?;
         if let Err(e) = access::apply_starting(paths) {

@@ -194,6 +194,10 @@ impl Paths {
     pub fn shown(&self) -> PathBuf {
         self.run.join("shown")
     }
+    /// The controllers the game being played was given, if it was (controllers.rs)
+    pub fn controllers(&self) -> PathBuf {
+        self.run.join("controllers")
+    }
     /// There once the player has closed the game's window
     pub fn closing(&self) -> PathBuf {
         self.run.join("closing")

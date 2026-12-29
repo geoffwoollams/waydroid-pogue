@@ -32,6 +32,8 @@ These variables change it:
 | `POGUE_OVERLAY_COLOR` | the accent, `#4aa3ff` |
 | `POGUE_OVERLAY_GAMERTAG`, `POGUE_OVERLAY_GAMERPIC` | the player's name and picture |
 | `POGUE_OVERLAY_LANGUAGE` | `en`, `mi`, `zh-CN`, `zh-TW`, `fr`, `ru`, `es`, `pt-BR`, `de`, `ja`, `ko`, `it`, `pl`, `uk`, `tr`, `hi`, `id`, `vi`, `th`, `ar` or `en-x-pirate`; else the desktop's |
+| `POGUE_CONTROLLERS` | `1`: the launcher shares controllers with the games as they do among themselves, so a game may listen while it isn't in front |
+| `POGUE_START` | a name for this start of the game, a new one each time, for games that are many programs |
 | `POGUE_OVERLAY_PAUSE` | `0`: opening the menu doesn't pause the game (the player can change it) |
 | `POGUE_OVERLAY_DISCONNECT` | when a controller is lost: `1` opens the menu, which pauses the game unless that is off, `pause` always pauses it, `0` does nothing |
 | `POGUE_OVERLAY_THEME` | the bar: `light`, `dark` or `auto` |

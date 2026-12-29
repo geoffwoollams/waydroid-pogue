@@ -6,7 +6,7 @@
 # programs are built, so theirs isn't here either.
 passt https://passt.top/passt 4f22a85ab0d9559f92943775f746329f5b919867
     /test/
-pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 62d948d368fdbf23408980d341561b39b0b13385
+pogue-overlay https://github.com/geoffwoollams/pogue-overlay.git 1f2354b95555f103185e71a0016f2396f46211fb
 # The crates Cargo.lock names, as cargo vendor writes them. Each has its licence with it
 crates https://crates.io Cargo.lock
     # only its own tests read it

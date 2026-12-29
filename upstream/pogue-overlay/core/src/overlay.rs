@@ -955,6 +955,12 @@ impl Overlay {
         }
     }
 
+    /// It is another program's now, and `pad` tells of it again once it is this one's: not lost, whatever becomes of it there.
+    pub fn pad_elsewhere(&mut self, id: u32) {
+        self.pad_removed(id);
+        self.pads_steady = self.pads_steady.min(self.pads.len());
+    }
+
     /// "Controller disconnected" is over.
     fn pads_came_back(&mut self) {
         if self.pads.len() >= self.pads_steady {
@@ -1747,6 +1753,15 @@ mod tests {
         assert_eq!(h.status_note(), Some(Note::Disconnected));
         h.o.pad(5, 0, 0, 0);
         assert_eq!(h.status_note(), None);
+        // another program has it, and there it is lost
+        let mut h = host();
+        h.o.pad(3, 0, 0, 0);
+        h.run(3100);
+        h.o.pad_elsewhere(3);
+        h.run(3000);
+        h.o.pad_removed(3);
+        h.run(3000);
+        assert!(!h.o.has_input());
         // it pauses as the menu does when the player opens it
         let paused = vec![Action::MenuOpened, Action::SetPaused(true)];
         for (setting, pause, expect) in [

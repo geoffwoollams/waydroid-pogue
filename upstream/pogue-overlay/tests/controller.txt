@@ -85,4 +85,5 @@ pad disconnect
 wait 1700
 state
 > action: menu opened
-> state: menu open, game running
+> action: pause 1
+> state: menu open, game paused

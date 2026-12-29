@@ -61,6 +61,10 @@ for it, and the others are scaled, with black bars where the shapes differ.
 **Controllers work** in games that support them, also when plugged in while playing. With `--menu`, a menu (pause, volume, screenshot, quit) opens
 with View+B on a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
 
+**A controller plays one game at a time:** the one used last, also while another program's window is in front. To play with two people, give each
+game a controller of its own. `waydroid-pogue controllers` lists those that are plugged in with their ids, and `--controller` with one of them, for
+`launch`, `open` and `shortcut`, gives it to that start, whatever window is in front. The game then has no others; for several, write it once for each.
+
 **MIDI keyboards work** in apps that support them, such as those for learning the piano: plug one in by USB, before or while you play. While an app
 uses it, other programs on the computer can't.
 
@@ -69,6 +73,7 @@ waydroid-pogue open Game.apk --fullscreen  # full screen from the start
 waydroid-pogue apps                        # the installed games and their package names
 waydroid-pogue packages                    # a table of what is installed: names, package names, what each may use, sizes, cache
 waydroid-pogue launch com.example.game     # plays an installed game
+waydroid-pogue controllers                 # the controllers that are plugged in, with their ids
 waydroid-pogue disablenet com.example.game # no internet for this game; without a name, for all games
 waydroid-pogue enablemic com.example.game  # lets a game use the microphone; `enableclipboard`: the clipboard
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon

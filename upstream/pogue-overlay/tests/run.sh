@@ -24,6 +24,9 @@ run() {   # name of the script, then the demo's options
   fi
 }
 
+if cc -O2 -Wall -Wextra -Wno-format-truncation -o "$out/controllers" "$here/controllers.c" -lpthread && mkdir "$out/pads" && "$out/controllers" "$out/pads"; then :
+else echo "FAILED  controllers"; touch "$out/failed"; fi
+
 validate=
 [ -e /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ] && validate=--validate
 for script in keyboard controller mouse; do run $script --gl & done

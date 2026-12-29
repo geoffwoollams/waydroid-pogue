@@ -46,6 +46,17 @@ void pogue_overlay_sdl3_set_picture_size(PogueOverlaySDL3 *helper, int width, in
 /* A scale other than the display's; 0: the display's. */
 void pogue_overlay_sdl3_set_scale(PogueOverlaySDL3 *helper, float scale);
 
+/* Controllers are for one program at a time (controllers/pogue_controllers.h): the window used last, also while another program's
+ * is in front, unless they were given to a game. The helper sees to that by itself, once a frame: SDL has no events of a
+ * controller that isn't for this program, and as it is lost, those of everything on it being let go.
+ *
+ * A start that was given controllers (as `--only-players` has it) says their ids here, right after pogue_overlay_sdl3_attach and
+ * before it starts SDL's gamepads. A count of 0: it was given none. It has to keep to its own by itself: those are the ones whose
+ * SDL_EVENT_GAMEPAD_ADDED it hands to pogue_overlay_sdl3_event. */
+void pogue_overlay_sdl3_give(PogueOverlaySDL3 *helper, const char *const *ids, int count);
+/* Whether this program hears the controller now. Only for what isn't an event: a game that isn't heard shouldn't make it rumble. */
+bool pogue_overlay_sdl3_hears(PogueOverlaySDL3 *helper, SDL_JoystickID id);
+
 #ifdef __cplusplus
 }
 #endif

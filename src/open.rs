@@ -92,7 +92,7 @@ fn explain(e: &str) -> String {
 /// `open` with what follows it. Without a file, as from the menu of programs, the player chooses one.
 pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<()> {
     let desktop = unsafe { libc::isatty(2) } != 1;
-    let file = match args.iter().find(|a| !a.starts_with("--")) {
+    let file = match crate::controllers::others(args).find(|a| !a.starts_with("--")) {
         Some(f) => PathBuf::from(f),
         None if desktop => match choose(session) {
             Some(f) => f,
@@ -149,6 +149,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         tell(file, &if plan == Plan::Keep { with("A newer version of {game} is installed: that one starts.", &[("game", &title)]) } else { String::new() });
     }
     let asked = container::Network::of(args);
+    let given = crate::controllers::asked(args)?;
     let network = match asked {
         Some(n) => n,
         None => Settings::load(paths)?.network(Some(package.as_str()).filter(|p| !p.is_empty())),
@@ -178,7 +179,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         return Ok(());
     }
     window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
-    crate::launch(session, paths, &package, asked, Asked::of(args), false)
+    crate::launch(session, paths, &package, asked, Asked::of(args), given, false)
 }
 
 pub fn how() -> String {
