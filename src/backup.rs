@@ -125,7 +125,9 @@ fn add(zip: &mut zip::ZipWriter<File>, file: &Path, name: &str, m: &std::fs::Met
 }
 
 fn add_folder(zip: &mut zip::ZipWriter<File>, dir: &Path, name: &str, top: bool) -> Result<()> {
-    for e in std::fs::read_dir(dir)?.flatten() {
+    for e in std::fs::read_dir(dir)? {
+        // (one that can't be read is an error: a file with a save missing must not count as a whole one)
+        let e = e.with_context(|| format!("reading {}", dir.display()))?;
         // (links and pipes are not saves; what Android can make again isn't either)
         let (m, own) = (e.metadata()?, e.file_name());
         if top && CACHES.iter().chain(&["lib"]).any(|c| own == *c) {
