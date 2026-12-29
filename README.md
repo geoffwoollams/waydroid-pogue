@@ -52,6 +52,9 @@ nothing at all. Both go with `start`, `launch`, `open` and `shortcut`, and count
 setting counts for more than the one for all, so one game can be let through, or kept out; `defaultnet` with its name takes that setting away
 again. A game kept from the internet has no network at all. The two options above count for more than these settings.
 
+**The microphone and the clipboard are off.** A game hears only silence, and can't see what you copied elsewhere or copy anything itself, until you
+allow it by name: `waydroid-pogue enablemic` and `enableclipboard`. `disablemic` and `disableclipboard` take that back.
+
 **Games fit their window.** Snap it to half the screen or drag its edges: games that can change their size draw themselves anew
 for it, and the others are scaled, with black bars where the shapes differ.
 
@@ -61,9 +64,10 @@ with View+B on a controller, Shift+Esc or the title bar's menu button; while it 
 ```
 waydroid-pogue open Game.apk --fullscreen  # full screen from the start
 waydroid-pogue apps                        # the installed games and their package names
-waydroid-pogue packages                    # a table of what is installed: names, package names, internet access, sizes, cache
+waydroid-pogue packages                    # a table of what is installed: names, package names, what each may use, sizes, cache
 waydroid-pogue launch com.example.game     # plays an installed game
 waydroid-pogue disablenet com.example.game # no internet for this game; without a name, for all games
+waydroid-pogue enablemic com.example.game  # lets a game use the microphone; `enableclipboard`: the clipboard
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
 waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
 waydroid-pogue clearcache com.example.game # frees disk space, saves stay; without a name, for all games

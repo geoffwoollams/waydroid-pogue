@@ -47,18 +47,19 @@ const LINGER: Duration = Duration::from_millis(1500);
 
 x11rb::atom_manager! {
     pub Atoms: AtomsCookie {
-        _MOTIF_WM_HINTS, _NET_ACTIVE_WINDOW, _NET_SUPPORTED, _NET_WM_ICON, _NET_WM_MOVERESIZE, _NET_WM_NAME, _NET_WM_PID, _NET_WM_PING,
+        _MOTIF_WM_HINTS, CLIPBOARD, INCR, TARGETS, POGUE_CLIPBOARD, _NET_ACTIVE_WINDOW, _NET_SUPPORTED, _NET_WM_ICON, _NET_WM_MOVERESIZE, _NET_WM_NAME, _NET_WM_PID, _NET_WM_PING,
         _NET_WM_STATE, _NET_WM_STATE_FULLSCREEN, _NET_WM_STATE_MAXIMIZED_HORZ, _NET_WM_STATE_MAXIMIZED_VERT, _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NORMAL, UTF8_STRING, WM_CHANGE_STATE, WM_CLIENT_MACHINE, WM_DELETE_WINDOW, WM_PROTOCOLS,
     }
 }
 
 /// The interfaces offered, and the version of each.
-const GLOBALS: [(&str, u32); 15] = [
+const GLOBALS: [(&str, u32); 16] = [
     ("wl_compositor", 4),
     ("wl_subcompositor", 1),
     ("wl_shm", 1),
     ("wl_seat", 5),
+    ("wl_data_device_manager", 1),
     ("wl_output", 3),
     ("wp_viewporter", 1),
     ("wp_presentation", 1),
@@ -106,6 +107,10 @@ pub enum Kind {
     Locked,
     RelativeManager,
     Relative,
+    DataManager,
+    DataDevice,
+    DataSource,
+    DataOffer,
     Dmabuf,
     DmabufFeedback,
     Params,
@@ -272,7 +277,7 @@ pub struct Server {
     pub kinds: HashMap<u32, Kind>,
     pub out: Vec<u8>,
     pub queue: Queue,
-    files: VecDeque<OwnedFd>,
+    pub files: VecDeque<OwnedFd>,
     /// To go with what is said next.
     pub sending: Vec<OwnedFd>,
     pub serial: u32,
@@ -294,6 +299,7 @@ pub struct Server {
     returning: Vec<(u32, u32)>,
 
     pub input: crate::x11_input::Input,
+    pub clipboard: crate::x11_clipboard::Clipboard,
 }
 
 struct Formats {
@@ -441,6 +447,7 @@ impl Server {
             shown: (0, 0, 0),
             returning: vec![],
             input,
+            clipboard: Default::default(),
             x,
         })
     }
@@ -500,7 +507,7 @@ impl Server {
     }
 
     /// The other side is done with an object: it may use the number again.
-    fn gone(&mut self, id: u32) {
+    pub fn gone(&mut self, id: u32) {
         self.kinds.remove(&id);
         self.say(1, 1, &[id]);
     }
@@ -558,6 +565,7 @@ impl Server {
             "zwp_idle_inhibit_manager_v1" => Kind::IdleManager,
             "zwp_pointer_constraints_v1" => Kind::Constraints,
             "zwp_relative_pointer_manager_v1" => Kind::RelativeManager,
+            "wl_data_device_manager" => Kind::DataManager,
             "zwp_linux_dmabuf_v1" => {
                 // (from version 4 on it asks for them, below)
                 for (f, m) in self.card_formats().into_iter().filter(|_| version < 4) {
@@ -842,6 +850,7 @@ impl Server {
             (Kind::RelativeManager, 1) => {
                 self.kinds.insert(a.u(0), Kind::Relative);
             }
+            (Kind::DataManager | Kind::DataDevice | Kind::DataSource | Kind::DataOffer, _) => self.clipboard_request(id, kind, op, a)?,
             (Kind::Dmabuf, 1) => {
                 self.kinds.insert(a.u(0), Kind::Params);
                 self.params.insert(a.u(0), Params::default());
@@ -1552,6 +1561,8 @@ impl Server {
                     w.dirty = true;
                 }
             }
+            Event::SelectionNotify(_) | Event::SelectionRequest(_) | Event::SelectionClear(_) => self.clipboard_event(e)?,
+            Event::PropertyNotify(p) if p.atom == self.atoms.POGUE_CLIPBOARD => self.clipboard_event(e)?,
             Event::PropertyNotify(p) if p.atom == self.atoms._NET_WM_STATE && self.managed => {
                 let Some(i) = self.wins.iter().position(|w| w.id == p.window) else { return Ok(()) };
                 let Ok(state) = self.x.get_property(false, p.window, p.atom, AtomEnum::ATOM, 0, 64)?.reply() else { return Ok(()) };
@@ -1629,6 +1640,7 @@ impl Server {
     fn after_events(&mut self) -> Result<()> {
         self.refresh_keymap()?;
         self.recentre()?;
+        self.look_at_clipboard()?;
         for i in 0..self.wins.len() {
             let w = &mut self.wins[i];
             if !w.mapped || w.closed.is_some() {

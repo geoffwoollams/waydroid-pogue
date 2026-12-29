@@ -37,9 +37,10 @@ mod watcher;
 mod window;
 mod wire;
 mod x11;
+mod x11_clipboard;
 mod x11_input;
 
-use access::Settings;
+use access::{Private, Settings};
 use anyhow::{bail, Context, Result};
 use container::Network;
 use paths::{Paths, Session};
@@ -69,13 +70,18 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
-  packages [--json]         a table of what is installed: names, packages, internet access, sizes, and
-                            how much of that is cache. Android isn't started
+  packages [--json]         a table of what is installed: names, packages, internet access, whether it may use
+                            the microphone and the clipboard, sizes, and how much of that is cache. Android isn't started
   list                      installed packages, asked of Android (JSON)
   disablenet [package]      no internet for games, or for one game: it then has no network at all. Kept until changed
   enablenet [package]       the internet for games again, or for one game. A game's own setting counts for more than
                             the one for all, and --no-network or --local-network for more than both
   defaultnet <package>      take a game's own setting away again
+  enablemic <package>       let a game listen to the microphone. Without this it hears only silence
+  disablemic <package>      no longer
+  enableclipboard <package> let a game see what you copy elsewhere, and copy something itself. Without this it can do neither
+  disableclipboard <package>
+                            no longer
   clearcache [package]      delete what a game, or every game, only keeps to be faster. Saves stay
   cleardata <package> [--yes]
                             delete a game's saves and settings, as if it had just been installed. Asks first, unless --yes
@@ -274,6 +280,7 @@ fn run(args: &[String]) -> Result<i32> {
             let package = backup::package(file)?;
             let a = start(&session, &paths, None, Asked::default())?;
             a.install_backup(file)?;
+            access::guard(&a, &paths, &[&package])?;
             a.force_stop(&package)?;
             backup::put_back(&session, &paths, &package, file)?;
             let mut apps = a.refresh_apps()?;
@@ -306,8 +313,7 @@ fn run(args: &[String]) -> Result<i32> {
             a.uninstall(&session, args.get(1).context("uninstall which package?")?)?;
             // (its user id can be another app's next)
             let mut access = Settings::load(&paths)?;
-            if access.own(&args[1]).is_some() {
-                access.set(Some(&args[1]), None);
+            if access.forget(&args[1]) {
                 access.save(&paths)?;
             }
             access::asked(&paths, Some(&args[1]), false)?;
@@ -348,6 +354,14 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "disablenet" | "enablenet" | "defaultnet" => {
             internet(&paths, cmd, &args[1..])?;
+            Ok(0)
+        }
+        "enablemic" | "disablemic" => {
+            private(&paths, cmd, Private::Microphone, "microphone", &args[1..])?;
+            Ok(0)
+        }
+        "enableclipboard" | "disableclipboard" => {
+            private(&paths, cmd, Private::Clipboard, "clipboard", &args[1..])?;
             Ok(0)
         }
         "shortcut" => {
@@ -432,6 +446,25 @@ fn internet(paths: &Paths, cmd: &str, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `enablemic`, `disablemic`, `enableclipboard` and `disableclipboard`.
+fn private(paths: &Paths, cmd: &str, what: Private, name: &str, args: &[String]) -> Result<()> {
+    let [package] = args else { bail!("{cmd} which package? `packages` lists them") };
+    android::check_package_name(package)?;
+    if !packages::installed(paths)?.iter().any(|i| i == package) {
+        bail!("{package} is not installed: `packages` lists what is");
+    }
+    let on = cmd.starts_with("enable");
+    let mut access = Settings::load(paths)?;
+    access.allow(what, package, on);
+    access.save(paths)?;
+    // (otherwise when it is started)
+    if container::running(paths).is_some() {
+        access::guard(&android::Android::attach(paths)?, paths, &[package])?;
+    }
+    container::log::info(&format!("{package}: {name} {}", if on { "enabled" } else { "disabled" }));
+    Ok(())
+}
+
 /// Installs the files and returns the games that were in them.
 fn install(session: &Session, paths: &Paths, files: &[String], older: bool, network: Option<Wanted>) -> Result<Vec<android::App>> {
     let a = start(session, paths, network, Asked::default())?;
@@ -444,6 +477,9 @@ fn install(session: &Session, paths: &Paths, files: &[String], older: bool, netw
     }
     let mut apps = a.refresh_apps()?;
     apps.retain(|a| a.updated >= since);
+    // (the updated ones too: an update can ask for more than the game did before)
+    access::guard_others(&a, paths)?;
+    access::guard(&a, paths, &apps.iter().map(|a| &a.package).collect::<Vec<_>>())?;
     if apps.is_empty() {
         bail!("installed, but there is nothing in it to play");
     }
@@ -460,6 +496,7 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         let a = start(session, paths, Some(Wanted { network, asked: asked.is_some() }), show)?;
         access::asked(paths, Some(pkg), asked.is_some())?;
         access::apply(paths)?;
+        access::guard(&a, paths, &[pkg])?;
         show.note(paths);
         ending::listen();
         let since = a.launch(pkg)?;
@@ -525,6 +562,9 @@ fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked) 
         let t = a.wait_boot(Duration::from_secs(90))?;
         if !paths.settled().exists() {
             a.settle()?;
+        }
+        if !was {
+            access::guard_others(&a, paths)?;
         }
         Ok::<_, anyhow::Error>((a, t))
     };

@@ -1,15 +1,21 @@
-//! Which games may use the internet: a setting for all of them, and one of its own for each game that has it.
+//! What games may use: the internet, the microphone and the player's clipboard.
+//!
+//! The internet: a setting for all of them, and one of its own for each game that has it.
 //!
 //! A game that may not is started in an Android without a network. Where Android has one, for others' sake or because it was
 //! running, Linux finds no way out for the programs of that game: rules for its user id, before those of Android's netd.
 //! (Android's own way is BPF, which only the host's root may load: watcher.rs.)
+//!
+//! The microphone and the clipboard: only for games that were allowed them. Games get every permission they ask for when they
+//! are installed, since nobody can be asked later, so Android is told that this one doesn't count: the game hears silence,
+//! and finds nothing in the clipboard. What the player copies doesn't get as far as Android either (bar.rs).
 
 use crate::android::Android;
 use crate::container::{self, Network, State};
 use crate::paths::Paths;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// In State::asked: all games that aren't kept from the internet by name.
@@ -26,11 +32,22 @@ pub struct Settings {
     /// For every game without a setting of its own.
     enabled: bool,
     packages: BTreeMap<String, bool>,
+    /// The games that may listen
+    microphone: BTreeSet<String>,
+    /// The games that may see what the player copies, and copy something themselves
+    clipboard: BTreeSet<String>,
+}
+
+/// What no game may use unless it was allowed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Private {
+    Microphone,
+    Clipboard,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, packages: BTreeMap::new() }
+        Settings { enabled: true, packages: BTreeMap::new(), microphone: BTreeSet::new(), clipboard: BTreeSet::new() }
     }
 }
 
@@ -58,9 +75,34 @@ impl Settings {
         }
     }
 
+    pub fn may(&self, what: Private, package: &str) -> bool {
+        match what {
+            Private::Microphone => self.microphone.contains(package),
+            Private::Clipboard => self.clipboard.contains(package),
+        }
+    }
+
+    pub fn allow(&mut self, what: Private, package: &str, on: bool) {
+        let games = match what {
+            Private::Microphone => &mut self.microphone,
+            Private::Clipboard => &mut self.clipboard,
+        };
+        if on {
+            games.insert(package.into());
+        } else {
+            games.remove(package);
+        }
+    }
+
+    /// Forgets a game's own settings. False: it had none.
+    pub fn forget(&mut self, package: &str) -> bool {
+        let net = self.packages.remove(package).is_some();
+        net | self.microphone.remove(package) | self.clipboard.remove(package)
+    }
+
     /// Forgets the games' own settings.
     pub fn forget_games(&mut self) {
-        self.packages.clear();
+        *self = Settings { enabled: self.enabled, ..Settings::default() };
     }
 
     pub fn allows(&self, package: &str) -> bool {
@@ -183,6 +225,41 @@ pub fn apply(paths: &Paths) -> Result<()> {
     Ok(())
 }
 
+/// Has Android keep the microphone and the clipboard from these games, or let them have it. (Android remembers it.)
+pub fn guard<S: AsRef<str>>(android: &Android, paths: &Paths, packages: &[S]) -> Result<()> {
+    if packages.is_empty() {
+        return Ok(());
+    }
+    let settings = Settings::load(paths)?;
+    let mut script = String::from(GUARD);
+    for p in packages.iter().map(AsRef::as_ref) {
+        crate::android::check_package_name(p)?;
+        let word = |what, yes, no| if settings.may(what, p) { yes } else { no };
+        script += &format!("mic {p} {}; clip {p} {}; ", word(Private::Microphone, "clear", "set"), word(Private::Clipboard, "allow", "ignore"));
+    }
+    android.sh(&format!("{script}cmd appops write-settings >/dev/null")).context("keeping the microphone and the clipboard from games").map(drop)
+}
+
+/// The same for all games that Android hasn't been told of: those installed by an older version.
+pub fn guard_others(android: &Android, paths: &Paths) -> Result<()> {
+    let done = android.sh("cmd appops query-op READ_CLIPBOARD ignore")?;
+    let mut games = crate::packages::installed(paths)?;
+    games.retain(|p| !done.lines().any(|l| l.trim() == p));
+    guard(android, paths, &games)
+}
+
+/// The flag has Android take the permission for refused where it counts, while the game goes on believing that it has it: so
+/// it doesn't ask. An app operation of the game's own ("appops set") does nothing for the microphone. It takes Android a
+/// moment to act on the flag. (Games that never ask for the microphone have nothing to wait for.)
+const GUARD: &str = "\
+    mic() { \
+      cmd package $2-permission-flags $1 android.permission.RECORD_AUDIO revoked-compat || exit 1; \
+      [ $2 = set ] && dumpsys package $1 | grep -q 'android.permission.RECORD_AUDIO: granted=true' || return 0; \
+      n=0; until cmd appops get $1 RECORD_AUDIO | grep -q '^Uid mode: RECORD_AUDIO: ignore'; do \
+        n=$((n+1)); [ $n -gt 100 ] && echo \"$1 can still listen\" >&2 && exit 1; sleep 0.02; done; \
+    }; \
+    clip() { cmd appops set $1 READ_CLIPBOARD $2 && cmd appops set $1 WRITE_CLIPBOARD $2 || exit 1; }; ";
+
 /// The new rules are there before the old ones go, so that nothing gets out in between.
 fn script(blocked: &[(u32, u32)]) -> String {
     let add = |pref: u32| -> String { blocked.iter().map(|(a, b)| format!("$ip rule add pref {pref} uidrange {a}-{b} unreachable || exit 1; ")).collect() };
@@ -232,6 +309,21 @@ mod tests {
     }
 
     #[test]
+    fn private_things_are_asked_for() {
+        let mut s = Settings::default();
+        assert!(!s.may(Private::Microphone, "a.a") && !s.may(Private::Clipboard, "a.a"));
+        s.allow(Private::Microphone, "a.a", true);
+        assert!(s.may(Private::Microphone, "a.a") && !s.may(Private::Clipboard, "a.a") && !s.may(Private::Microphone, "b.b"));
+        s.allow(Private::Clipboard, "a.a", true);
+        s.allow(Private::Microphone, "a.a", false);
+        assert!(!s.may(Private::Microphone, "a.a") && s.may(Private::Clipboard, "a.a"));
+        assert!(s.forget("a.a") && !s.forget("a.a") && s == Settings::default());
+        // (a file from before there was such a thing)
+        let old: Settings = serde_json::from_str(r#"{"enabled":false,"packages":{"a.a":true}}"#).unwrap();
+        assert!(!old.may(Private::Microphone, "a.a") && !old.enabled() && old.allows("a.a"));
+    }
+
+    #[test]
     fn settings_are_kept() {
         let dir = crate::sys::test_dir("access");
         let paths = Paths { root: dir.join("root"), run: dir.join("run") };
@@ -239,6 +331,7 @@ mod tests {
         let mut s = Settings::default();
         s.set(None, Some(false));
         s.set(Some("a.b"), Some(true));
+        s.allow(Private::Clipboard, "a.b", true);
         s.save(&paths).unwrap();
         assert_eq!(Settings::load(&paths).unwrap(), s);
         // (not taken for "everything is allowed")

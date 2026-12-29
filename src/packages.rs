@@ -1,7 +1,7 @@
 //! `packages`: what is installed, with its name, internet access and size; `clearcache` and `cleardata`. Android isn't
 //! started for them.
 
-use crate::access::Settings;
+use crate::access::{Private, Settings};
 use crate::android::{check_package_name, known_apps, Android};
 use crate::paths::{Paths, Session};
 use crate::{apk, container, userns};
@@ -28,6 +28,8 @@ pub struct Package {
     internet: &'static str,
     /// What it comes to.
     internet_allowed: bool,
+    microphone: bool,
+    clipboard: bool,
     /// On the disk, saves and all, in bytes
     size: u64,
     /// How much of that is cache
@@ -87,6 +89,8 @@ pub fn all(session: &Session, paths: &Paths) -> Result<Vec<Package>> {
                 None => "default",
             },
             internet_allowed: settings.allows(&p),
+            microphone: settings.may(Private::Microphone, &p),
+            clipboard: settings.may(Private::Clipboard, &p),
             size: sizes.get(&p).map_or(0, |s| s.all),
             cache: sizes.get(&p).map_or(0, |s| s.cache),
             package: p,
@@ -234,17 +238,20 @@ fn size(path: &Path) -> u64 {
 pub fn table(packages: &[Package], enabled: bool) -> String {
     let word = |on: bool| if on { "enabled" } else { "disabled" };
     let default = format!("default ({})", word(enabled));
-    let mut rows = vec![["NAME", "PACKAGE", "INTERNET", "SIZE", "CACHE"].map(String::from)];
+    let mut rows = vec![["NAME", "PACKAGE", "INTERNET", "MIC", "CLIPBOARD", "SIZE", "CACHE"].map(String::from)];
     rows.extend(packages.iter().map(|p| {
         let internet = if p.internet == "default" { &default } else { p.internet };
         // (a game chooses its own name: nothing in it is for the terminal)
-        [p.label.chars().filter(|c| !c.is_control()).collect(), p.package.clone(), internet.into(), human(p.size), human(p.cache)]
+        let name = p.label.chars().filter(|c| !c.is_control()).collect();
+        [name, p.package.clone(), internet.into(), word(p.microphone).into(), word(p.clipboard).into(), human(p.size), human(p.cache)]
     }));
     let width = |n: usize| rows.iter().map(|r| r[n].chars().count()).max().unwrap_or(0);
-    let w = [width(0), width(1), width(2), width(3), width(4)];
+    let w: [usize; 7] = std::array::from_fn(width);
     let mut out = String::new();
-    for [name, package, internet, size, cache] in &rows {
-        out += &format!("{name:<0$}  {package:<1$}  {internet:<2$}  {size:>3$}  {cache:>4$}\n", w[0], w[1], w[2], w[3], w[4]);
+    for r in &rows {
+        // (sizes to the right)
+        let cells = r.iter().zip(w).enumerate().map(|(n, (cell, w))| if n < 5 { format!("{cell:<w$}") } else { format!("{cell:>w$}") });
+        out += &(cells.collect::<Vec<_>>().join("  ") + "\n");
     }
     out
 }
@@ -264,12 +271,13 @@ mod tests {
     #[test]
     fn a_table() {
         let one = |label: &str, internet, size| Package {
-            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, size, cache: size / 2,
+            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, microphone: size > 1_000_000,
+            clipboard: false, size, cache: size / 2,
         };
         let t = table(&[one("Kōwhai\x1b[2J", "default", 1_240_000_000), one("B", "disabled", 90_000)], true);
-        assert_eq!(t, "NAME       PACKAGE  INTERNET             SIZE   CACHE\n\
-                       Kōwhai[2J  a.b      default (enabled)  1.2 GB  620 MB\n\
-                       B          a.b      disabled           0.1 MB  0.0 MB\n");
+        assert_eq!(t, "NAME       PACKAGE  INTERNET           MIC       CLIPBOARD    SIZE   CACHE\n\
+                       Kōwhai[2J  a.b      default (enabled)  enabled   disabled   1.2 GB  620 MB\n\
+                       B          a.b      disabled           disabled  disabled   0.1 MB  0.0 MB\n");
         assert_eq!((human(9_900_000), human(45_600_000)), ("9.9 MB".into(), "46 MB".into()));
     }
 

@@ -57,7 +57,7 @@ pub struct Input {
     at: Option<(Window, (i32, i32))>,
     buttons: HashSet<u32>,
     /// The surface with the keyboard, or 0.
-    focus: u32,
+    pub focus: u32,
     modifiers: [u32; 4],
     keymap: String,
     keymap_old: bool,

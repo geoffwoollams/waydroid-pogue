@@ -10,6 +10,7 @@
 //! What is changed on the way: the size the desktop asks for (less the bar), the window's outline
 //! (plus the bar), its app id, and input meant for the bar or the menu.
 
+use crate::access::{Private, Settings};
 use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
@@ -393,6 +394,8 @@ enum Kind {
     Toplevel { xdg: u32 },
     DataManager,
     DataDevice,
+    /// What the player copied, where the game may know of it.
+    Offer,
     /// Something offered to the game that it isn't told of.
     Hidden,
     TabletManager,
@@ -439,6 +442,7 @@ impl Sheet {
 }
 
 struct Bar {
+    package: String,
     menu: Option<Menu>,
     sheets: Vec<Sheet>,
     toplevel: u32,
@@ -560,6 +564,8 @@ struct Conn {
     swipes: HashSet<(u32, i32)>,
     /// Pens over the bar.
     elsewhere: HashSet<u32>,
+    /// What the player copied last, before the game is told: its device and its offer.
+    copied: Option<(u32, u32)>,
     screen: (i32, i32),
     screen_known: bool,
 }
@@ -587,6 +593,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
                 bar_touch: HashMap::new(),
                 swipes: HashSet::new(),
                 elsewhere: HashSet::new(),
+                copied: None,
                 screen: (1280, 720),
                 screen_known: false,
             }),
@@ -662,6 +669,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
             conn.tick(&mut to_server);
             conn.note_front();
             conn.run_menus(&mut to_client, &mut to_server);
+            conn.tell_copied(&mut to_client);
             if asked.is_some_and(|t| t.elapsed() >= QUIET) {
                 asked = None;
                 let id = conn.id();
@@ -785,6 +793,8 @@ impl Conn {
             (Some(Kind::DataManager), 1) => {
                 self.kinds.insert(a.u(0), Kind::DataDevice);
             }
+            // Dragging something out, and copying
+            (Some(Kind::DataDevice), 0 | 1) if !self.clipboard() => return,
             (Some(Kind::TabletManager), 0) => {
                 self.kinds.insert(a.u(0), Kind::TabletSeat);
             }
@@ -885,6 +895,7 @@ impl Conn {
         put(out, toplevel, if show.windowed { 12 } else { 11 }, if show.windowed { &[] } else { &[0] });
         let start = Mode { fullscreen: !show.windowed, maximized: false, active: true };
         self.bars.push(Bar {
+            package: package.into(),
             toplevel,
             xdg,
             parent,
@@ -1014,12 +1025,21 @@ impl Conn {
                 Kind::TabletSeat => {
                     self.kinds.remove(&a.u(0));
                 }
-                // What the player copies or drags elsewhere is none of the game's business: it could
-                // be a password. (A game may still copy something for the player.)
+                // What the player copies elsewhere is none of the game's business, unless it was allowed: it could
+                // be a password. What is dragged never is.
                 Kind::DataDevice => {
-                    if op == 0 {
-                        self.kinds.insert(a.u(0), Kind::Hidden);
-                        put(out, a.u(0), 2, &[]);
+                    match op {
+                        // (Before there is a game, it is only kept back: some desktops tell of it just once.)
+                        0 if self.bars.is_empty() || self.clipboard() => {
+                            self.kinds.insert(a.u(0), Kind::Offer);
+                            put_bytes(client, id, op, args);
+                        }
+                        0 => {
+                            self.kinds.insert(a.u(0), Kind::Hidden);
+                            put(out, a.u(0), 2, &[]);
+                        }
+                        5 if a.u(0) == 0 || self.kinds.get(&a.u(0)) == Some(&Kind::Offer) => self.copied = Some((id, a.u(0))),
+                        _ => {}
                     }
                     return;
                 }
@@ -1470,6 +1490,20 @@ impl Conn {
         if now != self.in_front {
             self.in_front = now;
             self.setup.front.say(now);
+        }
+    }
+
+    /// Whether the game may use the player's clipboard (access.rs).
+    fn clipboard(&self) -> bool {
+        !self.bars.is_empty() && Settings::load(&self.setup.paths).is_ok_and(|s| self.bars.iter().all(|b| s.may(Private::Clipboard, &b.package)))
+    }
+
+    /// The game hears of what was copied once it is there, if it may.
+    fn tell_copied(&mut self, to_client: &mut Vec<u8>) {
+        if self.copied.is_some() && self.clipboard() {
+            if let Some((device, offer)) = self.copied.take() {
+                put(to_client, device, 5, &[offer]);
+            }
         }
     }
 

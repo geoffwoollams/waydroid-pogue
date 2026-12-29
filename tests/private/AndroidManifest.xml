@@ -1,0 +1,14 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="io.pogue.PACKAGE"
+    android:versionCode="1" android:versionName="1">
+  <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="TARGET"/>
+  <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+  <application android:label="Private Test" android:resizeableActivity="true">
+    <activity android:name="io.pogue.privatetest.MainActivity" android:exported="true"
+        android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <category android:name="android.intent.category.LAUNCHER"/>
+      </intent-filter>
+    </activity>
+  </application>
+</manifest>
