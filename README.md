@@ -54,7 +54,8 @@ the same for what `--internet-only` is. A game's own setting counts for more tha
 `defaultnet` with its name takes that setting away again. The options above count for more than these settings.
 
 A game kept from the internet has no network at all, and Android downloads nothing for it. While a game is kept from it, video streams by RTSP
-don't work in the others either. While a game may use only the internet, Android's download service gets nothing from your network for the others.
+and Android's IPsec sockets don't work in the others either. While a game may use only the internet, Android's download service gets nothing from
+your network for the others.
 Keeping single games from the network takes Linux's packet filter, nf_tables, which nearly every distribution has.
 
 **The microphone and the clipboard are off.** A game hears only silence, and can't see what you copied elsewhere or copy anything itself, until you
