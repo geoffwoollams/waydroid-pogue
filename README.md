@@ -64,7 +64,8 @@ allow it by name: `waydroid-pogue enablemic` and `enableclipboard`. `disablemic`
 for it, and the others are scaled, with black bars where the shapes differ.
 
 **Controllers work** in games that support them, also when plugged in while playing. With `--menu`, a menu (pause, volume, screenshot, quit) opens
-with View+B on a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
+with View+B on a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller. While Steam isn't
+running, a short press of the Xbox or PS button opens and closes it too.
 
 **A controller plays one game at a time:** the one used last, also while another program's window is in front. To play with two people, give each
 game a controller of its own. `waydroid-pogue controllers` lists those that are plugged in with their ids, and `--controller` with one of them, for

@@ -10,8 +10,9 @@ keyboard, mouse and touch, in 21 languages.
 
 ![The menu over the demo](.github/menu.png)
 
-- **The menu** opens with View+B (Create+Circle, Minus+A) or Shift+Esc: resume, save and load states, volume, screenshot,
-  pause, quit, and items of the host's own such as changing discs. While it is open no input reaches the game.
+- **The menu** opens with View+B (Create+Circle, Minus+A), Shift+Esc, or a short press of the Xbox or PS button while Steam
+  isn't running: resume, save and load states, volume, screenshot, pause, quit, and items of the host's own such as changing
+  discs. While it is open no input reaches the game.
 - **The title bar** has the game's name and picture, and buttons for the menu, minimise, full screen and close. It is above
   the picture in a window, and slides down in full screen when the pointer is at the top or on a swipe down from there. In
   Steam's game mode it is left out.
@@ -32,6 +33,7 @@ These variables change it:
 | `POGUE_OVERLAY_COLOR` | the accent, `#4aa3ff` |
 | `POGUE_OVERLAY_GAMERTAG`, `POGUE_OVERLAY_GAMERPIC` | the player's name and picture |
 | `POGUE_OVERLAY_LANGUAGE` | `en`, `mi`, `zh-CN`, `zh-TW`, `fr`, `ru`, `es`, `pt-BR`, `de`, `ja`, `ko`, `it`, `pl`, `uk`, `tr`, `hi`, `id`, `vi`, `th`, `ar` or `en-x-pirate`; else the desktop's |
+| `POGUE_OVERLAY_HOME_WITH_STEAM` | `1`: the Xbox or PS button opens the menu also while Steam runs |
 | `POGUE_CONTROLLERS` | `1`: the launcher shares controllers with the games as they do among themselves, so a game may listen while it isn't in front |
 | `POGUE_START` | a name for this start of the game, a new one each time, for games that are many programs |
 | `POGUE_OVERLAY_PAUSE` | `0`: opening the menu doesn't pause the game (the player can change it) |

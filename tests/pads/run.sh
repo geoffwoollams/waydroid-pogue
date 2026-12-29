@@ -17,7 +17,7 @@ export POGUE_OVERLAY_PAUSE=0 # a paused game says nothing: only at the end
 in_home() { local home=$1; shift; WAYDROID_POGUE_HOME=$folder/$home "$bin" "$@" < /dev/null; }
 over() {
   # (it has the end that is written to, too: it wouldn't hear that this is over)
-  kill ${controller:-} ${second:-} ${xbox:-} 2> /dev/null
+  kill ${controller:-} ${second:-} ${xbox:-} ${steam:-} 2> /dev/null
   for h in one two; do in_home $h stop --now; in_home $h purge; done > /dev/null 2>&1
   if grep -qF " $folder" /proc/mounts; then echo "something is still mounted in $folder" >&2; else rm -rf "$folder"; fi
 }
@@ -88,6 +88,19 @@ pad "down b" "up b"; sleep 1 # closes the menu
 heard one > /dev/null
 pad "down a" "up a"
 is "back in front, its menu closes by it and the game goes on" "$(heard one)" "down BUTTON_A [BUTTON_A] 0 1|up BUTTON_A [] 0 1"
+
+# the Xbox or PS button, without Steam and with a made-up one. (An open menu keeps A from the game, and is closed by it: Resume.)
+menu() { heard one > /dev/null; pad "down a" "up a"; [ -z "$(heard one)" ] && echo open || echo closed; }
+pad "down xbox" "up xbox"; is "the Xbox button opens the menu" "$(menu)" open
+pad "down xbox" "up xbox"; sleep 0.5; pad "down xbox" "up xbox"; is "and closes it" "$(menu)" closed
+pad "down xbox"; sleep 1; pad "up xbox"; is "not when it is held for long" "$(menu)" closed
+pad "down xbox" "down b" "up b" "up xbox"; is "nor with another button" "$(menu)" closed
+printf '#!/usr/bin/python3\nimport time\ntime.sleep(600)\n' > "$folder/steam"; chmod +x "$folder/steam"; "$folder/steam" & steam=$!; sleep 0.5
+is "the made-up Steam runs" "$(cat /proc/$steam/comm)" steam
+pad "down xbox" "up xbox"; is "nor while Steam runs" "$(menu)" closed
+pad "down view" "down b" "up b" "up view"; pad "down xbox" "up xbox"; is "nor does it close the menu then" "$(menu)" open
+kill $steam; wait $steam 2> /dev/null; steam=
+pad "down xbox" "up xbox"; is "it opens it again when Steam has ended" "$(menu)" open
 
 front two
 heard two > /dev/null

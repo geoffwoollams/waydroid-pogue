@@ -1636,7 +1636,12 @@ impl Conn {
             }
             for (id, now) in &pads {
                 match now {
-                    Now::Held(buttons, x, y) if has_pads => drop(m.overlay.pad(*id, *buttons, *x, *y)),
+                    Now::Held(buttons, x, y, menu) if has_pads => {
+                        m.overlay.pad(*id, *buttons, *x, *y);
+                        if *menu {
+                            if m.overlay.has_input() { m.overlay.close() } else { m.overlay.open() }
+                        }
+                    }
                     Now::Unplugged => m.overlay.pad_removed(*id),
                     _ => m.overlay.pad_elsewhere(*id),
                 }

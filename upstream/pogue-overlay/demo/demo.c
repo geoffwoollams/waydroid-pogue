@@ -251,6 +251,7 @@ static void script_line(char *line)
         SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTX, x);
         SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFTY, y);
     }
+    else if (sscanf(line, "trigger %d", &x) == 1) SDL_SetJoystickVirtualAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, x);
     else if (sscanf(line, "mouse %d %d", &x, &y) == 2) push_mouse(SDL_EVENT_MOUSE_MOTION, 0, x, y);
     else if (sscanf(line, "button %d %255s", &x, a) == 2)
         push_mouse(strcmp(a, "down") ? SDL_EVENT_MOUSE_BUTTON_UP : SDL_EVENT_MOUSE_BUTTON_DOWN, x, 0, 0);

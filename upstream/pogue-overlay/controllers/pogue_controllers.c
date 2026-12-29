@@ -35,6 +35,12 @@
 #ifndef POGUE_CONTROLLERS_SYS
 #define POGUE_CONTROLLERS_SYS "/sys"
 #endif
+#ifndef POGUE_CONTROLLERS_PROC
+#define POGUE_CONTROLLERS_PROC "/proc"
+#endif
+#ifndef POGUE_CONTROLLERS_ALL
+#define POGUE_CONTROLLERS_ALL 0xEFFFFFFCu   /* the number of the namespace that sees every process (Linux's PROC_PID_INIT_INO) */
+#endif
 
 #define MOST 32                    /* controllers */
 #define KEY 512
@@ -43,6 +49,8 @@
 #define UNSURE_FOR 1000            /* ms that a program has to say that a controller is one it was given */
 #define LET_GO 100                 /* ms in which the lock of a program that ended is gone: Linux tells of the file first */
 #define LOOK_EVERY 2000            /* ms, where Linux doesn't tell of changes */
+#define HOME_SHORT 700             /* ms that a press of the Xbox or PS button may last */
+#define HOME_NEW 500               /* ms in which one may still be what switched the controller on */
 
 /* What the system says of a controller, without opening it */
 typedef struct Device {
@@ -986,4 +994,68 @@ bool pogue_controllers_changed(PogueControllers *c)
     set_timer(c);
     pthread_mutex_unlock(&c->lock);
     return any;
+}
+
+/* ---- the Xbox or PS button */
+
+/* Whether Steam runs, or may. Its own steam.pid isn't asked: that stays when Steam is ended, and names another program later. From
+ * outside, the processes of its Flatpak and its Snap are seen as any others are. One that is called steam.exe is a Windows game's */
+static bool steam_runs(void)
+{
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    char path[PATH_MAX], text[64];
+    struct dirent *e;
+    struct stat info;
+    bool runs = false;
+    ssize_t length;
+    DIR *all;
+
+    if (desktop && strcasestr(desktop, "gamescope")) return true;   /* SteamOS's gaming mode is Steam */
+    /* a program in a namespace of its own, or with another's /proc, doesn't see them all */
+    if (!print(path, sizeof(path), "%s/self/ns/pid", POGUE_CONTROLLERS_PROC) || stat(path, &info) || info.st_ino != POGUE_CONTROLLERS_ALL) return true;
+    if (!print(path, sizeof(path), "%s/self", POGUE_CONTROLLERS_PROC) || (length = readlink(path, text, sizeof(text) - 1)) <= 0) return true;
+    text[length] = 0;
+    if (atoi(text) != (int)getpid() || !(all = opendir(POGUE_CONTROLLERS_PROC))) return true;
+    while (!runs && (errno = 0, e = readdir(all)))
+    {
+        if (!isdigit((unsigned char)*e->d_name) || !print(path, sizeof(path), "%s/%s", POGUE_CONTROLLERS_PROC, e->d_name)) continue;
+        errno = 0;
+        line_of(path, "comm", "", text, sizeof(text));
+        if (strcmp(text, "steam"))
+        {
+            /* (one that may not be read, and hasn't just ended, can be Steam) */
+            runs = !*text && errno && errno != ENOENT && errno != ESRCH;
+            continue;
+        }
+        line_of(path, "status", "Uid:", text, sizeof(text));
+        if (*text && strtoul(text, NULL, 10) != getuid()) continue;   /* another player's, who is signed in too */
+        /* one that ended and that nobody has asked about yet is still there */
+        line_of(path, "status", "State:", text, sizeof(text));
+        runs = !strpbrk(text, "ZX");
+    }
+    runs |= !e && errno;
+    closedir(all);
+    return runs;
+}
+
+bool pogue_controllers_home(PogueControllersHome *home, bool down, bool others, uint64_t milliseconds)
+{
+    const char *with_steam;
+    bool was = home->down;
+
+    if (!home->there)
+    {
+        home->there = true;
+        home->arrived = milliseconds;
+    }
+    home->down = down;
+    if (down && !was)
+    {
+        home->pressed = milliseconds;
+        home->alone = milliseconds >= home->arrived + HOME_NEW;
+    }
+    if (others) home->alone = false;
+    if (down || !was || !home->alone || milliseconds - home->pressed > HOME_SHORT) return false;
+    with_steam = getenv("POGUE_OVERLAY_HOME_WITH_STEAM");
+    return (with_steam && *with_steam && strcmp(with_steam, "0")) || !steam_runs();
 }

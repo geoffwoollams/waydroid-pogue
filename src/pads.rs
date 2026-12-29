@@ -4,6 +4,7 @@
 use crate::container::log;
 use crate::controllers::Whose;
 use crate::notify::Files;
+use pogue_controllers::Home;
 use pogue_overlay::overlay::pad;
 use std::collections::HashMap;
 use std::fs::File;
@@ -24,6 +25,10 @@ const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const KEY_A: u16 = 30;
 const BTN_SOUTH: u16 = 0x130;
+/// The Xbox or PS button
+const BTN_MODE: u16 = 0x13c;
+/// The first button of any controller's, and the last key there is
+const BUTTONS: std::ops::Range<u16> = 0x120..0x300;
 const KEYS: [(u16, u32); 9] = [
     (BTN_SOUTH, pad::A),
     (0x131, pad::B),
@@ -33,10 +38,11 @@ const KEYS: [(u16, u32); 9] = [
     (0x221, pad::DOWN),
     (0x222, pad::LEFT),
     (0x223, pad::RIGHT),
-    (0x13c, 1 << 5), // the maker's button
+    (BTN_MODE, 1 << 5),
 ];
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
+const TRIGGERS: [u16; 2] = [2, 5];
 const ABS_HAT0X: u16 = 0x10;
 const ABS_HAT0Y: u16 = 0x11;
 
@@ -46,6 +52,8 @@ const fn read_ioctl(number: libc::c_ulong, size: usize) -> libc::c_ulong {
 
 /// _IOW('E', 0x90, int)
 const EVIOCGRAB: libc::c_ulong = 0x4004_4590;
+/// _IOW('E', 0xa0, int)
+const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
 
 #[derive(Default)]
 struct State {
@@ -54,6 +62,11 @@ struct State {
     y: i32,
     /// Lowest and highest of each direction of the stick.
     range: [(i32, i32); 2],
+    /// Every button that is down but the Xbox or PS button, from BUTTONS' first.
+    others: [u64; 8],
+    /// The same of the triggers, and whether each is pulled.
+    triggers: [(i32, i32); 2],
+    pulled: [bool; 2],
 }
 
 impl State {
@@ -64,6 +77,11 @@ impl State {
         };
         match (kind, code) {
             (EV_KEY, _) => {
+                if BUTTONS.contains(&code) && code != BTN_MODE {
+                    let at = code - BUTTONS.start;
+                    let (word, bit) = (&mut self.others[at as usize / 64], 1 << (at % 64));
+                    *word = if value != 0 { *word | bit } else { *word & !bit };
+                }
                 if let Some((_, bit)) = KEYS.iter().find(|k| k.0 == code) {
                     self.buttons = if value != 0 { self.buttons | bit } else { self.buttons & !bit };
                 }
@@ -75,15 +93,38 @@ impl State {
                 self.buttons &= !(less | more);
                 self.buttons |= if value < 0 { less } else if value > 0 { more } else { 0 };
             }
+            (EV_ABS, _) => {
+                if let Some(n) = TRIGGERS.iter().position(|t| *t == code) {
+                    let (low, high) = self.triggers[n];
+                    self.pulled[n] = high > low && !rests(value, low, high);
+                }
+            }
             _ => {}
         }
     }
+
+    /// Whether the Xbox or PS button is down, and whether anything else is. (The left stick doesn't count.)
+    fn home(&self) -> (bool, bool) {
+        let bit = |code| KEYS.iter().find(|k| k.0 == code).map_or(0, |k| k.1);
+        let hat = self.buttons & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+        (self.buttons & bit(BTN_MODE) != 0, hat != 0 || self.pulled.contains(&true) || self.others.iter().any(|w| *w != 0))
+    }
+}
+
+/// The time of Linux's that the events have too.
+fn milliseconds() -> u64 {
+    let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut t) };
+    t.tv_sec as u64 * 1000 + t.tv_nsec as u64 / 1_000_000
 }
 
 struct Device {
     file: File,
     id: u32,
     state: State,
+    home: Home,
+    /// Whether the menu is to open or close, which hasn't been told yet.
+    menu: bool,
     /// Whether it is this Android's. If not, nothing on it is held.
     ours: bool,
     /// Whether Android is kept from it.
@@ -91,8 +132,20 @@ struct Device {
 }
 
 impl Device {
-    fn change(&self) -> Change {
-        (self.id, if self.ours { Now::Held(self.state.buttons, self.state.x, self.state.y) } else { Now::Elsewhere })
+    fn new(file: File, id: u32, state: State) -> Device {
+        Device { file, id, state, home: Home::default(), menu: false, ours: false, held: false }
+    }
+
+    fn change(&mut self) -> Change {
+        let menu = std::mem::take(&mut self.menu);
+        (self.id, if self.ours { Now::Held(self.state.buttons, self.state.x, self.state.y, menu) } else { Now::Elsewhere })
+    }
+
+    /// It is as it is now, whatever was before.
+    fn anew(&mut self) {
+        (self.state, self.home, self.menu) = (now(&self.file), Home::default(), false);
+        let (down, others) = self.state.home();
+        self.home.changed(down, others, milliseconds());
     }
 
     /// Whether Linux had room for all that happened: if not, what is left of it is no use.
@@ -103,7 +156,14 @@ impl Device {
             if (kind, code) == (EV_SYN, SYN_DROPPED) {
                 return false;
             }
+            let before = self.state.home();
             self.state.event(kind, code, i32::from_ne_bytes(e[20..24].try_into().unwrap()));
+            let after = self.state.home();
+            if self.ours && (after != before || kind == EV_KEY) {
+                let long = |at: usize| i64::from_ne_bytes(e[at..at + 8].try_into().unwrap());
+                let menu = self.home.changed(after.0, after.1, (long(0) * 1000 + long(8) / 1000) as u64);
+                self.menu |= menu;
+            }
             // One by one, so that a short press isn't lost.
             if kind == EV_SYN && self.ours {
                 changes.push(self.change());
@@ -133,8 +193,8 @@ pub type Change = (u32, Now);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Now {
-    /// The buttons that are down, and where the left stick is.
-    Held(u32, i32, i32),
+    /// The buttons that are down, where the left stick is, and whether the menu is to open, or to close if it is open.
+    Held(u32, i32, i32, bool),
     /// Another program has it.
     Elsewhere,
     Unplugged,
@@ -212,7 +272,7 @@ impl Pads {
             }
             if lost {
                 // (the rest of them is older than this)
-                d.state = now(&d.file);
+                d.anew();
                 changes.push(d.change());
             }
             true
@@ -235,7 +295,7 @@ impl Pads {
             match open(&path) {
                 Some((file, state)) => {
                     self.next += 1;
-                    self.devices.insert(path, Device { file, id: self.next, state, ours: false, held: false });
+                    self.devices.insert(path, Device::new(file, self.next, state));
                 }
                 None => {
                     self.others.insert(path, since);
@@ -246,7 +306,8 @@ impl Pads {
         for (path, d) in &mut self.devices {
             let ours = self.whose.mine(path);
             if ours != d.ours {
-                (d.ours, d.state) = (ours, now(&d.file));
+                d.ours = ours;
+                d.anew();
                 changes.push(d.change());
             }
         }
@@ -394,6 +455,8 @@ fn open(path: &Path) -> Option<(File, State)> {
     if asked < 0 || !has(&keys, BTN_SOUTH) || has(&keys, KEY_A) {
         return None;
     }
+    // (what it did when, by a clock that isn't set)
+    unsafe { libc::ioctl(file.as_raw_fd(), EVIOCSCLOCKID, &libc::CLOCK_MONOTONIC) };
     let state = now(&file);
     Some((file, state))
 }
@@ -436,7 +499,13 @@ fn now(file: &File) -> State {
             state.event(EV_ABS, axis, at);
         }
     }
-    for (code, _) in KEYS {
+    for (n, axis) in TRIGGERS.into_iter().enumerate() {
+        if let Some((at, low, high)) = absolute(file, axis) {
+            state.triggers[n] = (low, high);
+            state.event(EV_ABS, axis, at);
+        }
+    }
+    for code in BUTTONS {
         if has(&held, code) {
             state.event(EV_KEY, code, 1);
         }
@@ -480,13 +549,29 @@ mod tests {
     fn after_events_were_lost_the_rest_is_not_used() {
         let event = |kind: u16, code: u16, value: i32| [&[0; 16][..], &kind.to_ne_bytes(), &code.to_ne_bytes(), &value.to_ne_bytes()].concat();
         let press = [event(EV_KEY, BTN_SOUTH, 1), event(EV_SYN, 0, 0)].concat();
-        let mut d = Device { file: File::open("/dev/null").unwrap(), id: 3, state: State::default(), ours: true, held: false };
+        let mut d = Device { ours: true, ..Device::new(File::open("/dev/null").unwrap(), 3, State::default()) };
         let mut changes = vec![];
         assert!(d.events(&press, &mut changes));
-        assert_eq!(changes, [(3, Now::Held(pad::A, 0, 0))]);
+        assert_eq!(changes, [(3, Now::Held(pad::A, 0, 0, false))]);
         let release = event(EV_KEY, BTN_SOUTH, 0);
         assert!(!d.events(&[release, event(EV_SYN, SYN_DROPPED, 0), press].concat(), &mut changes));
         assert_eq!((changes.len(), d.state.buttons), (1, 0));
+    }
+
+    #[test]
+    fn what_else_is_held() {
+        let mut s = State { triggers: [(0, 255), (0, 255)], ..State::default() };
+        s.event(EV_ABS, TRIGGERS[0], 3);
+        s.event(EV_KEY, BTN_MODE, 1);
+        assert_eq!(s.home(), (true, false));
+        for (kind, code, on, off) in [(EV_KEY, 0x137, 1, 0), (EV_KEY, BTN_SOUTH, 1, 0), (EV_ABS, ABS_HAT0X, -1, 0), (EV_ABS, TRIGGERS[1], 200, 0)] {
+            s.event(kind, code, on);
+            assert_eq!(s.home(), (true, true), "{code}");
+            s.event(kind, code, off);
+            assert_eq!(s.home(), (true, false), "{code}");
+        }
+        s.event(EV_KEY, BTN_MODE, 0);
+        assert_eq!(s.home(), (false, false));
     }
 
     #[test]
@@ -497,7 +582,7 @@ mod tests {
         pads.read(false);
         // One that can no longer be read (a folder can't), and nothing more to be told of.
         pads.others.clear();
-        pads.devices.insert(dir.join("event7"), Device { file: File::open(&dir).unwrap(), id: 1, state: State::default(), ours: true, held: false });
+        pads.devices.insert(dir.join("event7"), Device { ours: true, ..Device::new(File::open(&dir).unwrap(), 1, State::default()) });
         assert_eq!(pads.read(true), [(1, Now::Unplugged)]);
         assert!(pads.devices.is_empty() && pads.others.len() == 1);
         std::fs::remove_dir_all(dir).unwrap();

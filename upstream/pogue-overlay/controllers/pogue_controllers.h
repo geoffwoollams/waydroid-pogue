@@ -18,6 +18,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,6 +79,21 @@ int pogue_controllers_fd(PogueControllers *c);
 int pogue_controllers_wait(PogueControllers *c);
 /* Reads the news. Returns whether the answers may be others. */
 bool pogue_controllers_changed(PogueControllers *c);
+
+/* The Xbox or PS button (BTN_MODE, SDL_GAMEPAD_BUTTON_GUIDE) opens the menu too, and closes it: pressed shortly and by itself, as it
+ * is let go. Held for longer it switches many controllers off, and with another button it means something to them. While Steam runs
+ * the button is Steam's, and where that can't be known it is taken to run; POGUE_OVERLAY_HOME_WITH_STEAM=1: the button is the menu's
+ * anyway. Each controller has one of these, all zeros at first. */
+typedef struct PogueControllersHome {
+    uint64_t arrived, pressed;
+    bool there, down, alone;
+} PogueControllersHome;
+
+/* Once when the controller arrives, with what is held on it then, and with each change of its buttons, in their order: whether that
+ * button is down, whether any other is (a trigger too), and when, in milliseconds by any clock that never goes back. Returns whether
+ * to open the menu now, or to close it if it is open. A controller that becomes another program's has to start with zeros again when
+ * it is back. */
+bool pogue_controllers_home(PogueControllersHome *home, bool down, bool others, uint64_t milliseconds);
 
 #ifdef __cplusplus
 }

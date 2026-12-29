@@ -1,6 +1,11 @@
-/* Tests of controllers/pogue_controllers.c, with a made-up /sys: controllers.c FOLDER, an empty one. */
+/* Tests of controllers/pogue_controllers.c, with a made-up /sys and /proc: controllers.c FOLDER, an empty one. */
+#define _GNU_SOURCE
 #include <stdlib.h>
+static char proc[4096];
+static unsigned long all_processes;
 #define POGUE_CONTROLLERS_SYS getenv("TEST_SYS")
+#define POGUE_CONTROLLERS_PROC proc
+#define POGUE_CONTROLLERS_ALL all_processes
 #include "../controllers/pogue_controllers.c"
 
 #include <poll.h>
@@ -406,10 +411,140 @@ static void busy(void)
     pogue_controllers_free(a);
 }
 
+/* ---- the Xbox or PS button */
+
+/* A program in the made-up /proc */
+static void runs(int id, const char *name, char state, unsigned user)
+{
+    char at[64], text[128];
+
+    snprintf(at, sizeof(at), "/proc/%d/comm", id), put(at, name);
+    snprintf(at, sizeof(at), "/proc/%d/status", id);
+    snprintf(text, sizeof(text), "Name:\t%s\nState:\t%c (made up)\nUid:\t%u\t%u\t%u\t%u", name, state, user, user, user, user), put(at, text);
+}
+
+static void see_all(void)
+{
+    char at[PATH_MAX], to[16];
+    struct stat info;
+
+    snprintf(proc, sizeof(proc), "%.3000s/proc", sys);
+    snprintf(at, sizeof(at), "/proc/%d/ns/pid", (int)getpid()), put(at, "");
+    runs((int)getpid(), "controllers", 'R', getuid());
+    snprintf(at, sizeof(at), "%.3000s/self", proc), snprintf(to, sizeof(to), "%d", (int)getpid());
+    unlink(at);
+    if (symlink(to, at)) perror(at), exit(1);
+    snprintf(at, sizeof(at), "%.3000s/self/ns/pid", proc), stat(at, &info);
+    all_processes = info.st_ino;
+}
+
+/* One press of a controller that has been there for a while */
+static bool press(int lasts)
+{
+    PogueControllersHome h = {0};
+
+    return pogue_controllers_home(&h, false, false, 1000) || pogue_controllers_home(&h, true, false, 9000) ||
+           pogue_controllers_home(&h, false, false, 9000 + (uint64_t)lasts);
+}
+
+static void home(void)
+{
+    PogueControllersHome h = {0}, second = {0};
+    char at[PATH_MAX], other[PATH_MAX], next[16];
+    unsigned long was;
+
+    see_all();
+    CHECK(press(1) && press(250) && press(700));
+    CHECK(!press(701) && !press(5000));
+    /* only as it is let go, once, and the next press counts for itself */
+    CHECK(!pogue_controllers_home(&h, false, false, 0));
+    CHECK(!pogue_controllers_home(&h, true, false, 2000) && !pogue_controllers_home(&h, true, false, 2100));
+    CHECK(pogue_controllers_home(&h, false, false, 2200) && !pogue_controllers_home(&h, false, false, 2300));
+    CHECK(!pogue_controllers_home(&h, true, false, 2310) && pogue_controllers_home(&h, false, false, 2400));
+    /* with another button: held before, pressed meanwhile, or let go first */
+    pogue_controllers_home(&h, false, true, 3000), pogue_controllers_home(&h, true, true, 3100);
+    CHECK(!pogue_controllers_home(&h, false, true, 3200) && !pogue_controllers_home(&h, false, false, 3300));
+    pogue_controllers_home(&h, true, false, 4000), pogue_controllers_home(&h, true, true, 4100), pogue_controllers_home(&h, true, false, 4200);
+    CHECK(!pogue_controllers_home(&h, false, false, 4300));
+    pogue_controllers_home(&h, false, true, 5000), pogue_controllers_home(&h, true, true, 5100), pogue_controllers_home(&h, true, false, 5200);
+    CHECK(!pogue_controllers_home(&h, false, false, 5300));
+    CHECK(!pogue_controllers_home(&h, true, false, 6000) && pogue_controllers_home(&h, false, false, 6100));
+    /* another controller's buttons are its own */
+    pogue_controllers_home(&second, false, true, 6000), pogue_controllers_home(&h, true, false, 7000), pogue_controllers_home(&second, false, true, 7050);
+    CHECK(pogue_controllers_home(&h, false, false, 7100));
+    /* the press that switched it on, held already or told a moment later */
+    memset(&h, 0, sizeof(h)), pogue_controllers_home(&h, true, false, 8000);
+    CHECK(!pogue_controllers_home(&h, false, false, 8200));
+    memset(&h, 0, sizeof(h)), pogue_controllers_home(&h, false, false, 9000), pogue_controllers_home(&h, true, false, 9100);
+    CHECK(!pogue_controllers_home(&h, false, false, 9300));
+    memset(&h, 0, sizeof(h)), pogue_controllers_home(&h, false, false, 9000), pogue_controllers_home(&h, true, false, 8999);
+    CHECK(!pogue_controllers_home(&h, false, false, 9300));
+    /* given away while it was held */
+    pogue_controllers_home(&h, true, false, 10000), memset(&h, 0, sizeof(h)), pogue_controllers_home(&h, false, false, 10100);
+    CHECK(!pogue_controllers_home(&h, false, false, 10200));
+
+    /* Steam, started and ended while this runs */
+    runs(4242, "steam", 'S', getuid());
+    CHECK(!press(100));
+    setenv("POGUE_OVERLAY_HOME_WITH_STEAM", "1", 1);
+    CHECK(press(100) && !press(701));
+    setenv("POGUE_OVERLAY_HOME_WITH_STEAM", "0", 1);
+    CHECK(!press(100));
+    setenv("POGUE_OVERLAY_HOME_WITH_STEAM", "", 1);
+    CHECK(!press(100));
+    unsetenv("POGUE_OVERLAY_HOME_WITH_STEAM");
+    runs(4242, "steam", 'Z', getuid());
+    CHECK(press(100));
+    runs(4242, "steam", 'S', getuid() + 1);
+    CHECK(press(100));
+    runs(4242, "steam", 'T', getuid());
+    CHECK(!press(100));
+    /* its number is another program's now, and its file still names that */
+    runs(4242, "editor", 'S', getuid());
+    snprintf(at, sizeof(at), "%.3000s/home", sys), setenv("HOME", at, 1), put("/home/.steam/steam.pid", "4242");
+    CHECK(press(100));
+    runs(4243, "steam.exe", 'S', getuid()), runs(4244, "steamcmd", 'S', getuid()), runs(4245, "not steam", 'S', getuid());
+    CHECK(press(100));
+    if (getuid())   /* (root may read everything) */
+    {
+        snprintf(at, sizeof(at), "%.3000s/4245/comm", proc), chmod(at, 0);
+        CHECK(!press(100));
+        chmod(at, 0600);
+        CHECK(press(100));
+    }
+    /* SteamOS's gaming mode */
+    setenv("XDG_CURRENT_DESKTOP", "gamescope", 1);
+    CHECK(!press(100));
+    setenv("XDG_CURRENT_DESKTOP", "KDE", 1);
+    CHECK(press(100));
+    unsetenv("XDG_CURRENT_DESKTOP");
+    /* what isn't seen may be Steam: in a namespace of its own, with another's /proc, without any */
+    was = all_processes++;
+    CHECK(!press(100));
+    setenv("POGUE_OVERLAY_HOME_WITH_STEAM", "1", 1);
+    CHECK(press(100));
+    unsetenv("POGUE_OVERLAY_HOME_WITH_STEAM");
+    all_processes = was;
+    CHECK(press(100));
+    snprintf(at, sizeof(at), "%.3000s/self", proc), snprintf(next, sizeof(next), "%d", (int)getpid() + 1);
+    snprintf(other, sizeof(other), "/proc/%s/ns/pid", next), put(other, "");
+    unlink(at);
+    if (symlink(next, at)) perror(at), exit(1);
+    snprintf(other, sizeof(other), "%.3000s/self/ns/pid", proc);
+    {
+        struct stat info;
+
+        stat(other, &info), all_processes = info.st_ino;
+    }
+    CHECK(!press(100));
+    snprintf(proc, sizeof(proc), "%.3000s/none", sys);
+    CHECK(!press(100));
+}
+
 int main(int count, char **words)
 {
     if (count != 2) return 2;
-    unsetenv("POGUE_OVERLAY_LANGUAGE"), unsetenv("POGUE_CONTROLLERS");
+    unsetenv("POGUE_OVERLAY_LANGUAGE"), unsetenv("POGUE_CONTROLLERS"), unsetenv("POGUE_OVERLAY_HOME_WITH_STEAM"), unsetenv("XDG_CURRENT_DESKTOP");
     snprintf(sys, sizeof(sys), "%.3000s/sys", words[1]), snprintf(runtime, sizeof(runtime), "%.3000s/run", words[1]);
     setenv("TEST_SYS", sys, 1);
     mkdir(runtime, 0700);
@@ -429,6 +564,7 @@ int main(int count, char **words)
     plugged_in_anew("aa:01", "aa:02", true);
     dead_and_strange_ones();
     busy();
+    home();
     if (!failed) printf("ok      controllers (%d checks)\n", checks);
     return failed != 0;
 }

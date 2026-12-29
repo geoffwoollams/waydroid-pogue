@@ -5,6 +5,7 @@
 
 #define MOST_PADS 16
 #define RESIZE_BORDER 6
+#define TRIGGER_HELD 8000
 #define BATTERY_EVERY 30000   /* milliseconds */
 
 typedef struct Pad {
@@ -13,6 +14,9 @@ typedef struct Pad {
     Uint32 buttons;
     Sint16 x, y;
     Uint32 seen;              /* the buttons whose press the game saw */
+    bool triggers[2];         /* held */
+    PogueControllersHome home;
+    Uint64 released;          /* when the last button was let go while the Xbox or PS button is down; 0: none */
 } Pad;
 
 /* A controller, open or not, and what the program has heard of it */
@@ -515,6 +519,28 @@ static Uint32 tell_pad(PogueOverlaySDL3 *h, const Pad *pad)
     return 0;
 }
 
+/* From here on its Xbox or PS button counts, if it is pressed anew */
+static void home_anew(Pad *pad)
+{
+    SDL_zero(pad->home);
+    pad->released = 0;
+    pogue_controllers_home(&pad->home, false, false, SDL_GetTicks());
+}
+
+static void home_changed(PogueOverlaySDL3 *h, Pad *pad, Uint64 when)
+{
+    const Uint32 button = 1u << SDL_GAMEPAD_BUTTON_GUIDE;
+    const bool down = (pad->buttons & button) != 0;
+
+    /* SDL holds back that a short press is over, and then says that it is now: after a slow frame that is long ago */
+    if (!down && pad->released) when = pad->released;
+    if (!down) pad->released = 0;
+    if (!pogue_controllers_home(&pad->home, down, (pad->buttons & ~button) || pad->triggers[0] || pad->triggers[1], SDL_NS_TO_MS(when)))
+        return;
+    if (pogue_overlay_has_input(h->overlay)) pogue_overlay_close(h->overlay);
+    else pogue_overlay_open(h->overlay);
+}
+
 /* Looks at whose each is now */
 static void look_at_pads(PogueOverlaySDL3 *h, bool anyway)
 {
@@ -533,6 +559,7 @@ static void look_at_pads(PogueOverlaySDL3 *h, bool anyway)
     SDL_UnlockSpinlock(&h->heard_lock);
     for (n = 0; n < count; n++)
     {
+        Pad *pad = find_pad(h, ids[n]);
         /* (one that the program made itself is nobody else's) */
         bool ours = SDL_IsJoystickVirtual(ids[n]) || pogue_controllers_mine(h->controllers, SDL_GetJoystickPathForID(ids[n])), was, is_new;
         Heard *k;
@@ -545,7 +572,11 @@ static void look_at_pads(PogueOverlaySDL3 *h, bool anyway)
         if (k) k->ours = ours;
         SDL_UnlockSpinlock(&h->heard_lock);
         if (!k) continue;
-        if (find_pad(h, ids[n]) && (is_new || ours != was)) tell_pad(h, find_pad(h, ids[n]));
+        if (pad && (is_new || ours != was))
+        {
+            tell_pad(h, pad);
+            home_anew(pad);
+        }
         if (!ours && (was || h->let_go_again)) let_go(h, ids[n]);
         else if (ours && !was && !is_new && SDL_GetJoystickFromID(ids[n])) tell_axes(SDL_GetJoystickFromID(ids[n]), ids[n], false);
     }
@@ -578,6 +609,7 @@ static void add_pad(PogueOverlaySDL3 *h, SDL_JoystickID id)
     pad->id = id;
     tell_own(h);
     tell_pad(h, pad);
+    home_anew(pad);
 }
 
 static void remove_pad(PogueOverlaySDL3 *h, SDL_JoystickID id)
@@ -625,12 +657,14 @@ static bool pad_button(PogueOverlaySDL3 *h, const SDL_GamepadButtonEvent *e)
         pogue_overlay_set_pad_style(h->overlay, style);
         pad->buttons |= bit;
         visible = tell_pad(h, pad);
+        home_changed(h, pad, e->timestamp);
         if (!(visible & bit)) return true;
         pad->seen |= bit;
         return false;
     }
     pad->buttons &= ~bit;
     tell_pad(h, pad);
+    home_changed(h, pad, e->timestamp);
     if (!(pad->seen & bit)) return true;
     pad->seen &= ~bit;
     return false;
@@ -645,6 +679,11 @@ static bool pad_axis(PogueOverlaySDL3 *h, const SDL_GamepadAxisEvent *e)
         if (e->axis == SDL_GAMEPAD_AXIS_LEFTX) pad->x = e->value;
         else pad->y = e->value;
         tell_pad(h, pad);
+    }
+    if (pad && (e->axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER))
+    {
+        pad->triggers[e->axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] = e->value > TRIGGER_HELD;
+        home_changed(h, pad, e->timestamp);
     }
     return pogue_overlay_has_input(h->overlay);
 }
@@ -730,6 +769,7 @@ bool pogue_overlay_sdl3_event(PogueOverlaySDL3 *h, const SDL_Event *e)
     PogueOverlay *o;
     SDL_WindowID window;
     float d;
+    Pad *pad;
 
     if (!h) return false;
     o = h->overlay;
@@ -807,11 +847,14 @@ bool pogue_overlay_sdl3_event(PogueOverlaySDL3 *h, const SDL_Event *e)
         return pad_button(h, &e->gbutton);
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         return pad_axis(h, &e->gaxis);
+    case SDL_EVENT_JOYSTICK_BUTTON_UP:
+        /* (told before the gamepad's) */
+        if ((pad = find_pad(h, e->jbutton.which)) && pad->buttons >> SDL_GAMEPAD_BUTTON_GUIDE & 1) pad->released = e->jbutton.timestamp;
+        return pogue_overlay_has_input(o);
     case SDL_EVENT_JOYSTICK_AXIS_MOTION:
     case SDL_EVENT_JOYSTICK_BALL_MOTION:
     case SDL_EVENT_JOYSTICK_HAT_MOTION:
     case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
-    case SDL_EVENT_JOYSTICK_BUTTON_UP:
     case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
     case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
     case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:

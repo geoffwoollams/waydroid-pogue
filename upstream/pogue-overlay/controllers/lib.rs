@@ -23,6 +23,7 @@ extern "C" {
     fn pogue_controllers_fd(c: *mut c_void) -> c_int;
     fn pogue_controllers_wait(c: *mut c_void) -> c_int;
     fn pogue_controllers_changed(c: *mut c_void) -> bool;
+    fn pogue_controllers_home(home: *mut Home, down: bool, others: bool, milliseconds: u64) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,24 @@ pub enum Answer {
     Elsewhere,
     AtRest,
     Yes,
+}
+
+/// The Xbox or PS button of one controller: PogueControllersHome.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Home {
+    arrived: u64,
+    pressed: u64,
+    there: bool,
+    down: bool,
+    alone: bool,
+}
+
+impl Home {
+    /// Whether to open the menu now, or to close it if it is open.
+    pub fn changed(&mut self, down: bool, others: bool, milliseconds: u64) -> bool {
+        unsafe { pogue_controllers_home(self, down, others, milliseconds) }
+    }
 }
 
 pub struct Controllers(*mut c_void);

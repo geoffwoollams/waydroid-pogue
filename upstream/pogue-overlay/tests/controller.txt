@@ -79,6 +79,60 @@ pad b down
 > game: pad b down
 pad b up
 > game: pad b up
+# the Xbox or PS button (run.sh says that Steam doesn't matter): shortly, as it is let go
+wait 600
+pad guide down
+> game: pad guide down
+wait 300
+state
+> state: menu closed, game running
+pad guide up
+> game: pad guide up
+> action: menu opened
+> action: pause 1
+wait 300
+state
+> state: menu open, game paused
+# and closes it, which the game doesn't hear of
+pad guide down
+wait 300
+state
+> state: menu open, game paused
+pad guide up
+wait 50
+state
+> action: pause 0
+> action: menu closed
+> state: menu closed, game running
+# held for long, nothing
+pad guide down
+> game: pad guide down
+wait 900
+pad guide up
+> game: pad guide up
+wait 50
+state
+> state: menu closed, game running
+# nor with another button, or a trigger
+pad guide down
+> game: pad guide down
+pad x down
+> game: pad x down
+pad x up
+> game: pad x up
+wait 300
+pad guide up
+> game: pad guide up
+trigger 20000
+pad guide down
+> game: pad guide down
+trigger -32768
+wait 300
+pad guide up
+> game: pad guide up
+wait 50
+state
+> state: menu closed, game running
 # a lost controller, after three seconds with it
 wait 3000
 pad disconnect

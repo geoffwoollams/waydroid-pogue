@@ -10,7 +10,8 @@ trap 'rm -rf "$out"' EXIT
 run() {   # name of the script, then the demo's options
   local script=$1 name=$1$2; shift
   local size=1280x800; [ "$script" = touch ] && size=1280x720
-  SCREEN=$size LC_ALL=C.UTF-8 TZ=UTC LIBGL_ALWAYS_SOFTWARE=1 timeout 60 "$here/hidden-desktop.sh" x11 \
+  # (no Steam is looked for: a container can't tell, and it may be running)
+  SCREEN=$size LC_ALL=C.UTF-8 TZ=UTC POGUE_OVERLAY_HOME_WITH_STEAM=1 LIBGL_ALWAYS_SOFTWARE=1 timeout 60 "$here/hidden-desktop.sh" x11 \
     "$demo" "$@" --language en --folder "$out" --script "$here/$script.txt" > "$out/$name.log" 2>&1
   local code=$?
   grep '^>' "$here/$script.txt" | cut -c3- > "$out/$name.want"

@@ -105,7 +105,8 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             then stop Android (unless it was already running or --keep-running)
                             The game is in a window; its maximise button makes it full screen.
                             --fullscreen: so from the start. --menu: a menu over the game (pause, volume,
-                            screenshot, quit) with View+B, Shift+Esc or the title bar's button.
+                            screenshot, quit) with View+B, Shift+Esc or the title bar's button, or with the
+                            Xbox or PS button while Steam isn't running.
                             --controller: this start has the controller for itself, also while another window is
                             in front, and no other; once for each controller. Without it, the game used last has
                             the controllers. All of an Android has the same: the last launch counts
