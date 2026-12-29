@@ -25,8 +25,9 @@ trap over EXIT
 is() { if [ "$2" = "$3" ]; then echo "PASS $1"; else printf 'FAIL %s:\n%s\nnot\n%s\n' "$1" "$2" "$3"; bad=1; fi; }
 # What the game heard of since it was last asked, one after the other
 heard() { sleep 0.7; in_home "$1" logcat -d -s PadTest:I | sed -n 's/.*PadTest *: \(.*\), held \(.*\), x \(.*\), pads \(.*\)/\1 \2 \3 \4/p' | paste -sd '|'; in_home "$1" logcat -c; }
-# With what it started, and what it has now (a slow computer starts it anew once its window has its size)
-began() { heard "$1" | sed 's/|.*|start/|start/; s/^\(start 1 [^|]*\)$/\1|\1/; s/start [0-9]* //g'; }
+# With what it started, and what it has now (a slow computer starts it anew once its window has its size; that Android looked at
+# the controller again says nothing when all is as before)
+began() { heard "$1" | sed 's/|changed \[\] 0 1//g; s/|.*|start/|start/; s/^\(start 1 [^|]*\)$/\1|\1/; s/start [0-9]* //g'; }
 pad() { local what; for what; do echo "$what" >&9; sleep 0.15; done; }
 # The window of this one comes to the front, as by a click on it
 front() {
