@@ -153,17 +153,28 @@ fn fd_message(iov: &mut libc::iovec, control: &mut FdMessage) -> libc::msghdr {
 
 /// Hands a file descriptor to the process at the other end of a Unix socket.
 pub fn send_fd(socket: RawFd, fd: &OwnedFd) -> Result<()> {
-    let mut byte = 0u8;
-    let mut iov = libc::iovec { iov_base: &mut byte as *mut u8 as *mut libc::c_void, iov_len: 1 };
-    let mut control = FdMessage::default();
-    let m = fd_message(&mut iov, &mut control);
+    send_fds(socket, &[0], std::slice::from_ref(fd))
+}
+
+/// The same with several, and a text they come with. (It is short, so it goes in one piece.)
+pub fn send_fds(socket: RawFd, text: &[u8], fds: &[OwnedFd]) -> Result<()> {
+    let mut iov = libc::iovec { iov_base: text.as_ptr() as *mut libc::c_void, iov_len: text.len() };
+    let size = std::mem::size_of_val(fds) as u32;
+    let mut control = vec![0u64; unsafe { libc::CMSG_SPACE(size) } as usize / 8 + 1];
+    let mut m: libc::msghdr = unsafe { std::mem::zeroed() };
+    m.msg_iov = &mut iov;
+    m.msg_iovlen = 1;
+    m.msg_control = control.as_mut_ptr() as *mut libc::c_void;
+    m.msg_controllen = unsafe { libc::CMSG_SPACE(size) } as _;
     unsafe {
         let c = libc::CMSG_FIRSTHDR(&m);
         (*c).cmsg_level = libc::SOL_SOCKET;
         (*c).cmsg_type = libc::SCM_RIGHTS;
-        (*c).cmsg_len = libc::CMSG_LEN(4) as _;
-        (libc::CMSG_DATA(c) as *mut RawFd).write_unaligned(fd.as_raw_fd());
-        check(libc::sendmsg(socket, &m, 0) as libc::c_int, "sending a file descriptor")
+        (*c).cmsg_len = libc::CMSG_LEN(size) as _;
+        for (n, fd) in fds.iter().enumerate() {
+            (libc::CMSG_DATA(c) as *mut RawFd).add(n).write_unaligned(fd.as_raw_fd());
+        }
+        check(libc::sendmsg(socket, &m, libc::MSG_NOSIGNAL) as libc::c_int, "sending file descriptors")
     }
 }
 

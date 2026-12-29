@@ -1,0 +1,13 @@
+# Gives games the computer's MIDI keyboards. src/midi.rs asks for it while there are any.
+service pogue-midi /system/bin/app_process /system/bin --nice-name=pogue-midi io.pogue.midi.Keyboards
+    user system
+    group system
+    setenv CLASSPATH /system/framework/pogue-midi.jar
+    disabled
+    oneshot
+
+on property:pogue.midi=1 && property:sys.boot_completed=1
+    start pogue-midi
+
+on property:pogue.midi=0
+    stop pogue-midi

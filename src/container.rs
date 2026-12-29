@@ -106,6 +106,8 @@ struct ChildArgs {
     driver: Option<PathBuf>,
     /// ICU's libraries for ARM programs, laid over the add-ons.
     icu: Option<PathBuf>,
+    /// Android's side of MIDI keyboards (midi.rs), laid over the system image.
+    midi: Option<PathBuf>,
     props: PathBuf,
     data: PathBuf,
     /// The graphics card's: where they are in Android's /dev too.
@@ -259,7 +261,8 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     let driver = gpu.as_ref().filter(|g| g.is_nvidia()).and_then(|_| gpu::nvidia_folder());
     // The libhoudini there is brings newer ICU libraries, which crash on Android 13: its own go over them.
     let icu = beside("icu70-arm").filter(|_| paths.addons().join("houdini").exists());
-    for d in driver.iter().chain(&icu) {
+    let midi = beside(crate::midi::FOLDER);
+    for d in driver.iter().chain(&icu).chain(&midi) {
         for_everyone(d);
     }
     let mut addons: Vec<PathBuf> = std::fs::read_dir(paths.addons())
@@ -293,6 +296,7 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         addons,
         driver,
         icu,
+        midi,
         props: props_path,
         data,
         gpu_devices: gpu.map(|g| [vec![g.render_node], g.devices].concat()).unwrap_or_default(),
@@ -630,7 +634,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     beside(name).or_else(|| std::env::var_os("PATH")?.to_str()?.split(':').map(|d| Path::new(d).join(name)).find(|p| p.exists()))
 }
 
-/// Lets Android's users read what is in this folder, however strictly it was unpacked.
+/// Lets Android's users read what is in this folder, and no others write to it, however it was unpacked.
 fn for_everyone(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(m) = std::fs::symlink_metadata(path) else { return };
@@ -638,8 +642,9 @@ fn for_everyone(path: &Path) {
     if m.is_symlink() {
         return;
     }
-    if mode & wanted != wanted {
-        let _ = std::fs::set_permissions(path, PermissionsExt::from_mode(mode | wanted));
+    // (Android's init passes over files that others could write to)
+    if mode & wanted != wanted || mode & 0o022 != 0 {
+        let _ = std::fs::set_permissions(path, PermissionsExt::from_mode((mode | wanted) & !0o022));
     }
     for e in m.is_dir().then(|| std::fs::read_dir(path).ok()).flatten().into_iter().flatten().flatten() {
         for_everyone(&e.path());
@@ -738,8 +743,8 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
         sys::bind(from, &to, true)?;
         Ok(Some(to))
     };
-    let (driver, icu) = (own(&a.driver, "driver")?, own(&a.icu, "icu")?);
-    let own_roots: Vec<_> = driver.iter().chain(&icu).map(|d| d.join("root")).collect();
+    let (driver, icu, midi) = (own(&a.driver, "driver")?, own(&a.icu, "icu")?, own(&a.midi, "midi")?);
+    let own_roots: Vec<_> = driver.iter().chain(&icu).chain(&midi).map(|d| d.join("root")).collect();
     let dirs: Vec<_> = [&over].into_iter().chain(&own_roots).chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
     sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 

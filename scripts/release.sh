@@ -40,6 +40,7 @@ if [ -n "$arm_vendor" ]; then
   for i in system vendor; do mv "$work/image-arm64/$i.img.xz" "$out/$i-arm64.img.xz"; done
 fi
 "$repo/image/icu.sh" "$arm_system" "$work/icu70-arm"
+"$repo/agent/midi/build.sh" "$work/midi"
 [ -n "$arm_vendor" ] || rm -f "$out"/*-arm64.*
 pack nvidia/libelf libelf-0.8.13-source.tar.xz # (LGPL: a part of the driver for NVIDIA's cards)
 
@@ -78,6 +79,7 @@ bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
   python3 "$repo/scripts/crate-licenses.py" "$d/licenses/rust" "$1-unknown-linux-gnu"
   # (with the licences of the images' display driver too, which is built with it)
   if [ "$1" = x86_64 ]; then unzip -q "$work/nvidia.zip" -d "$d/nvidia"; cp -r "$work/icu70-arm" "$d/"; fi
+  cp -r "$work/midi" "$d/"
   mkdir "$d/licenses/pogue-overlay"
   cp "$repo"/upstream/pogue-overlay/{NOTICE,COPYING.LIB,COPYING,THIRD-PARTY.md,core/fonts/OFL.txt} "$d/licenses/pogue-overlay/"
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"

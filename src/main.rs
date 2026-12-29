@@ -15,6 +15,7 @@ mod erofs;
 mod front;
 mod gpu;
 mod menu;
+mod midi;
 mod notify;
 mod onefile;
 mod open;

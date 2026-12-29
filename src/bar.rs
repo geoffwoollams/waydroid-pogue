@@ -95,11 +95,12 @@ pub fn spawn(listener: Option<UnixListener>, start: Start, log: std::process::St
 pub fn main(args: &[String]) -> Result<i32> {
     let [container, display, mode, run] = args else { bail!("__bar <pid> <display> <mode> <folder>") };
     let container: i32 = container.parse()?;
+    let session = Session::detect()?;
+    let paths = Paths { run: run.into(), ..Paths::new(&session) };
+    crate::midi::start(container, paths.clone());
     if mode == "none" {
         return controllers(container);
     }
-    let session = Session::detect()?;
-    let paths = Paths { run: run.into(), ..Paths::new(&session) };
     let front = std::sync::Arc::new(Front::new(session.runtime_dir.join("waydroid-pogue-front"), std::process::id().to_string()));
     let listener = unsafe { UnixListener::from_raw_fd(libc::dup(0)) };
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
@@ -142,12 +143,13 @@ pub fn main(args: &[String]) -> Result<i32> {
     }
 }
 
-/// Only the controllers, until Android ends.
+/// Only the controllers (and MIDI keyboards), until Android ends.
 fn controllers(container: i32) -> Result<i32> {
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
-    if pidfd < 0 || !std::path::Path::new("/dev/input").is_dir() {
-        return Ok(0); // it has ended already, or there is nothing to give it
+    if pidfd < 0 {
+        return Ok(0); // it has ended already
     }
+    let any = std::path::Path::new("/dev/input").is_dir();
     let mut shared: Option<Shared> = None;
     loop {
         if shared.is_none() && crate::pads::ready(container) {
@@ -155,7 +157,8 @@ fn controllers(container: i32) -> Result<i32> {
         }
         let news = shared.as_ref().and_then(|s| s.fd());
         let wait = match &shared {
-            None => 100,
+            None if any => 100,
+            None => -1,
             Some(s) => s.wait().map_or(-1, |d| d.as_millis() as i32 + 1),
         };
         let mut fds = [pidfd, news.unwrap_or(-1)].map(poll_in);

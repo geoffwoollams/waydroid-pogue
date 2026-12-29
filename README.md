@@ -61,6 +61,9 @@ for it, and the others are scaled, with black bars where the shapes differ.
 **Controllers work** in games that support them, also when plugged in while playing. With `--menu`, a menu (pause, volume, screenshot, quit) opens
 with View+B on a controller, Shift+Esc or the title bar's menu button; while it is open, the game doesn't get the controller.
 
+**MIDI keyboards work** in apps that support them, such as those for learning the piano: plug one in by USB, before or while you play. While an app
+uses it, other programs on the computer can't.
+
 ```
 waydroid-pogue open Game.apk --fullscreen  # full screen from the start
 waydroid-pogue apps                        # the installed games and their package names
