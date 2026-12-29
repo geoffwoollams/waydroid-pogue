@@ -758,6 +758,7 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     }
     sys::bind(&a.props, &root.join("vendor/waydroid.prop"), true)?;
     allow_kernel(&root, st).context("telling Android of the kernel")?;
+    show_videos(&root, st).context("letting Android's player show videos")?;
 
     sys::bind(&a.data, &root.join("data"), false)?;
 
@@ -934,9 +935,33 @@ fn with_kernel(list: &str, release: &str) -> Option<String> {
     Some(format!("{}    <kernel version=\"{major}.{minor}.0\"/>\n{}", &list[..end], &list[end..]))
 }
 
+/// Android's media player draws videos itself, for which it needs the graphics card. That is open to the group every app is
+/// in (setup.rs), but the player isn't an app: without it, it ends at the first picture.
+fn show_videos(root: &Path, st: &Path) -> Result<()> {
+    let service = root.join("system/etc/init/mediaserver.rc");
+    let text = in_group(&std::fs::read_to_string(&service)?, "everybody").context("unexpected mediaserver.rc")?;
+    let ours = st.join("mediaserver.rc");
+    std::fs::write(&ours, text)?;
+    std::fs::set_permissions(&ours, std::os::unix::fs::PermissionsExt::from_mode(0o644))?;
+    sys::bind_file(&ours, &service)
+}
+
+/// The service of an init file, in one more group.
+fn in_group(service: &str, group: &str) -> Option<String> {
+    let line = service.lines().find(|l| l.trim_start().starts_with("group "))?;
+    Some(service.replacen(line, &format!("{line} {group}"), 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_service_gets_a_group() {
+        let text = "service media /system/bin/mediaserver\n    user media\n    group audio camera\n    ioprio rt 4\n";
+        assert_eq!(in_group(text, "everybody").unwrap(), text.replace("camera", "camera everybody"));
+        assert_eq!(in_group("service media /system/bin/mediaserver\n", "everybody"), None);
+    }
 
     #[test]
     fn a_folder_is_one() {

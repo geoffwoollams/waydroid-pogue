@@ -40,6 +40,13 @@
             </intent-filter>
         </service>
 
+        <!-- Links into an app: there was none. -->
+        <service android:name="io.pogue.gms.DynamicLinksService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.firebase.dynamiclinks.service.START" />
+            </intent-filter>
+        </service>
+
         <!-- Screens games open without checking that they exist: closed at once, as cancelled. -->
         <activity
             android:name="io.pogue.gms.CancelActivity"

@@ -4,7 +4,7 @@
      Shares its code with PogueGms (agent/gms/src); like it, has no INTERNET permission.
 
      Left out, so that games hear "not available" from their own client library: Play Integrity,
-     asset delivery, in-app updates, in-app reviews and the install referrer. -->
+     asset delivery, in-app updates and in-app reviews. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.android.vending"
     android:versionCode="999999999"
@@ -26,6 +26,12 @@
         <service android:name="io.pogue.gms.LicensingService" android:exported="true">
             <intent-filter>
                 <action android:name="com.android.vending.licensing.ILicensingService" />
+            </intent-filter>
+        </service>
+
+        <service android:name="com.google.android.finsky.externalreferrer.GetInstallReferrerService" android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.finsky.BIND_GET_INSTALL_REFERRER_SERVICE" />
             </intent-filter>
         </service>
 
