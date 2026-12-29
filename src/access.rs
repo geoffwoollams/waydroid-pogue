@@ -7,6 +7,10 @@
 //! Linux finds no way out for it, before those of Android's netd, so that it is told at once. Android is told too, for what its
 //! services do for games: downloads. (Android's own way for the rest is BPF, which only the host's root may load: watcher.rs.)
 //!
+//! A game that may use only the internet is started in an Android that reaches no more (container.rs). Where Android reaches
+//! more, what the game sends gets an address of its own, and pasta, which sees the computer's networks and VPNs, refuses
+//! what comes from it and goes there. The same goes for what Android's services open for games.
+//!
 //! The microphone and the clipboard: only for games that were allowed them. Games get every permission they ask for when they
 //! are installed, since nobody can be asked later, so Android is told that this one doesn't count: the game hears silence,
 //! and finds nothing in the clipboard. What the player copies doesn't get as far as Android either (bar.rs).
@@ -26,6 +30,8 @@ const ALL: &str = "*";
 /// userns.rs has ids: Linux refuses a rule whose ends don't exist.
 const APPS: (u32, u32) = (10000, 14999);
 const ISOLATED: (u32, u32) = (90000, 99999);
+/// What downloads for games, as a user of its own.
+const DOWNLOADS: &str = "com.android.providers.downloads";
 /// An app's part in Android's "SDK sandbox" has the app's id and this.
 const SANDBOX: u32 = 10000;
 /// Android's own that open connections for apps: the system, whose sockets for IPsec are given to apps, and the media server,
@@ -34,12 +40,51 @@ const SERVICES: [(u32, u32); 2] = [(1000, 1000), (1013, 1013)];
 /// In Android's network policies: nothing, whatever the network.
 const REJECT_ALL: u32 = 0x40000;
 
+/// What a game may use of the network: nothing, the internet but nothing on this computer or in its networks, or all.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+pub enum Level {
+    No,
+    Remote,
+    Yes,
+}
+
+impl Level {
+    pub fn word(self) -> &'static str {
+        match self {
+            Level::No => "disabled",
+            Level::Remote => "internet-only",
+            Level::Yes => "enabled",
+        }
+    }
+}
+
+/// (Without the one in between it was yes or no. An older version refuses a file that has it.)
+impl Serialize for Level {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Level::Remote => s.serialize_str("remote"),
+            l => s.serialize_bool(*l == Level::Yes),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Level {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Level, D::Error> {
+        match serde_json::Value::deserialize(d)? {
+            serde_json::Value::Bool(true) => Ok(Level::Yes),
+            serde_json::Value::Bool(false) => Ok(Level::No),
+            serde_json::Value::String(s) if s == "remote" => Ok(Level::Remote),
+            v => Err(serde::de::Error::custom(format!("{v} is no setting for the internet"))),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
     /// For every game without a setting of its own.
-    enabled: bool,
-    packages: BTreeMap<String, bool>,
+    enabled: Level,
+    packages: BTreeMap<String, Level>,
     /// The games that may listen
     microphone: BTreeSet<String>,
     /// The games that may see what the player copies, and copy something themselves
@@ -57,7 +102,7 @@ pub enum Private {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { enabled: true, packages: BTreeMap::new(), microphone: BTreeSet::new(), clipboard: BTreeSet::new(), told: BTreeMap::new() }
+        Settings { enabled: Level::Yes, packages: BTreeMap::new(), microphone: BTreeSet::new(), clipboard: BTreeSet::new(), told: BTreeMap::new() }
     }
 }
 
@@ -77,11 +122,11 @@ impl Settings {
     }
 
     /// For one game (None: as all the others), or for all without a setting of their own.
-    pub fn set(&mut self, package: Option<&str>, enabled: Option<bool>) {
+    pub fn set(&mut self, package: Option<&str>, enabled: Option<Level>) {
         match (package, enabled) {
             (Some(p), Some(e)) => drop(self.packages.insert(p.into(), e)),
             (Some(p), None) => drop(self.packages.remove(p)),
-            (None, e) => self.enabled = e.unwrap_or(true),
+            (None, e) => self.enabled = e.unwrap_or(Level::Yes),
         }
     }
 
@@ -117,38 +162,42 @@ impl Settings {
 
     /// The game may do what it may do in another home, whose settings these are.
     pub fn as_in(&mut self, others: &Settings, package: &str) {
-        self.set(Some(package), Some(others.allows(package)));
+        self.set(Some(package), Some(others.level(package)));
         for what in [Private::Microphone, Private::Clipboard] {
             self.allow(what, package, others.may(what, package));
         }
     }
 
-    pub fn allows(&self, package: &str) -> bool {
+    pub fn level(&self, package: &str) -> Level {
         self.own(package).unwrap_or(self.enabled)
     }
 
-    pub fn own(&self, package: &str) -> Option<bool> {
+    pub fn own(&self, package: &str) -> Option<Level> {
         self.packages.get(package).copied()
     }
 
-    pub fn enabled(&self) -> bool {
+    pub fn enabled(&self) -> Level {
         self.enabled
     }
 
     /// What an Android for this game needs, or one for any game.
     pub fn network(&self, package: Option<&str>) -> Network {
-        let some = match package {
-            Some(p) => self.allows(p),
-            None => self.enabled || self.packages.values().any(|e| *e),
+        let most = match package {
+            Some(p) => self.level(p),
+            None => self.packages.values().fold(self.enabled, |a, b| if *b > a { *b } else { a }),
         };
-        if some { Network::Internet } else { Network::None }
+        match most {
+            Level::No => Network::None,
+            Level::Remote => Network::Remote,
+            Level::Yes => Network::Internet,
+        }
     }
 
-    /// The user ids to keep from the network, as (first, last). `asked`: State::asked.
-    fn blocked(&self, users: &[(String, u32)], asked: &[String]) -> Vec<(u32, u32)> {
+    /// The user ids of the games that may use less than this, as (first, last). `asked`: State::asked.
+    fn below(&self, level: Level, users: &[(String, u32)], asked: &[String]) -> Vec<(u32, u32)> {
         let asked_for = |p: &str| asked.iter().any(|a| a == p);
-        let others = self.enabled || asked_for(ALL);
-        let allowed = |p: &str| asked_for(p) || self.own(p).unwrap_or(others);
+        let others = self.enabled >= level || asked_for(ALL);
+        let allowed = |p: &str| asked_for(p) || self.own(p).map_or(others, |l| l >= level);
         let in_reach = |uid: &u32| (APPS.0..=APPS.1).contains(uid);
         // (apps can share an id: one that may not decides)
         let ids = |may: bool| {
@@ -216,11 +265,11 @@ pub fn asked(paths: &Paths, package: Option<&str>, asked: bool) -> Result<()> {
 
 /// The same as `apply`, for an Android that may have only just been started: at first it has no shell yet.
 pub fn apply_starting(paths: &Paths) -> Result<()> {
-    let Some((state, blocked)) = wanted(paths)? else { return Ok(()) };
-    filter(&state, &blocked)?;
+    let Some((state, kept)) = wanted(paths)? else { return Ok(()) };
+    filter(&state, &kept)?;
     let end = Instant::now() + Duration::from_secs(30);
     loop {
-        let r = lead(paths, &blocked);
+        let r = lead(paths, &kept);
         let over = Instant::now() > end || crate::ending::asked() || container::running(paths).is_none();
         if r.is_ok() || over {
             return r;
@@ -229,33 +278,60 @@ pub fn apply_starting(paths: &Paths) -> Result<()> {
     }
 }
 
-/// Whether a game may use the network in this Android, which runs.
-pub fn may_reach(paths: &Paths, state: &State, package: &str) -> Result<bool> {
+/// Whether a game may use a network of the player's own in this Android, which runs.
+pub fn may_reach_local(paths: &Paths, state: &State, package: &str) -> Result<bool> {
     let users = users(paths)?;
     let uid = users.iter().find(|(p, _)| p == package).map(|(_, uid)| *uid).with_context(|| format!("{package} is not installed"))?;
-    let blocked = Settings::load(paths)?.blocked(&users, &state.asked);
-    Ok(state.reaches() != Network::None && !blocked.iter().any(|(a, b)| (*a..=*b).contains(&uid)))
+    let kept = Settings::load(paths)?.below(Level::Yes, &users, &state.asked);
+    Ok(matches!(state.reaches(), Network::Internet | Network::Local) && !kept.iter().any(|(a, b)| (*a..=*b).contains(&uid)))
+}
+
+/// Users of Android's, as (first, last).
+struct Kept {
+    /// Those who may use no network
+    blocked: Vec<(u32, u32)>,
+    /// Those who may use only the internet
+    limited: Vec<(u32, u32)>,
+}
+
+impl Kept {
+    fn nobody(&self) -> bool {
+        self.blocked.is_empty() && self.limited.is_empty()
+    }
 }
 
 /// The running Android that has a network, and whom to keep from it. None: there is nothing to do.
-fn wanted(paths: &Paths) -> Result<Option<(State, Vec<(u32, u32)>)>> {
+fn wanted(paths: &Paths) -> Result<Option<(State, Kept)>> {
     let Some(state) = container::running(paths).filter(|s| s.reaches() != Network::None) else { return Ok(None) };
     let settings = Settings::load(paths)?;
-    let blocked = settings.blocked(&users(paths)?, &state.asked);
-    Ok((!blocked.is_empty() || state.blocks || !settings.told.is_empty()).then_some((state, blocked)))
+    let users = users(paths)?;
+    let mut kept = Kept { blocked: settings.below(Level::Remote, &users, &state.asked), limited: Vec::new() };
+    // (an Android that reaches no more itself takes care of it for all)
+    if state.reaches() != Network::Remote {
+        kept.limited = settings.below(Level::Yes, &users, &state.asked);
+        if kept.limited == kept.blocked {
+            kept.limited.clear();
+        } else if !state.marks {
+            kept.blocked = std::mem::take(&mut kept.limited);
+        } else {
+            let downloads = users.iter().find(|(p, _)| p == DOWNLOADS).with_context(|| format!("{DOWNLOADS} isn't there"))?.1;
+            kept.limited.push((downloads, downloads));
+        }
+    }
+    Ok((!kept.nobody() || state.blocks || !settings.told.is_empty()).then_some((state, kept)))
 }
 
 /// Has the settings count in the running Android, which has started.
 pub fn apply(paths: &Paths) -> Result<()> {
-    let Some((state, blocked)) = wanted(paths)? else { return Ok(()) };
-    filter(&state, &blocked)?;
-    lead(paths, &blocked)?;
-    tell(paths, &blocked)
+    let Some((state, kept)) = wanted(paths)? else { return Ok(()) };
+    filter(&state, &kept)?;
+    lead(paths, &kept)?;
+    tell(paths, &kept.blocked)
 }
 
-fn filter(state: &State, blocked: &[(u32, u32)]) -> Result<()> {
-    let services = if blocked.is_empty() { &[][..] } else { &SERVICES };
-    crate::filter::set(state.pid, &[&with_sandboxes(blocked)[..], services].concat()).context("keeping games from the network")
+fn filter(state: &State, kept: &Kept) -> Result<()> {
+    let all = |v: &[(u32, u32)]| if v.is_empty() { Vec::new() } else { [&with_sandboxes(v)[..], &SERVICES].concat() };
+    crate::filter::set(state.pid, &all(&kept.blocked), &all(&kept.limited)).context("keeping games from the network")
 }
 
 /// These users, and theirs in the SDK sandbox.
@@ -286,10 +362,10 @@ fn tell(paths: &Paths, blocked: &[(u32, u32)]) -> Result<()> {
 
 /// Makes the rules. While Android starts, this waits until netd has made its own, since it takes away all others before that;
 /// no app runs until then.
-fn lead(paths: &Paths, blocked: &[(u32, u32)]) -> Result<()> {
-    Android::attach(paths)?.sh(&script(&with_sandboxes(blocked))).context("keeping games from the network")?;
-    if let Some(mut state) = State::load(paths).filter(|s| s.blocks == blocked.is_empty()) {
-        state.blocks = !blocked.is_empty();
+fn lead(paths: &Paths, kept: &Kept) -> Result<()> {
+    Android::attach(paths)?.sh(&script(&with_sandboxes(&kept.blocked))).context("keeping games from the network")?;
+    if let Some(mut state) = State::load(paths).filter(|s| s.blocks == kept.nobody()) {
+        state.blocks = !kept.nobody();
         state.save(paths)?;
     }
     Ok(())
@@ -354,28 +430,44 @@ mod tests {
     #[test]
     fn who_is_kept_out() {
         let mut s = Settings::default();
-        assert!(s.blocked(&users(), &[]).is_empty() && s.network(None) == Network::Internet);
-        s.set(Some("b.b"), Some(false));
-        assert_eq!(s.blocked(&users(), &[]), [(10021, 10021), ISOLATED]);
+        assert!(s.below(Level::Remote, &users(), &[]).is_empty() && s.network(None) == Network::Internet);
+        s.set(Some("b.b"), Some(Level::No));
+        assert_eq!(s.below(Level::Remote, &users(), &[]), [(10021, 10021), ISOLATED]);
         assert_eq!((s.network(Some("a.a")), s.network(Some("b.b")), s.network(None)), (Network::Internet, Network::None, Network::Internet));
         // asked for on the command line
-        assert!(s.blocked(&users(), &["b.b".into()]).is_empty());
-        assert_eq!(s.blocked(&users(), &[ALL.into()]), [(10021, 10021), ISOLATED]);
+        assert!(s.below(Level::Remote, &users(), &["b.b".into()]).is_empty());
+        assert_eq!(s.below(Level::Remote, &users(), &[ALL.into()]), [(10021, 10021), ISOLATED]);
 
-        s.set(None, Some(false));
-        assert_eq!(s.blocked(&users(), &[]), [APPS, ISOLATED]);
-        assert_eq!(s.blocked(&users(), &[ALL.into()]), [(10021, 10021), ISOLATED]);
+        s.set(None, Some(Level::No));
+        assert_eq!(s.below(Level::Remote, &users(), &[]), [APPS, ISOLATED]);
+        assert_eq!(s.below(Level::Remote, &users(), &[ALL.into()]), [(10021, 10021), ISOLATED]);
         assert_eq!(s.network(None), Network::None);
-        s.set(Some("b.b"), Some(true));
-        assert_eq!(s.blocked(&users(), &[]), [(10000, 10020), (10022, 14999), ISOLATED]);
+        s.set(Some("b.b"), Some(Level::Yes));
+        assert_eq!(s.below(Level::Remote, &users(), &[]), [(10000, 10020), (10022, 14999), ISOLATED]);
         assert_eq!((s.network(None), s.network(Some("a.a"))), (Network::Internet, Network::None));
-        s.set(Some("a.a"), Some(true));
-        assert_eq!(s.blocked(&users(), &[]), [(10000, 10019), (10022, 14999), ISOLATED]);
+        s.set(Some("a.a"), Some(Level::Yes));
+        assert_eq!(s.below(Level::Remote, &users(), &[]), [(10000, 10019), (10022, 14999), ISOLATED]);
         s.set(Some("a.a"), None);
-        assert_eq!((s.own("a.a"), s.allows("a.a")), (None, false));
+        assert_eq!((s.own("a.a"), s.level("a.a")), (None, Level::No));
         // two with one id
         let shared = [("a.a".to_string(), 10021), ("b.b".to_string(), 10021)];
-        assert_eq!(s.blocked(&shared, &[]), [APPS, ISOLATED]);
+        assert_eq!(s.below(Level::Remote, &shared, &[]), [APPS, ISOLATED]);
+    }
+
+    #[test]
+    fn who_is_kept_to_the_internet() {
+        let mut s = Settings::default();
+        s.set(Some("b.b"), Some(Level::Remote));
+        assert!(s.below(Level::Remote, &users(), &[]).is_empty());
+        assert_eq!(s.below(Level::Yes, &users(), &[]), [(10021, 10021), ISOLATED]);
+        assert!(s.below(Level::Yes, &users(), &["b.b".into()]).is_empty());
+        assert_eq!((s.network(Some("b.b")), s.network(None)), (Network::Remote, Network::Internet));
+        s.set(None, Some(Level::No));
+        assert_eq!(s.network(None), Network::Remote);
+        assert_eq!(s.below(Level::Yes, &users(), &[]), [APPS, ISOLATED]);
+        assert_eq!(s.below(Level::Remote, &users(), &[]), [(10000, 10020), (10022, 14999), ISOLATED]);
+        assert_eq!(serde_json::to_string(&s.packages).unwrap(), r#"{"b.b":"remote"}"#);
+        assert!(serde_json::from_str::<Settings>(r#"{"enabled":"local"}"#).is_err());
     }
 
     #[test]
@@ -390,7 +482,7 @@ mod tests {
         assert!(s.forget("a.a") && !s.forget("a.a") && s == Settings::default());
         // (a file from before there was such a thing)
         let old: Settings = serde_json::from_str(r#"{"enabled":false,"packages":{"a.a":true}}"#).unwrap();
-        assert!(!old.may(Private::Microphone, "a.a") && !old.enabled() && old.allows("a.a"));
+        assert!(!old.may(Private::Microphone, "a.a") && old.enabled() == Level::No && old.level("a.a") == Level::Yes);
     }
 
     #[test]
@@ -405,8 +497,9 @@ mod tests {
         let paths = Paths { root: dir.join("root"), run: dir.join("run"), system: None };
         assert_eq!(Settings::load(&paths).unwrap(), Settings::default());
         let mut s = Settings::default();
-        s.set(None, Some(false));
-        s.set(Some("a.b"), Some(true));
+        s.set(None, Some(Level::No));
+        s.set(Some("a.b"), Some(Level::Yes));
+        s.set(Some("a.c"), Some(Level::Remote));
         s.allow(Private::Clipboard, "a.b", true);
         s.save(&paths).unwrap();
         assert_eq!(Settings::load(&paths).unwrap(), s);

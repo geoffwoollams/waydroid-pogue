@@ -1,5 +1,5 @@
 // For tests/block.sh. "probe": as a game, tries to get a packet out in every way sockets have, each to a port of its own.
-// "as UID": the same as that user.
+// "as UID": the same as that user. "as UID ADDRESS": whether that user's connection to the address is refused.
 // "sniff SECONDS": as Android's root, prints the ways that did get out, by the interface they left on.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -134,12 +134,28 @@ static int sniff(int seconds)
         if (!*line && name && port == 53) snprintf(line, sizeof line, "name %.*s", name[-1] < 40 ? name[-1] : 40, name);
         if (!*line && name && port == 5353) snprintf(line, sizeof line, "mdns %s", dev);
         if (!*line) continue;
+        // (where what may go only to the internet comes from: src/filter.rs)
+        const unsigned char from4[4] = { 10, 0, 2, 4 }, from6[16] = { 0xfd, 0x70, 0x6f, 0x67, 0x75, 0x65, [15] = 4 };
+        if (v6 ? !memcmp(b + 8, from6, 16) : !memcmp(b + 12, from4, 4)) strncat(line, " marked", sizeof line - strlen(line) - 1);
         int i = 0;
         while (i < n && strcmp(seen[i], line)) i++;
         if (i < n || n == 256) continue;
         strcpy(seen[n++], line);
         printf("OUT %s\n", line); fflush(stdout);
     }
+    return 0;
+}
+
+// Whether a connection to an address is refused, and how
+static int reach(const char *address)
+{
+    struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(9) };
+    inet_pton(AF_INET, address, &to.sin_addr);
+    int s = socket(AF_INET, SOCK_STREAM, 0), r;
+    struct timeval t = { 2, 0 };
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &t, sizeof t);
+    r = connect(s, (void *)&to, sizeof to);
+    printf("%s\n", r && errno == ENETUNREACH ? "refused" : "let through");
     return 0;
 }
 
@@ -151,6 +167,7 @@ int main(int c, char **v)
         gid_t inet = 3003; // (those who may use the network)
         int id = atoi(v[2]);
         if (setgroups(1, &inet) || setresgid(id, id, id) || setresuid(id, id, id)) { perror("as"); return 1; }
+        if (c > 3) return reach(v[3]);
     }
     return probe();
 }

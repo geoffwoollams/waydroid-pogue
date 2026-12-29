@@ -1,0 +1,716 @@
+diff --git a/conf.c b/conf.c
+index 3f1c661..019d3b8 100644
+--- a/conf.c
++++ b/conf.c
+@@ -12,7 +12,8 @@
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+  * Changed for waydroid-pogue in December 2026: a resolver at the host's main
+- * addresses goes by way of --dns-forward too, and --local-only
++ * addresses goes by way of --dns-forward too, --local-only, --internet-only and
++ * --internet-only-from
+  */
+ 
+ #include <arpa/inet.h>
+@@ -956,6 +957,9 @@ static void usage(const char *name, FILE *f, int status)
+ 		"  --freebind		Bind to any address for forwarding\n"
+ 		"  --no-map-gw		Don't map gateway address to host\n"
+ 		"  --local-only		Refuse connections to the internet\n"
++		"  --internet-only	Refuse all but connections to the internet\n"
++		"  --internet-only-from ADDR	The same for packets with this source\n"
++		"    can be specified zero to two times (for IPv4 and IPv6)\n"
+ 		"  --chroot-fallback	Use chroot() if pivot_root() fails\n"
+ 		"  -4, --ipv4-only	Enable IPv4 operation only\n"
+ 		"  -6, --ipv6-only	Enable IPv6 operation only\n"
+@@ -1579,6 +1583,8 @@ void conf(struct ctx *c, int argc, char **argv)
+ 		{"splice-only",	no_argument,		&c->splice_only, 1 },
+ 		{"freebind",	no_argument,		&c->freebind,	1 },
+ 		{"local-only",	no_argument,		&c->local_only,	1 },
++		{"internet-only", no_argument,		&c->internet_only, 1 },
++		{"internet-only-from", required_argument, NULL,		50 },
+ 		{"no-map-gw",	no_argument,		&no_map_gw,	1 },
+ 		{"ipv4-only",	no_argument,		NULL,		'4' },
+ 		{"ipv6-only",	no_argument,		NULL,		'6' },
+@@ -1903,6 +1909,12 @@ void conf(struct ctx *c, int argc, char **argv)
+ 			if (c->mode != MODE_PASTA)
+ 				die("--pass-fds is for pasta mode only");
+ 			break;
++		case 50:
++			if (!inet_pton(AF_INET, optarg, &c->internet_only4) &&
++			    !inet_pton(AF_INET6, optarg, &c->internet_only6))
++				die("Invalid address for --internet-only-from: %s",
++				    optarg);
++			break;
+ 		case 37:
+ 			p = optarg;
+ 
+diff --git a/fwd.c b/fwd.c
+index 0db1f98..f8f6a38 100644
+--- a/fwd.c
++++ b/fwd.c
+@@ -1005,14 +1005,31 @@ static bool fwd_is_local(const union inany_addr *addr)
+ 		return a >> 24 == 10 || a >> 20 == 0xac1 ||
+ 		       a >> 16 == 0xc0a8 || a >> 16 == 0xa9fe ||
+ 		       a >> 22 == 0x191 || a >> 28 == 0xe || a == 0xffffffff ||
+-		       nl_addr_is_attached(AF_INET, v4);
++		       nl_addr_is_attached(AF_INET, v4, 32);
+ 	}
+ 
+ 	return (addr->a6.s6_addr[0] & 0xfe) == 0xfc ||
+ 	       (addr->a6.s6_addr[0] == 0xfe &&
+ 		(addr->a6.s6_addr[1] & 0xc0) == 0x80) ||
+ 	       addr->a6.s6_addr[0] == 0xff ||
+-	       nl_addr_is_attached(AF_INET6, &addr->a6);
++	       nl_addr_is_attached(AF_INET6, &addr->a6, 128);
++}
++
++/**
++ * fwd_is_lookup() - Is this a name lookup at a nameserver we gave the guest?
++ * @c:		Execution context
++ * @proto:	Protocol (IP L4 protocol number)
++ * @ini:	Flow address information of the initiating side
++ *
++ * Return: true if it is
++ */
++static bool fwd_is_lookup(const struct ctx *c, uint8_t proto,
++			  const struct flowside *ini)
++{
++	return is_dns_flow(proto, ini) &&
++	       (fwd_is_given_dns(c, &ini->oaddr) ||
++		inany_equals4(&ini->oaddr, &c->ip4.dns_match) ||
++		inany_equals6(&ini->oaddr, &c->ip6.dns_match));
+ }
+ 
+ /**
+@@ -1034,12 +1051,116 @@ bool fwd_is_refused(const struct ctx *c, uint8_t proto,
+ 	if (!c->local_only || fwd_is_local(addr))
+ 		return false;
+ 
+-	if (!is_dns_flow(proto, &ini))
+-		return true;
++	return !fwd_is_lookup(c, proto, &ini);
++}
++
++/**
++ * fwd_is_public4() - Is this an IPv4 address of the internet, by itself?
++ * @v4:		Address
++ *
++ * Return: false for private, shared, link-local, loopback, multicast, broadcast
++ *         and reserved addresses, and those of "this network"
++ */
++static bool fwd_is_public4(const struct in_addr *v4)
++{
++	uint32_t a = ntohl(v4->s_addr);
++
++	return a >> 24 != 0 && a >> 24 != 10 && a >> 24 != 127 &&
++	       a >> 20 != 0xac1 && a >> 16 != 0xc0a8 && a >> 16 != 0xa9fe &&
++	       a >> 22 != 0x191 && a >> 28 < 0xe;
++}
++
++/**
++ * fwd_look() - Find out where an address leads now, for --internet-only
++ * @addr:	Address as the guest gave it
++ *
++ * Only what the host reaches by a default route is the internet: a VPN that
++ * links computers has a route of its own to them, one that is there for
++ * privacy has the default one, or two for one half of all addresses each.
++ *
++ * Return: where the address leads
++ */
++static enum fwd_reach fwd_look(const union inany_addr *addr)
++{
++	const struct in_addr *v4 = inany_v4(addr);
++	const uint8_t *a = addr->a6.s6_addr;
++	bool with_v4 = true;
++	struct in_addr in;
++	int len;
++
++	if (v4) {
++		if (!fwd_is_public4(v4) || nl_addr_is_attached(AF_INET, v4, 32))
++			return FWD_LOCAL;
++
++		len = nl_addr_route_len(AF_INET, v4);
++	} else {
++		const uint8_t nat64[12] = { 0x00, 0x64, 0xff, 0x9b };
++
++		/* IPv4 addresses in those of NAT64 and 6to4 */
++		if (!memcmp(a, nat64, sizeof(nat64)))
++			memcpy(&in, a + 12, sizeof(in));
++		else if (a[0] == 0x20 && a[1] == 0x02)
++			memcpy(&in, a + 2, sizeof(in));
++		else if ((a[0] & 0xe0) != 0x20) /* All that is given out */
++			return FWD_LOCAL;
++		else
++			with_v4 = false;
++
++		if (with_v4 && (!fwd_is_public4(&in) ||
++				nl_addr_is_attached(AF_INET, &in, 32) ||
++				nl_addr_route_len(AF_INET, &in) > 1))
++			return FWD_LOCAL;
++
++		/* A home gets more than the network the host is in: often a /56 */
++		if (nl_addr_is_attached(AF_INET6, &addr->a6, 56))
++			return FWD_LOCAL;
++
++		len = nl_addr_route_len(AF_INET6, &addr->a6);
++	}
++
++	return len < 0 ? FWD_NOWHERE : len > 1 ? FWD_LOCAL : FWD_INTERNET;
++}
++
++/**
++ * fwd_reach() - Where does an address lead, for --internet-only?
++ * @c:		Execution context
++ * @proto:	Protocol (IP L4 protocol number)
++ * @addr:	Address as the guest gave it
++ * @port:	Port as the guest gave it, 0 if there is none
++ * @now:	Current timestamp
++ *
++ * Networks come and go: what was found out is good for a second.
++ *
++ * Return: where the address leads. The nameservers we told the guest to use
++ *         count as the internet, for name lookups.
++ */
++enum fwd_reach fwd_reach(const struct ctx *c, uint8_t proto,
++			 const union inany_addr *addr, in_port_t port,
++			 const struct timespec *now)
++{
++	static struct {
++		union inany_addr addr;
++		struct timespec at;
++		enum fwd_reach reach;
++	} known[256], *k;
++	const struct flowside ini = { .oaddr = *addr, .oport = port };
++	unsigned i, h = 0;
++
++	if (fwd_is_lookup(c, proto, &ini))
++		return FWD_INTERNET;
++
++	for (i = 0; i < sizeof(addr->a6.s6_addr); i++)
++		h = h * 31 + addr->a6.s6_addr[i];
++
++	k = &known[h % ARRAY_SIZE(known)];
++	if (!k->at.tv_sec || !inany_equals(&k->addr, addr) ||
++	    timespec_diff_ms(now, &k->at) >= 1000) {
++		k->addr = *addr;
++		k->at = *now;
++		k->reach = fwd_look(addr);
++	}
+ 
+-	return !fwd_is_given_dns(c, addr) &&
+-	       !inany_equals4(addr, &c->ip4.dns_match) &&
+-	       !inany_equals6(addr, &c->ip6.dns_match);
++	return k->reach;
+ }
+ 
+ /**
+diff --git a/fwd.h b/fwd.h
+index bf14774..87ba12c 100644
+--- a/fwd.h
++++ b/fwd.h
+@@ -3,7 +3,8 @@
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  * Author: David Gibson <david@gibson.dropbear.id.au>
+  *
+- * Changed for waydroid-pogue in December 2026: --local-only
++ * Changed for waydroid-pogue in December 2026: --local-only, and
++ * --internet-only
+  */
+ 
+ #ifndef FWD_H
+@@ -69,6 +70,22 @@ bool nat_inbound(const struct ctx *c, const union inany_addr *addr,
+ 		 union inany_addr *translated);
+ bool fwd_is_refused(const struct ctx *c, uint8_t proto,
+ 		    const union inany_addr *addr, in_port_t port);
++
++/**
++ * enum fwd_reach - Where an address leads, for --internet-only
++ * @FWD_INTERNET:	To the internet
++ * @FWD_LOCAL:		To the host, to a network of its own, or to a VPN's
++ * @FWD_NOWHERE:	The host has no route to it now
++ */
++enum fwd_reach {
++	FWD_INTERNET,
++	FWD_LOCAL,
++	FWD_NOWHERE,
++};
++
++enum fwd_reach fwd_reach(const struct ctx *c, uint8_t proto,
++			 const union inany_addr *addr, in_port_t port,
++			 const struct timespec *now);
+ uint8_t fwd_nat_from_tap(const struct ctx *c, uint8_t proto,
+ 			 const struct flowside *ini, struct flowside *tgt);
+ uint8_t fwd_nat_from_splice(const struct fwd_rule *rule, uint8_t proto,
+diff --git a/netlink.c b/netlink.c
+index fdd93c8..b9cc429 100644
+--- a/netlink.c
++++ b/netlink.c
+@@ -12,7 +12,8 @@
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+  * Changed for waydroid-pogue in December 2026: --no-map-gw keeps all of the
+- * host's own addresses from the guest, and --local-only refuses the internet
++ * host's own addresses from the guest, and --local-only refuses the internet,
++ * --internet-only all else
+  */
+ 
+ #include <sched.h>
+@@ -334,6 +335,7 @@ bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi)
+  * nl_addr_is_attached() - Is an address in a network the host is in now?
+  * @af:		Address family, AF_INET or AF_INET6
+  * @addr:	Address, struct in_addr or struct in6_addr
++ * @most:	Longest prefix to compare: networks smaller than that count as large
+  *
+  * By the addresses of the host's interfaces, not by its routes: a VPN may take
+  * the whole internet without a gateway. Like nl_addr_is_host(), it neither waits
+@@ -341,7 +343,7 @@ bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi)
+  *
+  * Return: true if one of the host's interfaces is in the same network
+  */
+-bool nl_addr_is_attached(sa_family_t af, const void *addr)
++bool nl_addr_is_attached(sa_family_t af, const void *addr, unsigned most)
+ {
+ 	size_t alen = af == AF_INET ? sizeof(struct in_addr)
+ 				    : sizeof(struct in6_addr);
+@@ -385,8 +387,9 @@ bool nl_addr_is_attached(sa_family_t af, const void *addr)
+ 			for (rta = IFA_RTA(ifa), na = IFA_PAYLOAD(nh);
+ 			     RTA_OK(rta, na); rta = RTA_NEXT(rta, na)) {
+ 				const uint8_t *a = RTA_DATA(rta), *b = addr;
+-				unsigned whole = ifa->ifa_prefixlen / 8;
+-				unsigned rest = ifa->ifa_prefixlen % 8;
++				unsigned len = MIN(ifa->ifa_prefixlen, most);
++				unsigned whole = len / 8;
++				unsigned rest = len % 8;
+ 
+ 				if (rta->rta_type != IFA_ADDRESS ||
+ 				    RTA_PAYLOAD(rta) != alen)
+@@ -402,6 +405,66 @@ bool nl_addr_is_attached(sa_family_t af, const void *addr)
+ 	return found;
+ }
+ 
++/**
++ * nl_addr_route_len() - How specific is the route the host has to an address?
++ * @af:		Address family, AF_INET or AF_INET6
++ * @addr:	Address, struct in_addr or struct in6_addr
++ *
++ * By all of the host's rules and tables, as they are now. Like
++ * nl_addr_is_host(), it neither waits nor terminates.
++ *
++ * Return: length of the prefix of the route the host would use, 0 for a default
++ *         one, 128 if that one refuses, -1 if there is none
++ */
++int nl_addr_route_len(sa_family_t af, const void *addr)
++{
++	size_t alen = af == AF_INET ? sizeof(struct in_addr)
++				    : sizeof(struct in6_addr);
++	struct {
++		struct nlmsghdr nlh;
++		struct rtmsg rtm;
++		char attrs[RTA_SPACE(sizeof(struct in6_addr))];
++	} req = {
++		.nlh.nlmsg_type		= RTM_GETROUTE,
++		.nlh.nlmsg_flags	= NLM_F_REQUEST,
++		.nlh.nlmsg_len		= offsetof(__typeof__(req), attrs) +
++					  RTA_SPACE(alen),
++		.nlh.nlmsg_seq		= nl_seq++,
++		.rtm.rtm_family		= af,
++		.rtm.rtm_dst_len	= alen * 8,
++		.rtm.rtm_flags		= RTM_F_FIB_MATCH,
++	};
++	char buf[8192] __attribute__((aligned(__alignof__(struct nlmsghdr))));
++	struct rtattr *rta = (struct rtattr *)req.attrs;
++	ssize_t n;
++
++	rta->rta_type = RTA_DST;
++	rta->rta_len = RTA_LENGTH(alen);
++	memcpy(RTA_DATA(rta), addr, alen);
++
++	if (send(nl_sock, &req, req.nlh.nlmsg_len, MSG_DONTWAIT) < 0)
++		return -1;
++
++	/* The kernel has answered by the time send() returns */
++	while ((n = recv(nl_sock, buf, sizeof(buf), MSG_DONTWAIT)) > 0) {
++		const struct nlmsghdr *nh = (struct nlmsghdr *)buf;
++		const struct rtmsg *rtm = NLMSG_DATA(nh);
++
++		if (!NLMSG_OK(nh, n) || nh->nlmsg_seq != req.nlh.nlmsg_seq)
++			continue; /* Left over from something else */
++
++		if (nh->nlmsg_type != RTM_NEWROUTE ||
++		    nh->nlmsg_len < NLMSG_LENGTH(sizeof(*rtm)))
++			return -1;
++
++		/* (a transparent proxy may have everything delivered locally) */
++		return rtm->rtm_type == RTN_UNICAST || rtm->rtm_type == RTN_LOCAL ?
++		       rtm->rtm_dst_len : 128;
++	}
++
++	return -1;
++}
++
+ /**
+  * nl_get_ext_if() - Get interface index supporting IP version being probed
+  * @s:	Netlink socket
+diff --git a/netlink.h b/netlink.h
+index a6e41bd..2d172a0 100644
+--- a/netlink.h
++++ b/netlink.h
+@@ -18,7 +18,8 @@ extern int nl_sock_ns;
+ 
+ void nl_sock_init(const struct ctx *c, bool ns);
+ unsigned int nl_get_ext_if(int s, sa_family_t af);
+-bool nl_addr_is_attached(sa_family_t af, const void *addr);
++bool nl_addr_is_attached(sa_family_t af, const void *addr, unsigned most);
++int nl_addr_route_len(sa_family_t af, const void *addr);
+ bool nl_addr_is_host(sa_family_t af, const void *addr, unsigned int ifi);
+ int nl_route_get_def(int s, unsigned int ifi, sa_family_t af, void *gw);
+ int nl_route_set_def(int s, unsigned int ifi, sa_family_t af, const void *gw);
+diff --git a/passt.1 b/passt.1
+index 8c8ce06..48a0bd7 100644
+--- a/passt.1
++++ b/passt.1
+@@ -1,7 +1,8 @@
+ .\" SPDX-License-Identifier: GPL-2.0-or-later
+ .\" Copyright (c) 2020-2022 Red Hat GmbH
+ .\" Author: Stefano Brivio <sbrivio@redhat.com>
+-.\" Changed for waydroid-pogue in December 2026: --local-only, and --no-map-gw
++.\" Changed for waydroid-pogue in December 2026: --local-only, --internet-only,
++.\" --internet-only-from and --no-map-gw
+ .TH passt 1
+ 
+ .SH NAME
+@@ -394,6 +395,18 @@ Refuse connections and datagrams of the guest to anything but private,
+ link-local, shared and multicast addresses, and the networks the host's
+ interfaces are in. The resolvers given to the guest go on answering.
+ 
++.TP
++.BR \-\-internet-only
++Refuse connections and datagrams of the guest to anything but public addresses
++that the host reaches by a default route: nothing on the host, in the networks
++it is in, or in a VPN that has routes of its own. The host's routes are looked
++at again while it runs. The resolvers given to the guest go on answering.
++
++.TP
++.BR \-\-internet-only-from " " \fIaddr
++The same, only for packets the guest sends from this address. This option can be
++specified zero (for defaults) to two times (once for IPv4, once for IPv6).
++
+ .TP
+ .BR \-\-no-map-gw
+ Don't remap TCP connections and untracked UDP traffic, with the gateway address
+diff --git a/passt.h b/passt.h
+index f512a46..1f6a6b0 100644
+--- a/passt.h
++++ b/passt.h
+@@ -2,7 +2,8 @@
+  * Copyright (c) 2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+- * Changed for waydroid-pogue in December 2026: --local-only
++ * Changed for waydroid-pogue in December 2026: --local-only, and
++ * --internet-only
+  */
+ 
+ #ifndef PASST_H
+@@ -236,6 +237,9 @@ struct ip6_ctx {
+  * @host_lo_to_ns_lo:	Map host loopback addresses to ns loopback addresses
+  * @freebind:		Allow binding of non-local addresses for forwarding
+  * @local_only:	Guest reaches only the networks the host is in, and private ones
++ * @internet_only:	Guest reaches only what the host reaches by its default route
++ * @internet_only4:	The same for packets from this address, if there is one
++ * @internet_only6:	The same for packets from this address, if there is one
+  * @chroot_fallback:	Use chroot() in case pivot_root() fails
+  * @low_wmem:		Low probed net.core.wmem_max
+  * @low_rmem:		Low probed net.core.rmem_max
+@@ -329,6 +333,9 @@ struct ctx {
+ 	int host_lo_to_ns_lo;
+ 	int freebind;
+ 	int local_only;
++	int internet_only;
++	struct in_addr internet_only4;
++	struct in6_addr internet_only6;
+ 	bool chroot_fallback;
+ 
+ 	int low_wmem;
+diff --git a/tap.c b/tap.c
+index ec5e546..b5d7020 100644
+--- a/tap.c
++++ b/tap.c
+@@ -11,6 +11,8 @@
+  * Copyright (c) 2020-2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
++ * Changed for waydroid-pogue in December 2026: --internet-only
++ *
+  */
+ 
+ #include <sched.h>
+@@ -716,6 +718,155 @@ static bool tap4_is_fragment(const struct iphdr *iph,
+ 	return false;
+ }
+ 
++/**
++ * tap4_is_kept() - Is this the address given with --internet-only-from?
++ * @c:		Execution context
++ * @saddr:	Source address of a packet
++ *
++ * Return: true if it is
++ */
++static bool tap4_is_kept(const struct ctx *c, in_addr_t saddr)
++{
++	return saddr && saddr == c->internet_only4.s_addr;
++}
++
++/**
++ * tap6_is_kept() - Is this the address given with --internet-only-from?
++ * @c:		Execution context
++ * @saddr:	Source address of a packet
++ *
++ * Return: true if it is
++ */
++static bool tap6_is_kept(const struct ctx *c, const struct in6_addr *saddr)
++{
++	return !IN6_IS_ADDR_UNSPECIFIED(saddr) &&
++	       IN6_ARE_ADDR_EQUAL(saddr, &c->internet_only6);
++}
++
++/**
++ * tap_refused() - Refuse a packet that doesn't go to the internet, if it has to
++ * @c:		Execution context
++ * @af:		Address family, AF_INET or AF_INET6
++ * @l3h:	Its IPv4 or IPv6 header
++ * @proto:	Its protocol (IP L4 protocol number)
++ * @l4:		What follows its headers for IP
++ * @now:	Current timestamp
++ *
++ * The guest is told at once. What is on its way when the host's networks change
++ * waits, if there is no route, and is ended if the route is a local one now.
++ *
++ * Return: true if there is nothing left to do with the packet
++ */
++static bool tap_refused(const struct ctx *c, sa_family_t af,
++			const void *l3h, uint8_t proto,
++			const struct iov_tail *l4, const struct timespec *now)
++{
++	const struct ipv6hdr *ip6h = l3h;
++	const struct iphdr *ip4h = l3h;
++	struct iov_tail data = *l4;
++	struct tcphdr th_storage;
++	const struct tcphdr *th;
++	struct {
++		union {
++			struct icmphdr icmp4;
++			struct icmp6hdr icmp6;
++		};
++		union {
++			struct {
++				struct iphdr ip4h;
++				uint8_t l4_4[8];
++			} __attribute__((packed));
++			struct {
++				struct ipv6hdr ip6h;
++				uint8_t l4_6[sizeof(struct tcphdr)];
++			} __attribute__((packed));
++		};
++	} __attribute__((packed, aligned(__alignof__(unsigned)))) msg = { 0 };
++	enum fwd_reach reach;
++	union inany_addr to;
++	in_port_t port = 0;
++	size_t l4len;
++
++	if (!c->internet_only &&
++	    !(af == AF_INET ? tap4_is_kept(c, ip4h->saddr) :
++			      tap6_is_kept(c, &ip6h->saddr)))
++		return false;
++
++	l4len = iov_tail_size(&data);
++	memset(&th_storage, 0, sizeof(th_storage));
++	if (proto == IPPROTO_TCP) {
++		if (!(th = IOV_PEEK_HEADER(&data, th_storage)))
++			return true;
++		port = ntohs(th->dest);
++	} else {
++		/* (a header for UDP or ICMP is what there is of it) */
++		const struct udphdr *uh;
++		struct udphdr uh_storage;
++
++		if (!(uh = IOV_PEEK_HEADER(&data, uh_storage)))
++			return true;
++		memcpy(&th_storage, uh, sizeof(*uh));
++		th = &th_storage;
++		if (proto == IPPROTO_UDP)
++			port = ntohs(uh->dest);
++	}
++
++	if (af == AF_INET)
++		inany_from_af(&to, af, &ip4h->daddr);
++	else
++		inany_from_af(&to, af, &ip6h->daddr);
++
++	reach = fwd_reach(c, proto, &to, port, now);
++	if (reach == FWD_INTERNET)
++		return false;
++
++	if (proto == IPPROTO_TCP && !(th->syn && !th->ack)) {
++		if (reach == FWD_NOWHERE)
++			return true;
++
++		if (af == AF_INET)
++			tcp_rst_no_conn(c, af, &ip4h->saddr, &ip4h->daddr, 0,
++					th, l4len);
++		else
++			tcp_rst_no_conn(c, af, &ip6h->saddr, &ip6h->daddr,
++					ip6_get_flow_lbl(ip6h), th, l4len);
++		return true;
++	}
++
++	/* Nobody is told about these */
++	if (inany_is_multicast(&to) || inany_is_unspecified(&to) ||
++	    inany_equals4(&to, &(struct in_addr){ htonl(INADDR_BROADCAST) }))
++		return true;
++
++	if (af == AF_INET) {
++		struct in_addr src = { ip4h->daddr }, dst = { ip4h->saddr };
++
++		msg.icmp4.type = ICMP_DEST_UNREACH;
++		/* The one for "unreachable" that sockets for UDP hear of */
++		msg.icmp4.code = ICMP_NET_ANO;
++		msg.ip4h = *ip4h;
++		msg.ip4h.ihl = sizeof(msg.ip4h) / 4;
++		memcpy(msg.l4_4, th, sizeof(msg.l4_4));
++		tap_icmp4_send(c, src, dst, &msg, c->our_tap_mac,
++			       sizeof(msg.icmp4) + sizeof(msg.ip4h) +
++			       sizeof(msg.l4_4));
++	} else {
++		struct in6_addr src = ip6h->daddr, dst = ip6h->saddr;
++
++		msg.icmp6.icmp6_type = ICMPV6_DEST_UNREACH;
++		msg.icmp6.icmp6_code = proto == IPPROTO_UDP ?
++				       ICMPV6_PORT_UNREACH : ICMPV6_NOROUTE;
++		msg.ip6h = *ip6h;
++		msg.ip6h.nexthdr = proto;
++		memcpy(msg.l4_6, th, sizeof(msg.l4_6));
++		tap_icmp6_send(c, &src, &dst, &msg, c->our_tap_mac,
++			       sizeof(msg.icmp6) + sizeof(msg.ip6h) +
++			       sizeof(msg.l4_6));
++	}
++
++	return true;
++}
++
+ /**
+  * tap4_handler() - IPv4 and ARP packet handler for tap file descriptor
+  * @c:		Execution context
+@@ -780,7 +931,8 @@ resume:
+ 			continue;
+ 
+ 		if (!fwd_get_addr(c, AF_INET, true, CONF_ADDR_USER) &&
+-		    iph->saddr && c->ip4.addr_seen.s_addr != iph->saddr)
++		    iph->saddr && c->ip4.addr_seen.s_addr != iph->saddr &&
++		    !tap4_is_kept(c, iph->saddr))
+ 			c->ip4.addr_seen.s_addr = iph->saddr;
+ 
+ 		if (!iov_drop_header(&data, hlen))
+@@ -804,6 +956,9 @@ resume:
+ 
+ 			tap_packet_debug(iph, NULL, NULL, 0, NULL, 1);
+ 
++			if (tap_refused(c, AF_INET, iph, iph->protocol, &data, now))
++				continue;
++
+ 			icmp_tap_handler(c, PIF_TAP, AF_INET,
+ 					 &iph->saddr, &iph->daddr,
+ 					 &data, now);
+@@ -828,6 +983,9 @@ resume:
+ 			continue;
+ 		}
+ 
++		if (tap_refused(c, AF_INET, iph, iph->protocol, &data, now))
++			continue;
++
+ #define L4_MATCH(iph, uh, seq)							\
+ 	((seq)->protocol == (iph)->protocol &&					\
+ 	 (seq)->source   == (uh)->source    && (seq)->dest  == (uh)->dest &&	\
+@@ -1054,7 +1212,8 @@ resume:
+ 				fwd_set_addr(c, &addr, CONF_ADDR_GEN, 64);
+ 			}
+ 		} else if (!fwd_get_addr(c, AF_INET6, true, CONF_ADDR_USER) &&
+-			   !IN6_IS_ADDR_UNSPECIFIED(saddr)) {
++			   !IN6_IS_ADDR_UNSPECIFIED(saddr) &&
++			   !tap6_is_kept(c, saddr)) {
+ 			c->ip6.addr_seen = *saddr;
+ 		}
+ 
+@@ -1073,6 +1232,9 @@ resume:
+ 
+ 			tap_packet_debug(NULL, ip6h, NULL, proto, NULL, 1);
+ 
++			if (tap_refused(c, AF_INET6, ip6h, proto, &data, now))
++				continue;
++
+ 			icmp_tap_handler(c, PIF_TAP, AF_INET6,
+ 					 saddr, daddr, &data, now);
+ 			continue;
+@@ -1096,6 +1258,9 @@ resume:
+ 			continue;
+ 		}
+ 
++		if (tap_refused(c, AF_INET6, ip6h, proto, &data, now))
++			continue;
++
+ #define L4_MATCH(ip6h, proto, uh, seq)					\
+ 		((seq)->protocol == (proto)                &&		\
+ 		 (seq)->source   == (uh)->source           &&		\
+diff --git a/tcp.c b/tcp.c
+index ac4a9a3..bcab3f2 100644
+--- a/tcp.c
++++ b/tcp.c
+@@ -11,7 +11,8 @@
+  * Copyright (c) 2020-2022 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
+  *
+- * Changed for waydroid-pogue in December 2026: --local-only
++ * Changed for waydroid-pogue in December 2026: --local-only, and
++ * --internet-only
+  */
+ 
+ /**
+@@ -2267,10 +2268,9 @@ static void tcp_conn_from_sock_finish(const struct ctx *c,
+  * @th:		TCP header of the packet we're responding to
+  * @l4len:	Packet length, including TCP header
+  */
+-static void tcp_rst_no_conn(const struct ctx *c, int af,
+-			    const void *saddr, const void *daddr,
+-			    uint32_t flow_lbl,
+-			    const struct tcphdr *th, size_t l4len)
++void tcp_rst_no_conn(const struct ctx *c, int af,
++		     const void *saddr, const void *daddr, uint32_t flow_lbl,
++		     const struct tcphdr *th, size_t l4len)
+ {
+ 	struct iov_tail payload = IOV_TAIL(NULL, 0, 0);
+ 	struct tcphdr *rsth;
+diff --git a/tcp.h b/tcp.h
+index 6acbafb..19e2964 100644
+--- a/tcp.h
++++ b/tcp.h
+@@ -1,6 +1,8 @@
+ /* SPDX-License-Identifier: GPL-2.0-or-later
+  * Copyright (c) 2021 Red Hat GmbH
+  * Author: Stefano Brivio <sbrivio@redhat.com>
++ *
++ * Changed for waydroid-pogue in December 2026: --internet-only
+  */
+ 
+ #ifndef TCP_H
+@@ -24,6 +26,11 @@ void tcp_listen_handler(const struct ctx *c, union epoll_ref ref,
+ 			const struct timespec *now);
+ void tcp_sock_handler(const struct ctx *c, union epoll_ref ref,
+ 		      uint32_t events, const struct timespec *now);
++struct tcphdr;
++
++void tcp_rst_no_conn(const struct ctx *c, int af,
++		     const void *saddr, const void *daddr, uint32_t flow_lbl,
++		     const struct tcphdr *th, size_t l4len);
+ unsigned int tcp_tap_handler(const struct ctx *c, uint8_t pif, sa_family_t af,
+ 			     const void *saddr, const void *daddr,
+ 			     uint32_t flow_lbl, const struct pool *p, int idx,

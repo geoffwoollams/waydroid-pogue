@@ -23,18 +23,24 @@ const DNS_ADDR: &str = "10.0.2.3";
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Network {
     Internet,
+    /// What this computer reaches by its default route: nothing on it, in its networks, or in a VPN that links computers.
+    Remote,
     /// The networks this computer is in, and VPNs.
     Local,
     None,
 }
 
 impl Network {
-    pub const OPTIONS: [&str; 2] = ["--no-network", "--local-network"];
+    pub const OPTIONS: [&str; 3] = ["--no-network", "--local-network", "--internet-only"];
 
     /// What was asked for, if anything was: otherwise the settings say (access.rs).
     pub fn of(args: &[String]) -> Option<Network> {
         let has = |o: &str| args.iter().any(|a| a == o);
-        if has("--no-network") { Some(Network::None) } else { has("--local-network").then_some(Network::Local) }
+        // (neither of the two that leave each other nothing)
+        if has("--no-network") || has("--local-network") && has("--internet-only") {
+            return Some(Network::None);
+        }
+        if has("--internet-only") { Some(Network::Remote) } else { has("--local-network").then_some(Network::Local) }
     }
 }
 
@@ -47,6 +53,12 @@ pub struct State {
     /// Whether that is only the local one.
     #[serde(default)]
     pub local: bool,
+    /// Whether that is only the internet.
+    #[serde(default)]
+    pub remote: bool,
+    /// Whether single games can be kept to the internet: pasta knows the address that filter.rs gives them.
+    #[serde(default)]
+    pub marks: bool,
     /// The games that the network was asked for on the command line (access.rs).
     #[serde(default)]
     pub asked: Vec<String>,
@@ -63,10 +75,11 @@ pub struct State {
 
 impl State {
     pub fn reaches(&self) -> Network {
-        match (self.network, self.local) {
-            (false, _) => Network::None,
-            (true, true) => Network::Local,
-            (true, false) => Network::Internet,
+        match (self.network, self.local, self.remote) {
+            (false, ..) => Network::None,
+            (_, true, _) => Network::Local,
+            (_, _, true) => Network::Remote,
+            _ => Network::Internet,
         }
     }
     /// The home's running Android.
@@ -319,13 +332,14 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     shared::note(paths, pid)?;
     bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, show, run: &paths.run }, log_file(paths))?;
 
+    let mut marks = false;
     let result = (|| -> Result<PathBuf> {
         ids.apply(pid).context("giving Android its user ids")?;
         let userns = std::fs::File::open(format!("/proc/{pid}/ns/user"))?;
         // systemd takes a moment: start the network meanwhile.
         let scope = Scope::ask(session, pid)?;
         if network != Network::None {
-            start_network(pid, paths, network == Network::Local)?;
+            marks = start_network(pid, paths, network)?;
             if !paths.settled().exists() {
                 // The first time it is paused before Android runs: settle lets it go on.
                 signal_network(paths, &[libc::SIGSTOP]);
@@ -362,6 +376,8 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         start_time: sys::start_time(pid).unwrap_or(0),
         network: network != Network::None,
         local: network == Network::Local,
+        remote: network == Network::Remote,
+        marks,
         asked: Vec::new(),
         blocks: false,
         cgroup,
@@ -622,14 +638,18 @@ fn stop_network(paths: &Paths) {
     signal_network(paths, &[libc::SIGTERM, libc::SIGCONT]);
 }
 
-fn start_network(pid: i32, paths: &Paths, local: bool) -> Result<()> {
+/// Whether it can keep single games to the internet.
+fn start_network(pid: i32, paths: &Paths, network: Network) -> Result<bool> {
     let Some(pasta) = which("pasta") else {
         log::warn("pasta not found: Android has no network");
-        return Ok(());
+        return Ok(false);
     };
-    if !ours(&pasta) {
-        if local {
-            bail!("the system's pasta can't keep Android to the local network");
+    let ours = ours(&pasta);
+    if !ours {
+        match network {
+            Network::Local => bail!("the system's pasta can't keep Android to the local network"),
+            Network::Remote => bail!("the system's pasta can't keep Android to the internet"),
+            _ => {}
         }
         log::warn("using the system's pasta: Android can reach services on this computer's other addresses");
     }
@@ -643,8 +663,10 @@ fn start_network(pid: i32, paths: &Paths, local: bool) -> Result<()> {
     // reading the host's resolv.conf, leaving nothing to forward to.
     let status = Command::new(pasta)
         .args(["--quiet", "-I", "eth0", "-t", "none", "-u", "none", "-T", "none", "-U", "none"])
-        // (--local-only is patches/passt's too)
-        .args(local.then_some("--local-only"))
+        // (these are patches/passt's too)
+        .args((network == Network::Local).then_some("--local-only"))
+        .args((network == Network::Remote).then_some("--internet-only"))
+        .args(crate::filter::FROM.iter().filter(|_| ours).flat_map(|a| ["--internet-only-from".into(), a.to_string()]))
         .args(["--no-map-gw", "--dns-forward", DNS_ADDR, "--dhcp-dns", "-P"])
         .arg(&pidfile)
         // It joins the container's user namespace as well, and runs as the player.
@@ -657,7 +679,7 @@ fn start_network(pid: i32, paths: &Paths, local: bool) -> Result<()> {
     if !status.success() {
         bail!("pasta failed ({status})");
     }
-    Ok(())
+    Ok(ours)
 }
 
 /// Removes a cgroup and every cgroup inside it (deepest first).
@@ -1015,6 +1037,8 @@ mod tests {
             start_time: sys::start_time(pid).unwrap(),
             network: false,
             local: false,
+            remote: false,
+            marks: false,
             asked: vec![],
             blocks: false,
             cgroup: "/nonexistent".into(),
@@ -1078,6 +1102,7 @@ mod tests {
         assert_eq!((of(&["launch", "a.b"]), of(&["a.b", "--local-network"])), (None, Some(Network::Local)));
         // (the stricter one)
         assert_eq!(of(&["--local-network", "--no-network"]), Some(Network::None));
+        assert_eq!((of(&["a.b", "--internet-only"]), of(&["--internet-only", "--local-network"])), (Some(Network::Remote), Some(Network::None)));
         // (as an older one wrote it)
         let old: State = serde_json::from_str(r#"{"pid":1,"start_time":2,"network":true,"cgroup":"/x"}"#).unwrap();
         assert_eq!(old.reaches(), Network::Internet);

@@ -1,7 +1,7 @@
 //! `packages`: what is installed, with its name, internet access and size; `clearcache` and `cleardata`. Android isn't
 //! started for them.
 
-use crate::access::{Private, Settings};
+use crate::access::{Level, Private, Settings};
 use crate::android::{check_package_name, known_apps, Android};
 use crate::paths::{Paths, Session};
 use crate::{apk, container, userns};
@@ -28,6 +28,8 @@ pub struct Package {
     internet: &'static str,
     /// What it comes to.
     internet_allowed: bool,
+    /// Whether that is all it may reach: nothing on this computer or in its networks.
+    internet_only: bool,
     microphone: bool,
     clipboard: bool,
     /// On the disk, saves and all, in bytes
@@ -122,12 +124,9 @@ pub fn all(session: &Session, paths: &Paths) -> Result<Vec<Package>> {
         .map(|p| Package {
             version_code: apk::installed(paths, &p).map(|a| a.version.to_string()).unwrap_or_default(),
             label: apps.iter().find(|a| a.package == p).map_or_else(|| p.clone(), |a| a.label.clone()),
-            internet: match settings.own(&p) {
-                Some(true) => "enabled",
-                Some(false) => "disabled",
-                None => "default",
-            },
-            internet_allowed: settings.allows(&p),
+            internet: settings.own(&p).map_or("default", Level::word),
+            internet_allowed: settings.level(&p) != Level::No,
+            internet_only: settings.level(&p) == Level::Remote,
             microphone: settings.may(Private::Microphone, &p),
             clipboard: settings.may(Private::Clipboard, &p),
             size: sizes.get(&p).map_or(0, |s| s.all),
@@ -274,9 +273,9 @@ fn size(path: &Path) -> u64 {
 }
 
 /// For people to read.
-pub fn table(packages: &[Package], enabled: bool) -> String {
+pub fn table(packages: &[Package], all: Level) -> String {
     let word = |on: bool| if on { "enabled" } else { "disabled" };
-    let default = format!("default ({})", word(enabled));
+    let default = format!("default ({})", all.word());
     let mut rows = vec![["NAME", "PACKAGE", "INTERNET", "MIC", "CLIPBOARD", "SIZE", "CACHE"].map(String::from)];
     rows.extend(packages.iter().map(|p| {
         let internet = if p.internet == "default" { &default } else { p.internet };
@@ -310,10 +309,10 @@ mod tests {
     #[test]
     fn a_table() {
         let one = |label: &str, internet, size| Package {
-            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, microphone: size > 1_000_000,
+            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, internet_only: false, microphone: size > 1_000_000,
             clipboard: false, size, cache: size / 2,
         };
-        let t = table(&[one("Kōwhai\x1b[2J", "default", 1_240_000_000), one("B", "disabled", 90_000)], true);
+        let t = table(&[one("Kōwhai\x1b[2J", "default", 1_240_000_000), one("B", "disabled", 90_000)], Level::Yes);
         assert_eq!(t, "NAME       PACKAGE  INTERNET           MIC       CLIPBOARD    SIZE   CACHE\n\
                        Kōwhai[2J  a.b      default (enabled)  enabled   disabled   1.2 GB  620 MB\n\
                        B          a.b      disabled           disabled  disabled   0.1 MB  0.0 MB\n");

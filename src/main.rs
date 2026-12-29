@@ -44,7 +44,7 @@ mod x11;
 mod x11_clipboard;
 mod x11_input;
 
-use access::{Private, Settings};
+use access::{Level, Private, Settings};
 use anyhow::{bail, Context, Result};
 use container::Network;
 use paths::{Paths, Session};
@@ -53,7 +53,7 @@ use std::time::{Duration, Instant};
 
 /// What a program that uses this one may ask for in `version --json`: a second Android beside the first (WAYDROID_POGUE_SYSTEM),
 /// `launch --with` and `install --from`.
-const CAN: [&str; 3] = ["second-home", "with", "install-from"];
+const CAN: [&str; 4] = ["second-home", "with", "install-from", "internet-only"];
 
 const USAGE: &str = "usage: waydroid-pogue <command>
 
@@ -61,9 +61,11 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   download [arm]            download Android and what this computer needs for it (about 460 MB), or newer
                             versions; with arm also what runs ARM-only games
   setup                     (as root, once) add what `check` lists under setup
-  start [--no-network | --local-network] [--fullscreen] [--menu]
+  start [--no-network | --local-network | --internet-only] [--fullscreen] [--menu]
                             start Android and wait until it is ready. --local-network: nothing on the internet
                             can be reached, only your own network and VPNs
+                            --internet-only: only the internet, and nothing else on this computer, in your
+                            network or in a VPN that links computers
   stop [--now]              stop Android. A game that is running is closed first, so that it can save, unless --now
   status                    whether Android is running (JSON)
   install                   install waydroid-pogue itself, for you alone and without root: the command, an entry
@@ -85,8 +87,9 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             the microphone and the clipboard, sizes, and how much of that is cache. Android isn't started
   list                      installed packages, asked of Android (JSON)
   disablenet [package]      no internet for games, or for one game: it then has no network at all. Kept until changed
+  limitnet [package]        only the internet for games, or for one game: see --internet-only
   enablenet [package]       the internet for games again, or for one game. A game's own setting counts for more than
-                            the one for all, and --no-network or --local-network for more than both
+                            the one for all, and the options of start for more than both
   defaultnet <package>      take a game's own setting away again
   enablemic <package>       let a game listen to the microphone. Without this it hears only silence
   disablemic <package>      no longer
@@ -96,7 +99,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   clearcache [package]      delete what a game, or every game, only keeps to be faster. Saves stay
   cleardata <package> [--yes]
                             delete a game's saves and settings, as if it had just been installed. Asks first, unless --yes
-  launch <package> [--no-network | --local-network] [--fullscreen] [--menu] [--keep-running]
+  launch <package> [--no-network | --local-network | --internet-only] [--fullscreen] [--menu] [--keep-running]
          [--controller <id>]... [--with <folder>]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
@@ -109,11 +112,11 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             --with: a network cable to another Android of yours, whose folder that is, so that
                             a game there and this one find each other
   controllers               the controllers that are plugged in, with their ids and names (JSON)
-  shortcut <package> [--no-network | --local-network] [--fullscreen] [--menu] [--controller <id>]...
+  shortcut <package> [--no-network | --local-network | --internet-only] [--fullscreen] [--menu] [--controller <id>]...
                             put the game, with its icon, on the desktop and in its menu
   shortcut --remove <package>
                             take it away again (uninstall does too)
-  open <file> [--no-network | --local-network] [--fullscreen] [--menu] [--controller <id>]...
+  open <file> [--no-network | --local-network | --internet-only] [--fullscreen] [--menu] [--controller <id>]...
                             start the game in an .apk / .xapk / .apks / .apkm file. It is installed first if it
                             isn't yet, or updated if the file is newer (saves stay); a newer one is kept
   open --register           have a double click on such files do that (--unregister: no longer)
@@ -400,7 +403,7 @@ fn run(args: &[String]) -> Result<i32> {
             packages::clear_data(&session, &paths, package, !options.is_empty())?;
             Ok(0)
         }
-        "disablenet" | "enablenet" | "defaultnet" => {
+        "disablenet" | "limitnet" | "enablenet" | "defaultnet" => {
             internet(&paths, cmd, &args[1..])?;
             Ok(0)
         }
@@ -483,20 +486,23 @@ fn internet(paths: &Paths, cmd: &str, args: &[String]) -> Result<()> {
     }
     let mut access = Settings::load(paths)?;
     access.set(package, match cmd {
-        "enablenet" => Some(true),
-        "disablenet" => Some(false),
+        "enablenet" => Some(Level::Yes),
+        "disablenet" => Some(Level::No),
+        "limitnet" => Some(Level::Remote),
         _ => None,
     });
     access.save(paths)?;
-    let word = |on: bool| if on { "enabled" } else { "disabled" };
     container::log::info(&match package {
-        Some(p) if access.own(p).is_none() => format!("{p}: internet access as for all games ({})", word(access.enabled())),
-        Some(p) => format!("{p}: internet access {}", word(access.allows(p))),
-        None => format!("internet access {} for all games without a setting of their own", word(access.enabled())),
+        Some(p) if access.own(p).is_none() => format!("{p}: internet access as for all games ({})", access.enabled().word()),
+        Some(p) => format!("{p}: internet access {}", access.level(p).word()),
+        None => format!("internet access {} for all games without a setting of their own", access.enabled().word()),
     });
     access::apply(paths)?;
     if access.network(package) != Network::None && container::running(paths).is_some_and(|s| s.reaches() == Network::None) {
         container::log::info("Android is running without a network: stop it for this to count");
+    }
+    if access.network(package) == Network::Internet && container::running(paths).is_some_and(|s| s.reaches() == Network::Remote) {
+        container::log::info("Android is running with the internet only: stop it for this to count");
     }
     Ok(())
 }
@@ -590,6 +596,9 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         if asked == Some(Network::None) {
             bail!("--with and --no-network don't go together: a game without a network has no other Android either");
         }
+        if asked == Some(Network::Remote) {
+            bail!("--with and --internet-only don't go together: the cable to the other Android is a local network");
+        }
         if !other.is_dir() {
             bail!("there is no Android in {}", other.display());
         }
@@ -608,11 +617,11 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         cable::take_away(paths);
         cable::before(paths, &a.state, pkg)?;
         if let Some(other) = &with {
-            if access::may_reach(paths, &a.state, pkg)? {
+            if access::may_reach_local(paths, &a.state, pkg)? {
                 // (the game can be played without it)
                 cable::lay(paths, other).unwrap_or_else(|e| container::log::warn(&format!("{e:#}")));
             } else {
-                container::log::warn(&format!("{pkg} may not use the network: it gets no cable to the other Android"));
+                container::log::warn(&format!("{pkg} may not use local networks: it gets no cable to the other Android"));
             }
         }
         ending::listen();
@@ -653,9 +662,15 @@ fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked, 
     let was = container::running(paths);
     if let (Some(s), Some(w)) = (&was, &wanted) {
         // (one that has more than the settings allow keeps it from the games that may not: access.rs)
-        if s.reaches() != w.network && (w.asked || w.network != Network::None) {
+        let kept = match w.network {
+            Network::None => true,
+            Network::Remote => s.reaches() == Network::Internet && s.marks,
+            _ => false,
+        };
+        if s.reaches() != w.network && (w.asked || !kept) {
             let is = match s.reaches() {
                 Network::Internet => "with internet access",
+                Network::Remote => "with the internet only",
                 Network::Local => "with the local network only",
                 Network::None => "without internet access",
             };

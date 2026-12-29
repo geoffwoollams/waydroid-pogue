@@ -45,14 +45,17 @@ An older file doesn't replace a newer game, and one from somebody else, with a d
 **Games start in a window.** Its maximise button makes the game full screen, where the title bar drops down when the mouse is at the top;
 `--fullscreen` starts it that way. In a handheld's game mode games are full screen from the start.
 
-**The network is your choice.** With `--local-network` nothing on the internet can be reached, only your own network and VPNs; with `--no-network`,
-nothing at all. Both go with `start`, `launch`, `open` and `shortcut`, and count when Android starts.
+**The network is your choice.** With `--local-network` nothing on the internet can be reached, only your own network and VPNs. With `--internet-only`
+it is the other way round: games can use the internet, but reach nothing else on this computer, in your network or in a VPN that links computers.
+With `--no-network` they reach nothing at all. These go with `start`, `launch`, `open` and `shortcut`, and count when Android starts.
 
-`waydroid-pogue disablenet` keeps all games from the internet until `enablenet`, and with a package name behind it, only that game. A game's own
-setting counts for more than the one for all, so one game can be let through, or kept out; `defaultnet` with its name takes that setting away
-again. A game kept from the internet has no network at all, and Android downloads nothing for it. While a game is kept from it, video streams by
-RTSP don't work in the others either. The two options above count for more than these settings. Keeping single games from the internet takes
-Linux's packet filter, nf_tables, which nearly every distribution has.
+`waydroid-pogue disablenet` keeps all games from the internet until `enablenet`, and with a package name behind it, only that game. `limitnet` does
+the same for what `--internet-only` is. A game's own setting counts for more than the one for all, so one game can be let through, or kept out;
+`defaultnet` with its name takes that setting away again. The options above count for more than these settings.
+
+A game kept from the internet has no network at all, and Android downloads nothing for it. While a game is kept from it, video streams by RTSP
+don't work in the others either. While a game may use only the internet, Android's download service gets nothing from your network for the others.
+Keeping single games from the network takes Linux's packet filter, nf_tables, which nearly every distribution has.
 
 **The microphone and the clipboard are off.** A game hears only silence, and can't see what you copied elsewhere or copy anything itself, until you
 allow it by name: `waydroid-pogue enablemic` and `enableclipboard`. `disablemic` and `disableclipboard` take that back.

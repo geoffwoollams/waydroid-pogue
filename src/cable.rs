@@ -5,7 +5,7 @@
 //! one sends to the other. Nothing of the computer's network is on that cable, and only packets from one end's address to
 //! the other's, or to all, go through it: neither Android can be the other's way to anywhere else.
 //!
-//! There is none while a game that may not use the network is being played at either end. The rules that keep other games
+//! There is none while a game that may not use the network, or only the internet, is being played at either end. The rules that keep other games
 //! from the network (access.rs) come before those that lead to the cable.
 
 use crate::android::Android;
@@ -144,7 +144,7 @@ fn pidfd(pid: i32) -> Result<OwnedFd> {
 fn may(paths: &Paths, state: &State) -> bool {
     let playing = std::fs::read_to_string(paths.playing()).unwrap_or_default();
     // (one that can't be told may not)
-    playing.is_empty() || access::may_reach(paths, state, &playing).unwrap_or(false)
+    playing.is_empty() || access::may_reach_local(paths, state, &playing).unwrap_or(false)
 }
 
 /// Before a game is started: notes that it is the one, for the cable to go if it may not have it, and waits for that.
@@ -164,7 +164,9 @@ pub fn before(paths: &Paths, state: &State, package: &str) -> Result<()> {
 /// Lays the cable, if the other Android is up and both may have it.
 fn both(own: &Paths, state: &State, other: &Paths) -> Result<Option<(State, [u8; 3], [OwnedFd; 2])>> {
     let Some(theirs) = container::running(other) else { return Ok(None) };
-    if theirs.reaches() == Network::None || state.reaches() == Network::None || !may(own, state) || !may(other, &theirs) {
+    // (the cable is a local network)
+    let local = |s: &State| matches!(s.reaches(), Network::Internet | Network::Local);
+    if !local(&theirs) || !local(state) || !may(own, state) || !may(other, &theirs) {
         return Ok(None);
     }
     let net = free(&std::fs::read_to_string("/proc/net/route").unwrap_or_default()).context("the computer is in all the networks the cable could be")?;

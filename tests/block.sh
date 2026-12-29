@@ -32,7 +32,7 @@ leaves() {
   sleep 1; "$bin" launch $game --keep-running 2> /dev/null & local launch=$!
   wait $sniffer; in_android am force-stop $game; wait $launch
   "$bin" logcat -d -s BlockTest:I | sed 's/.*BlockTest: //' > "$folder/$1.said"
-  sleep 3 # (what is still under way isn't the next one's)
+  sleep 25 # (what is still under way isn't the next one's: Android tries to connect to where a download is for 20 s)
 }
 out() { sed -n 's/^OUT //p' "$folder/$1.out" | sort | tr '\n' ';'; }
 "$bin" enablenet $game 2> /dev/null; leaves allowed
@@ -59,5 +59,19 @@ address='ip -6 addr add 2001:db8:5::2/64 dev eth0 nodad; ip -6 neigh add 2001:db
 is "blocked with the local network only" "$(out local)$(grep -c '^probed' "$folder/local.said")" 1
 "$bin" stop; "$bin" enablenet $game 2> /dev/null; "$bin" start; leaves later
 is "allowed while Android was stopped" "$(grep -oE 'service 3000[0-6]' "$folder/later.out" | sort | tr '\n' ';')" "$(printf 'service 3000%d;' {0..6})"
+# only the internet: all that leaves (nothing to everyone does) is marked, by its source, for pasta, which knows what that is (tests/reach.sh)
+marked() { sed -E 's/;/ marked;/g' <<< "$1" | sed -E 's/(name [^;]*) marked/\1/g'; }
+"$bin" limitnet $game 2> /dev/null; leaves limited
+is "only the internet: all is marked" "$(out limited | sed 's/name [^;]*;//g')" "$(marked "$(out again | sed 's/[a-z]*4 broadcast eth0;//g')")"
+reach() { in_android /data/local/tmp/try as "$1" "$2"; }
+is "and pasta refuses what is near" "$(reach $uid 10.255.1.1) $(reach $((uid + 10000)) 192.168.255.9) $(reach 90001 100.64.1.1) $(reach $uid 198.51.100.7)" \
+  "refused refused refused let through"
+other=$(in_android cat /data/system/packages.list | awk '$1 == "io.pogue.opentest" { print $2 }')
+is "not another game's" "$(reach "$other" 10.255.1.1)" "let through"
+connected() { for _ in {1..50}; do in_android ip route show table eth0 2> /dev/null | grep -q default && break; sleep 0.2; done; }
+"$bin" stop; "$bin" start --internet-only; connected
+is "an Android that has only the internet" "$(reach "$other" 10.255.1.1) $(reach "$other" 198.51.100.7)" "refused let through"
+"$bin" stop; "$bin" disablenet io.pogue.opentest 2> /dev/null; "$bin" disablenet 2> /dev/null; "$bin" start; connected
+is "started for the game that may use only that" "$(reach $uid 10.255.1.1) $(reach $uid 198.51.100.7) $(reach "$other" 198.51.100.7)" "refused let through refused"
 [ $bad = 0 ] && echo "All as it should be"
 exit $bad

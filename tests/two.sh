@@ -48,7 +48,7 @@ fi
 # (what a command says that has to fail)
 refused() { local said; said=$("$@" 2>&1) && { echo "it did not fail"; return; }; grep -o "$words" <<< "$said" | head -1; }
 room 6
-is "it says that it can" "$(two version --json | grep -o '"can":.*]')" '"can":["second-home","with","install-from"]'
+is "it says that it can" "$(two version --json | grep -o '"can":.*]')" '"can":["second-home","with","install-from","internet-only"]'
 if [ -z "$old" ]; then words='start that one first'; is "no second without a first" "$(refused two start)" "$words"; fi
 one start || { echo "FAIL the first does not start"; exit 1; }
 two start || { echo "FAIL the second does not start"; exit 1; }
@@ -116,7 +116,7 @@ cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
   ends() { echo "$(end one) $(end two)"; }
   heard() { "$1" logcat -d -s LanTest:I | grep -oE 'heard (all|group|subnet)|talked' | sort -u | tr '\n' ' '; }
   all='heard all heard group heard subnet talked '
-  play() { "$1" shell logcat -c; "$1" launch $lan --keep-running "${@:2}" 2> "$folder/$1.said" & }
+  play() { "$1" shell logcat -c; "$1" launch $lan --keep-running "${@:2}" 2> "$folder/$1.said" & playing=$!; }
   one install "$LAN_TEST" > /dev/null || bad=1
   one shell mkdir -p /sdcard/Android/obb/$lan; one shell "echo big > /sdcard/Android/obb/$lan/main.1.$lan.obb"
   one disablemic $lan 2>/dev/null; one enableclipboard $lan 2>/dev/null
@@ -126,7 +126,8 @@ cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
   words='not installed in'; is "only one that is there" "$(refused two install --from "$folder/one" a.b)" "$words"
 
   # (a launch that sees its game end closes it, the one that comes right after it too: so that one waits)
-  quit() { two shell am force-stop $lan; one shell am force-stop $lan; wait; }
+  launched() { cat "$folder/one.said" "$folder/two.said" | grep -c ' launched '; }
+  quit() { soon 2 launched > /dev/null; two shell am force-stop $lan; one shell am force-stop $lan; wait; }
   play two --with "$folder/one"; sleep 3; play one
   is "a game finds itself in the other" "$(soon "$all" heard one), $(soon "$all" heard two)" "$all, $all"
   is "and the internet is where it was" "$(online one) $(online two)" "HTTP/ HTTP/"
@@ -140,15 +141,20 @@ cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
   quit
   is "the cable leads to the other, and no further" "$(arrives "$peer") $(arrives 198.51.100.7)" "yes no"
 
-  play one; play two --with "$folder/one"; soon "1 1" ends > /dev/null
+  play one; first=$playing; play two --with "$folder/one"; soon "1 1" ends > /dev/null
   one disablenet $lan 2>/dev/null
   is "none for a game that may not use the network" "$(soon "0 0" ends) $(sleep 3; ends)" "0 0 0 0"
   one enablenet $lan 2>/dev/null
   is "there again when it may" "$(soon "1 1" ends)" "1 1"
+  one limitnet $lan 2>/dev/null
+  is "nor for one that may use only the internet" "$(soon "0 0" ends)" "0 0"
+  one enablenet $lan 2>/dev/null; soon "1 1" ends > /dev/null
   one stop; is "the first ends" "$(soon 0 end two)" 0
+  wait $first
   play one; is "and comes again" "$(soon "1 1" ends), $(soon "$all" heard one), $(soon "$all" heard two)" "1 1, $all, $all"
   quit; play one; play two; is "none without --with" "$(soon "0 0" ends)" "0 0"
   words="don't go together"; is "not without a network" "$(refused two launch $lan --with "$folder/one" --no-network)" "$words"
+  is "nor with only the internet" "$(refused two launch $lan --with "$folder/one" --internet-only)" "$words"
   quit; two disablenet $lan 2>/dev/null; play two --with "$folder/one"; sleep 5
   is "none in the second either" "$(ends) $(grep -c 'gets no cable' "$folder/two.said")" "0 0 1"
   two enablenet $lan 2>/dev/null
