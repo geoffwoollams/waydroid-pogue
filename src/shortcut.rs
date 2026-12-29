@@ -1,7 +1,7 @@
 //! Icons for games on the desktop and in its menu of programs, for playing without Pogue.
 
 use crate::android::App;
-use crate::paths::Session;
+use crate::paths::{real, Paths, Session};
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -10,12 +10,12 @@ use std::path::{Path, PathBuf};
 const OURS: &str = "X-Waydroid-Pogue=true";
 
 /// Writes the game's shortcuts and returns where they are. `options` go to `launch`.
-pub fn create(session: &Session, app: &App, options: &[&str]) -> Result<Vec<PathBuf>> {
+pub fn create(session: &Session, paths: &Paths, app: &App, options: &[&str]) -> Result<Vec<PathBuf>> {
     let mut command = this_program()?;
     command.extend(["launch".into(), app.package.clone()]);
     command.extend(options.iter().map(|o| o.to_string()));
     let text = entry(app, &command);
-    let places = files(session, &app.package);
+    let places = files(session, &app.package, paths.tag(session).as_deref());
     for p in &places {
         if p.exists() && !ours(p) {
             bail!("{} is there already, and not from waydroid-pogue", p.display());
@@ -28,6 +28,10 @@ pub fn create(session: &Session, app: &App, options: &[&str]) -> Result<Vec<Path
         // (desktops ask before they start one that isn't a program)
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
         std::fs::rename(&new, p)?;
+    }
+    // (as versions up to 6 named them)
+    for old in files(session, &app.package, None).iter().filter(|p| !places.contains(p) && starts(p, session, paths)) {
+        let _ = std::fs::remove_file(old);
     }
     Ok(places)
 }
@@ -46,9 +50,38 @@ pub fn this_program() -> Result<Vec<String>> {
     Ok(command)
 }
 
-/// Removes the game's shortcuts. Returns those that were there.
-pub fn remove(session: &Session, package: &str) -> Vec<PathBuf> {
-    files(session, package).into_iter().filter(|p| ours(p) && std::fs::remove_file(p).is_ok()).collect()
+/// Removes the game's shortcuts, but not those of the same game in another home. Returns those that were there.
+pub fn remove(session: &Session, paths: &Paths, package: &str) -> Vec<PathBuf> {
+    let tag = paths.tag(session);
+    let mut all = files(session, package, None);
+    all.extend(tag.iter().flat_map(|t| files(session, package, Some(t))));
+    all.into_iter().filter(|p| starts(p, session, paths) && std::fs::remove_file(p).is_ok()).collect()
+}
+
+/// Whether it is a shortcut of ours, to a game in this home.
+fn starts(file: &Path, session: &Session, paths: &Paths) -> bool {
+    let Some(text) = std::fs::read_to_string(file).ok().filter(|_| ours(file)) else { return false };
+    match home_in(&text) {
+        Some(home) => real(&home) == real(&paths.root),
+        None => paths.tag(session).is_none(),
+    }
+}
+
+/// The home an entry names, as `entry` wrote it.
+fn home_in(entry: &str) -> Option<PathBuf> {
+    let line = entry.lines().find_map(|l| l.strip_prefix("Exec="))?.replace("\\\\", "\\");
+    let (before, rest) = line.split_once("WAYDROID_POGUE_HOME=")?;
+    let quoted = before.ends_with('"');
+    let (mut home, mut rest) = (String::new(), rest.chars());
+    while let Some(c) = rest.next() {
+        match c {
+            '\\' if quoted => home.extend(rest.next()),
+            '"' if quoted => break,
+            ' ' if !quoted => break,
+            c => home.push(c),
+        }
+    }
+    Some(home.replace("%%", "%").into())
 }
 
 /// Every file of ours, for any game.
@@ -91,8 +124,9 @@ fn ours(file: &Path) -> bool {
     std::fs::read_to_string(file).is_ok_and(|t| t.lines().any(|l| l == OURS))
 }
 
-fn files(session: &Session, package: &str) -> Vec<PathBuf> {
-    let name = format!("waydroid-pogue-{package}.desktop");
+/// `tag`: the home's (Paths::tag). The same game can be in several.
+fn files(session: &Session, package: &str, tag: Option<&str>) -> Vec<PathBuf> {
+    let name = format!("waydroid-pogue-{package}{}.desktop", tag.map(|t| format!("-{t}")).unwrap_or_default());
     let mut v = vec![data(session).join("applications").join(&name)];
     v.extend(desktop(session).map(|d| d.join(&name)));
     v
@@ -184,6 +218,34 @@ mod tests {
         assert_eq!(moved(&from(old), &word(old), &word(new)), Some(from(new)));
         assert_eq!(moved(&from(new), &word(old), &word(new)), None);
         assert_eq!(moved(&from("/opt/waydroid-pogue"), "waydroid-pogue", "x"), None);
+    }
+
+    #[test]
+    fn the_same_game_in_two_homes() {
+        let app = App { package: "a.b".into(), label: "Game".into(), version: "1".into(), updated: 0, icon: None, resize: None };
+        let dir = crate::sys::test_dir("shortcuts");
+        let session = Session { uid: 0, gid: 0, user: "player".into(), home: dir.clone(), runtime_dir: dir.clone(), wayland_display: None };
+        let of = |home: PathBuf| Paths { root: home, run: dir.join("run") };
+        let write = |name: &str, home: Option<&Path>| {
+            let mut command: Vec<String> = home.map(|h| vec!["env".into(), format!("WAYDROID_POGUE_HOME={}", h.display())]).unwrap_or_default();
+            command.extend(["/opt/waydroid-pogue".into(), "launch".into(), "a.b".into()]);
+            let file = dir.join(name);
+            std::fs::write(&file, entry(&app, &command)).unwrap();
+            file
+        };
+        let usual = of(dir.join(".local/share/waydroid-pogue"));
+        for name in ["plain", "with space", "odd \\ \"100%\" $x"] {
+            let other = of(dir.join(name));
+            let file = write("x.desktop", Some(&other.root));
+            assert_eq!(home_in(&std::fs::read_to_string(&file).unwrap()).as_ref(), Some(&other.root));
+            assert!(starts(&file, &session, &other) && !starts(&file, &session, &usual));
+        }
+        for file in [write("y.desktop", None), write("z.desktop", Some(&usual.root))] {
+            assert!(starts(&file, &session, &usual) && !starts(&file, &session, &of(dir.join("plain"))));
+        }
+        let names = |p: &Paths| files(&session, "a.b", p.tag(&session).as_deref());
+        assert!(names(&usual)[0].ends_with("waydroid-pogue-a.b.desktop") && names(&usual) != names(&of(dir.join("plain"))));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -72,10 +72,11 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<i32> {
     if let Some(tool) = ["curl", "sha256sum"].iter().find(|t| which(t).is_none()) {
         bail!("{tool} is missing: install it first");
     }
-    if !only_look {
-        stopped(paths)?;
-    }
     let installed = program::installed_at(session);
+    let stopped = || container::stopped(paths, &[&own, &installed]);
+    if !only_look {
+        stopped()?;
+    }
     let mut copies = vec![Copy { at: own.clone(), version: download::version().into(), installed: own == installed }];
     if own != installed && installed.is_file() {
         let version = version_of(&installed).unwrap_or_else(|| "an older version".into());
@@ -99,7 +100,7 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<i32> {
         let new = fetch(paths, &latest)?;
         // (nothing starts Android while they are being replaced)
         let _lock = container::lock(paths)?;
-        stopped(paths)?;
+        stopped()?;
         for c in &old {
             match replace(session, c, &new) {
                 Ok(()) => log::info(&format!("{}: {} is now {latest}", c.at.display(), c.version)),
@@ -123,13 +124,6 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<i32> {
         }
     }
     Ok(failed.into())
-}
-
-fn stopped(paths: &Paths) -> Result<()> {
-    if container::running(paths).is_some() {
-        bail!("Android is running: `waydroid-pogue stop` it first");
-    }
-    Ok(())
 }
 
 /// The release's one file, checked, and seen to run here.

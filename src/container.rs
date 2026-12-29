@@ -5,7 +5,7 @@
 //! Everything is mounted inside the container's own mount namespace, so nothing is left
 //! mounted on the host.
 
-use crate::paths::{ensure_dir, Display, Paths, Session};
+use crate::paths::{ensure_dir, real, Display, Paths, Session};
 use crate::show::Show;
 use crate::{bar, binder, gpu, props, sandbox, setup, sys, userns, watcher, x11};
 use anyhow::{bail, Context, Result};
@@ -54,6 +54,11 @@ pub struct State {
     #[serde(default)]
     pub blocks: bool,
     pub cgroup: PathBuf,
+    /// Whose Android it is (Paths::root), and the program that started it. (Not there: started by version 6 or older.)
+    #[serde(default)]
+    pub home: PathBuf,
+    #[serde(default)]
+    pub program: PathBuf,
 }
 
 impl State {
@@ -64,9 +69,24 @@ impl State {
             (true, false) => Network::Internet,
         }
     }
+    /// The home's running Android.
     pub fn load(paths: &Paths) -> Option<State> {
-        let s: State = serde_json::from_slice(&std::fs::read(paths.state()).ok()?).ok()?;
+        State::any(&paths.run).filter(|s| s.is_of(paths) != Some(false))
+    }
+    /// The running Android noted in this folder, whosever it is.
+    fn any(run: &Path) -> Option<State> {
+        let s: State = serde_json::from_slice(&std::fs::read(run.join("state.json")).ok()?).ok()?;
         (sys::start_time(s.pid) == Some(s.start_time)).then_some(s)
+    }
+    /// Whether it is this home's: its /data is. None: there is no telling.
+    fn is_of(&self, paths: &Paths) -> Option<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let folder = |p: PathBuf| std::fs::metadata(p).ok().map(|m| (m.dev(), m.ino()));
+        match (folder(format!("/proc/{}/root/data", self.pid).into()), folder(paths.data())) {
+            (Some(its), Some(ours)) => Some(its == ours),
+            _ if self.home.as_os_str().is_empty() => None,
+            _ => Some(real(&self.home) == real(&paths.root)),
+        }
     }
     pub fn save(&self, paths: &Paths) -> Result<()> {
         sys::replace(&paths.state(), &serde_json::to_vec(self)?)
@@ -105,6 +125,31 @@ pub fn running(paths: &Paths) -> Option<State> {
     State::load(paths)
 }
 
+/// The same, but not where it may be another home's.
+pub fn surely_running(paths: &Paths) -> bool {
+    State::any(&paths.run).is_some_and(|s| s.is_of(paths) == Some(true))
+}
+
+/// The Androids that are open and not in this home's folder, or not this home's.
+fn others(paths: &Paths) -> Vec<State> {
+    let folders = paths.run.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten();
+    let folders = folders.filter(|e| e.file_name().to_string_lossy().starts_with("waydroid-pogue")).map(|e| e.path());
+    folders.filter_map(|run| State::any(&run).filter(|s| run != paths.run || s.is_of(paths) == Some(false))).collect()
+}
+
+/// An error while an Android is running that these programs started, whichever home it is of: they can't be replaced then.
+pub fn stopped(paths: &Paths, programs: &[&Path]) -> Result<()> {
+    if running(paths).is_some() {
+        bail!("Android is running: `waydroid-pogue stop` it first");
+    }
+    let of = |s: &State| s.program.as_os_str().is_empty() || programs.iter().any(|p| real(p) == real(&s.program));
+    match others(paths).into_iter().find(of) {
+        Some(s) if s.home.as_os_str().is_empty() => bail!("another Android is open: close it first"),
+        Some(s) => bail!("another Android is open, with the games in {}: close it first", s.home.display()),
+        None => Ok(()),
+    }
+}
+
 /// Held while Android is being started, so that two commands at once can't start two on the same
 /// data. (A lock of this kind isn't passed on to child processes.)
 pub fn lock(paths: &Paths) -> Result<std::fs::File> {
@@ -120,6 +165,15 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     let _lock = lock(paths)?;
     if let Some(s) = running(paths) {
         return Ok(s);
+    }
+    for other in others(paths) {
+        // (nothing of the folder it is noted in may change)
+        if State::any(&paths.run).is_some_and(|s| s.pid == other.pid) {
+            bail!("another Android is open, started by an older waydroid-pogue: close it first");
+        }
+        if other.is_of(paths) == Some(true) {
+            bail!("another Android is open with the same games ({}): close it first", other.home.display());
+        }
     }
     let display = session.display().context("there is no desktop to show games on (neither Wayland nor X11)")?;
     if paths.root.to_string_lossy().contains([',', ':']) {
@@ -242,7 +296,7 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
-    bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, show }, log_file(paths))?;
+    bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, show, run: &paths.run }, log_file(paths))?;
 
     let result = (|| -> Result<PathBuf> {
         ids.apply(pid).context("giving Android its user ids")?;
@@ -290,6 +344,8 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         asked: Vec::new(),
         blocks: false,
         cgroup,
+        home: real(&paths.root),
+        program: std::env::current_exe().unwrap_or_default(),
     };
     state.save(paths)?;
     log::info(&format!("container started in {} ms (pid {pid})", t0.elapsed().as_millis()));
@@ -307,6 +363,9 @@ pub fn settle(paths: &Paths) -> Result<()> {
 
 pub fn stop(paths: &Paths) -> Result<bool> {
     let Some(state) = running(paths) else {
+        if State::any(&paths.run).is_some() {
+            return Ok(false); // another home's: all that is in the folder is its
+        }
         stop_network(paths);
         let _ = std::fs::remove_file(paths.state());
         return Ok(false);
@@ -873,6 +932,63 @@ mod tests {
             std::fs::remove_dir_all(&icons).unwrap();
         }
         assert!(other.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A process that stands for an Android, noted in `run` as `home`'s.
+    fn pretend(run: &Path, home: &Path, program: &str) -> (std::process::Child, State) {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as i32;
+        let state = State {
+            pid,
+            start_time: sys::start_time(pid).unwrap(),
+            network: false,
+            local: false,
+            asked: vec![],
+            blocks: false,
+            cgroup: "/nonexistent".into(),
+            home: home.into(),
+            program: program.into(),
+        };
+        ensure_dir(run).unwrap();
+        state.save(&Paths { root: home.into(), run: run.into() }).unwrap();
+        (child, state)
+    }
+
+    #[test]
+    fn another_homes_android_is_left_alone() {
+        let dir = crate::sys::test_dir("two");
+        let of = |home: &str, run: &str| Paths { root: dir.join(home), run: dir.join(run) };
+        let (one, two) = (of("one", "waydroid-pogue"), of("two", "waydroid-pogue-2"));
+        let (mut a, _) = pretend(&one.run, &one.root, "/opt/a");
+        assert!(running(&one).is_some() && surely_running(&one) && running(&two).is_none());
+        assert!(!stop(&two).unwrap());
+        let (mut b, _) = pretend(&two.run, &two.root, "/opt/b");
+        // the program that is running can't be replaced, another can
+        let error = |programs: &[&str]| {
+            let programs: Vec<&Path> = programs.iter().map(Path::new).collect();
+            stopped(&of("three", "waydroid-pogue-3"), &programs).err().map(|e| e.to_string())
+        };
+        assert!(error(&["/opt/x", "/opt/b"]).unwrap().contains(two.root.to_str().unwrap()) && error(&["/opt/x"]).is_none());
+        // one that is noted in this home's folder, but isn't its: neither used nor stopped, and nothing of its is removed
+        let lost = Paths { root: dir.join("two"), run: one.run.clone() };
+        std::fs::write(lost.run.join("pasta.pid"), "x").unwrap();
+        assert!(running(&lost).is_none() && !surely_running(&lost) && !stop(&lost).unwrap() && one.state().exists());
+        let session = Session { uid: 0, gid: 0, user: "player".into(), home: dir.clone(), runtime_dir: dir.clone(), wayland_display: None };
+        let e = start(&session, &lost, Network::None, Show { windowed: true, menu: false }).unwrap_err().to_string();
+        assert!(e.starts_with("another Android is open"), "{e}");
+        // and one with the same games by another way
+        let same = Paths { root: dir.join("one"), run: dir.join("waydroid-pogue-1") };
+        let e = start(&session, &same, Network::None, Show { windowed: true, menu: false }).unwrap_err().to_string();
+        assert!(e.starts_with("another Android is open with the same games"), "{e}");
+
+        assert!(a.try_wait().unwrap().is_none() && b.try_wait().unwrap().is_none());
+        assert!(stop(&two).unwrap() && running(&two).is_none() && running(&one).is_some());
+        for c in [&mut a, &mut b] {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        assert!(running(&one).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

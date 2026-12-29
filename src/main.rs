@@ -206,7 +206,7 @@ fn run(args: &[String]) -> Result<i32> {
             let apps = android::known_apps(&paths).unwrap_or_default();
             container::purge(&session, &paths)?;
             for a in apps {
-                shortcut::remove(&session, &a.package);
+                shortcut::remove(&session, &paths, &a.package);
             }
             Ok(0)
         }
@@ -312,7 +312,7 @@ fn run(args: &[String]) -> Result<i32> {
             access::asked(&paths, Some(&args[1]), false)?;
             access::apply(&paths)?;
             a.refresh_apps()?;
-            shortcut::remove(&session, &args[1]);
+            shortcut::remove(&session, &paths, &args[1]);
             Ok(0)
         }
         "list" => {
@@ -354,14 +354,14 @@ fn run(args: &[String]) -> Result<i32> {
             let [package] = names[..] else { bail!("a shortcut for which package? `apps` lists them") };
             android::check_package_name(package)?;
             let files = match options[..] {
-                ["--remove"] => shortcut::remove(&session, package),
+                ["--remove"] => shortcut::remove(&session, &paths, package),
                 _ => {
                     if let Some(o) = options.iter().find(|o| !Network::OPTIONS.contains(o) && !show::OPTIONS.contains(o)) {
                         bail!("{o} is not an option of shortcut");
                     }
                     let apps = android::known_apps(&paths)?;
                     let app = apps.iter().find(|a| a.package == package);
-                    shortcut::create(&session, app.with_context(|| format!("{package} is not installed: `apps` lists what is"))?, &options)?
+                    shortcut::create(&session, &paths, app.with_context(|| format!("{package} is not installed: `apps` lists what is"))?, &options)?
                 }
             };
             for f in files {

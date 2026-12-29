@@ -66,9 +66,7 @@ pub fn install(session: &Session, paths: &Paths, shown: bool, force: bool) -> Re
             let own = std::env::current_exe()?;
             bail!("{there} is installed, which is newer than this {}. To put this one in its place: {} install --force", download::version(), word(&own.to_string_lossy()));
         }
-        if container::running(paths).is_some() {
-            bail!("Android is running: `waydroid-pogue stop` it first");
-        }
+        container::stopped(paths, &[&installed_at(session)])?;
         let own = std::env::current_exe()?;
         match onefile::kind(&own)? {
             onefile::Kind::One { program } => put(&to, |new| onefile::unpack(&own, program, new))?,
@@ -224,9 +222,7 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 /// Takes away what `install` made. The games, their saves and Android stay for another time, unless `all`.
 pub fn uninstall(session: &Session, paths: &Paths, all: bool) -> Result<()> {
-    if container::running(paths).is_some() {
-        bail!("Android is running: `waydroid-pogue stop` it first");
-    }
+    container::stopped(paths, &[&installed_at(session)])?;
     if all && pogues(session) {
         bail!("Pogue keeps its Android games in {} too: remove them in Pogue. (`uninstall` without --all removes the program alone)", paths.root.display());
     }
@@ -265,7 +261,7 @@ fn remove_games(session: &Session, paths: &Paths) -> Result<()> {
     let apps = crate::android::known_apps(paths).unwrap_or_default();
     container::purge(session, paths)?;
     for a in apps {
-        shortcut::remove(session, &a.package);
+        shortcut::remove(session, paths, &a.package);
     }
     // (only what is ours: the folder can be one the player chose. Pictures of games stay)
     for d in [paths.images(), paths.addons(), paths.root.join("downloads")] {

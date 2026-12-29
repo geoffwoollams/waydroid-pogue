@@ -2,7 +2,8 @@
 
 use anyhow::{Context, Result};
 use std::ffi::CStr;
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
 /// The desktop user whose Wayland and sound sockets Android draws and plays through.
 /// When run through sudo or pkexec, the user who asked, not root.
@@ -102,22 +103,48 @@ fn passwd(uid: u32) -> Result<(String, PathBuf, u32)> {
     Ok((name, PathBuf::from(home), pw.pw_gid))
 }
 
+const RUN: &str = "waydroid-pogue";
+
+fn usual(session: &Session) -> PathBuf {
+    session.home.join(".local/share/waydroid-pogue")
+}
+
+/// Where a path leads, by whatever links. It needn't be there yet.
+pub fn real(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let there = path.ancestors().find_map(|a| Some(a.canonicalize().ok()?.join(path.strip_prefix(a).ok()?)));
+    // (without a slash at the end)
+    there.unwrap_or(path).components().collect()
+}
+
 /// Files of the runtime.
 #[derive(Debug, Clone)]
 pub struct Paths {
     /// ~/.local/share/waydroid-pogue
     pub root: PathBuf,
-    /// $XDG_RUNTIME_DIR/waydroid-pogue: state, log, generated props
+    /// $XDG_RUNTIME_DIR/waydroid-pogue: state, log, generated props. Any other `root` than the usual one has a folder
+    /// of its own beside it, so that each can have an Android open.
     pub run: PathBuf,
 }
 
 impl Paths {
     pub fn new(session: &Session) -> Paths {
-        let root = std::env::var_os("WAYDROID_POGUE_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| session.home.join(".local/share/waydroid-pogue"));
-        let run = session.runtime_dir.join("waydroid-pogue");
-        Paths { root, run }
+        let root = std::env::var_os("WAYDROID_POGUE_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| usual(session));
+        Paths::of(root, session)
+    }
+    fn of(root: PathBuf, session: &Session) -> Paths {
+        let shared = Paths { root, run: session.runtime_dir.join(RUN) };
+        let Some(tag) = shared.tag(session) else { return shared };
+        let own = Paths { root: shared.root.clone(), run: session.runtime_dir.join(format!("{RUN}-{tag}")) };
+        // Versions up to 6 had one folder for all: an Android they started is still to be found, and stopped.
+        if crate::container::running(&own).is_none() && crate::container::surely_running(&shared) { shared } else { own }
+    }
+    /// A short name for `root` that is always the same, or None for the usual one.
+    pub fn tag(&self, session: &Session) -> Option<String> {
+        let root = real(&self.root);
+        // (short, since a socket's path may have 107 bytes: FNV-1a)
+        let sum = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+        (root != real(&usual(session))).then(|| format!("{:016x}", sum(root.as_os_str().as_bytes())))
     }
     /// system.img and vendor.img
     pub fn images(&self) -> PathBuf {
@@ -178,4 +205,38 @@ impl Paths {
 
 pub fn ensure_dir(p: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(p).with_context(|| format!("creating {}", p.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(dir: &Path) -> Session {
+        let runtime_dir = PathBuf::from("/run/user/4294967294");
+        Session { uid: 0, gid: 0, user: "player".into(), home: dir.join("player"), runtime_dir, wayland_display: None }
+    }
+
+    #[test]
+    fn every_home_has_a_folder_of_its_own() {
+        let dir = crate::sys::test_dir("homes");
+        let session = session(&dir);
+        let run = |root: &Path| Paths::of(root.into(), &session).run;
+        let usual = dir.join("player/.local/share/waydroid-pogue");
+        let today = PathBuf::from("/run/user/4294967294/waydroid-pogue");
+        assert_eq!((run(&usual), run(&usual.join("")), run(&usual.join("."))), (today.clone(), today.clone(), today.clone()));
+        let (one, other) = (dir.join("one"), dir.join("other"));
+        let before = run(&one);
+        assert!(before != today && run(&other) != today && before != run(&other));
+        // it is the same once the home is there, and by a link to it
+        for d in [&one, &usual] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::os::unix::fs::symlink(&one, dir.join("link")).unwrap();
+        std::os::unix::fs::symlink(&usual, dir.join("usual")).unwrap();
+        assert_eq!((run(&one), run(&dir.join("link/")), run(&dir.join("usual")), run(&usual)), (before.clone(), before.clone(), today.clone(), today));
+        // the same from one version to the next, and short enough for a socket, however long the home's own path is
+        assert_eq!(run(Path::new("/nonexistent/games/android")), Path::new("/run/user/4294967294/waydroid-pogue-ee37c0a3ab4d6635"));
+        assert!(run(&dir.join("long/".repeat(200))).join("window").as_os_str().len() < 80);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

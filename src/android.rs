@@ -719,7 +719,7 @@ mod tests {
     /// This test program, with some of its children as games.
     fn pretend(dir: &Path) -> Android {
         let me = std::process::id() as i32;
-        let state = State { pid: me, start_time: crate::sys::start_time(me).unwrap(), network: false, local: false, asked: vec![], blocks: false, cgroup: "/nonexistent".into() };
+        let state = State { pid: me, start_time: crate::sys::start_time(me).unwrap(), network: false, local: false, asked: vec![], blocks: false, cgroup: "/nonexistent".into(), home: PathBuf::new(), program: PathBuf::new() };
         let paths = Paths { root: dir.to_path_buf(), run: dir.join("run") };
         std::fs::create_dir_all(&paths.run).unwrap();
         std::fs::create_dir_all(paths.data().join("pogue")).unwrap();

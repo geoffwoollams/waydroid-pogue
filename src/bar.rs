@@ -67,6 +67,8 @@ pub struct Start<'a> {
     pub container: i32,
     pub display: &'a Display,
     pub show: Show,
+    /// Paths::run
+    pub run: &'a std::path::Path,
 }
 
 /// Starts the process that stands between Android and the desktop on `listener`, and gives Android the controllers. Without
@@ -74,7 +76,7 @@ pub struct Start<'a> {
 pub fn spawn(listener: Option<UnixListener>, start: Start, log: std::process::Stdio) -> Result<()> {
     use std::os::unix::process::CommandExt;
     let mut c = std::process::Command::new(std::env::current_exe()?);
-    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(if listener.is_some() { start.show.to_arg() } else { "none" });
+    c.arg("__bar").arg(start.container.to_string()).arg(start.display.to_arg()).arg(if listener.is_some() { start.show.to_arg() } else { "none" }).arg(start.run);
     c.stdin(listener.map_or(std::process::Stdio::null(), |l| OwnedFd::from(l).into())).stdout(std::process::Stdio::null()).stderr(log).current_dir("/");
     unsafe {
         c.pre_exec(|| {
@@ -87,13 +89,13 @@ pub fn spawn(listener: Option<UnixListener>, start: Start, log: std::process::St
 }
 
 pub fn main(args: &[String]) -> Result<i32> {
-    let [container, display, mode] = args else { bail!("__bar <pid> <display> <mode>") };
+    let [container, display, mode, run] = args else { bail!("__bar <pid> <display> <mode> <folder>") };
     let container: i32 = container.parse()?;
     if mode == "none" {
         return controllers(container);
     }
     let session = Session::detect()?;
-    let paths = Paths::new(&session);
+    let paths = Paths { run: run.into(), ..Paths::new(&session) };
     let listener = unsafe { UnixListener::from_raw_fd(libc::dup(0)) };
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
     if pidfd < 0 {
