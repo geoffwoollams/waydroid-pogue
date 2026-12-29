@@ -12,6 +12,7 @@ mod container;
 mod download;
 mod ending;
 mod erofs;
+mod front;
 mod gpu;
 mod menu;
 mod notify;

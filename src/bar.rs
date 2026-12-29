@@ -13,6 +13,7 @@
 use crate::android::Android;
 use crate::bar_draw::{self, Art, Button, Look, HEIGHT};
 use crate::container::{self, log};
+use crate::front::Front;
 use crate::menu::{key_for, Menu};
 use crate::pads::{Pads, Shared};
 use crate::show::Show;
@@ -37,6 +38,8 @@ const DOUBLE_CLICK: u32 = 500;
 /// The longest Android may take to leave a game.
 const CLOSING: Duration = Duration::from_secs(6);
 const LEFT_BUTTON: u32 = 0x110;
+/// A new window that isn't in front after this long was opened behind another. (X11 desktops can take it back and forth first.)
+const ARRIVAL: Duration = Duration::from_secs(2);
 
 /// The desktop only takes object ids in order, and Android's side counts its own up from 2. Ids up
 /// to here are used once and given back, which leaves them to Android's side and the next to us.
@@ -96,6 +99,7 @@ pub fn main(args: &[String]) -> Result<i32> {
     }
     let session = Session::detect()?;
     let paths = Paths { run: run.into(), ..Paths::new(&session) };
+    let front = std::sync::Arc::new(Front::new(session.runtime_dir.join("waydroid-pogue-front"), std::process::id().to_string()));
     let listener = unsafe { UnixListener::from_raw_fd(libc::dup(0)) };
     let pidfd = unsafe { libc::syscall(libc::SYS_pidfd_open, container, 0) } as RawFd;
     if pidfd < 0 {
@@ -106,6 +110,7 @@ pub fn main(args: &[String]) -> Result<i32> {
         display: Display::from_arg(display),
         show: Show::from_arg(mode),
         dark: std::sync::OnceLock::new(),
+        front: front.clone(),
     });
     let early = setup.clone();
     std::thread::spawn(move || early.dark());
@@ -124,7 +129,7 @@ pub fn main(args: &[String]) -> Result<i32> {
             s.look(fds[2].revents != 0);
         }
         if fds[0].revents != 0 {
-            shared.get_or_insert_with(|| Shared::new("/dev/input", container)).look(false);
+            shared.get_or_insert_with(|| Shared::new("/dev/input", container, Some(front.clone()))).look(false);
             let (client, _) = listener.accept()?;
             let setup = setup.clone();
             std::thread::spawn(move || {
@@ -145,7 +150,7 @@ fn controllers(container: i32) -> Result<i32> {
     let mut shared: Option<Shared> = None;
     loop {
         if shared.is_none() && crate::pads::ready(container) {
-            shared.insert(Shared::new("/dev/input", container)).look(false);
+            shared.insert(Shared::new("/dev/input", container, None)).look(false);
         }
         let news = shared.as_ref().and_then(|s| s.fd());
         let wait = match &shared {
@@ -168,6 +173,7 @@ struct Setup {
     display: Display,
     show: Show,
     dark: std::sync::OnceLock<bool>,
+    front: std::sync::Arc<Front>,
 }
 
 impl Setup {
@@ -452,6 +458,11 @@ struct Bar {
     next: Mode,
     mode: Mode,
     settled: bool,
+    came: Instant,
+    /// Whether the desktop has said yet what state it is in.
+    told: bool,
+    /// Whether the menu is told of the controllers.
+    has_pads: bool,
     /// The game's part of the window.
     size: (i32, i32),
     window: Option<(i32, i32)>,
@@ -534,6 +545,8 @@ struct Conn {
     pads: Pads,
     /// Whether the controllers have something to say.
     pads_told: bool,
+    /// What was last noted of whether a window of these is in front (front.rs).
+    in_front: Option<bool>,
     setup: std::sync::Arc<Setup>,
     memory: Memory,
     g: Globals,
@@ -559,8 +572,9 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
             Some(Conn {
                 keyboards: HashMap::new(),
                 fingers: HashMap::new(),
-                pads: Pads::new("/dev/input"),
+                pads: Pads::new("/dev/input", setup.front.clone()),
                 pads_told: false,
+                in_front: None,
                 setup,
                 memory,
                 g,
@@ -646,6 +660,7 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         if let Some(conn) = &mut conn {
             let (mut to_client, mut to_server) = (Vec::new(), Vec::new());
             conn.tick(&mut to_server);
+            conn.note_front();
             conn.run_menus(&mut to_client, &mut to_server);
             if asked.is_some_and(|t| t.elapsed() >= QUIET) {
                 asked = None;
@@ -658,6 +673,14 @@ fn connection(client: UnixStream, setup: std::sync::Arc<Setup>) -> Result<()> {
         }
         for i in 0..2 {
             queues[i].send(ends[i])?;
+        }
+    }
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if self.in_front.is_some() {
+            self.setup.front.say(None);
         }
     }
 }
@@ -877,6 +900,9 @@ impl Conn {
             next: start,
             mode: start,
             settled: false,
+            came: Instant::now(),
+            told: false,
+            has_pads: false,
             size: (0, 0),
             window: None,
             scale: 120,
@@ -1048,6 +1074,7 @@ impl Conn {
                 match self.bar_of(id) {
                     Some(b) => {
                         b.next = mode;
+                        b.told = true;
                         if !mode.fullscreen {
                             // No size: it is ours to choose.
                             let choice = b.window.unwrap_or(first_window(screen));
@@ -1427,7 +1454,23 @@ impl Conn {
     /// How long until `tick` has something to do.
     fn wait(&self) -> Option<Duration> {
         let pads = self.has_menu().then(|| self.pads.wait());
-        self.bars.iter().flat_map(|b| [b.wait(), b.menu.as_ref().and_then(|m| m.wait())]).chain(pads).flatten().min()
+        self.bars.iter().flat_map(|b| [b.wait(), b.arrives(), b.menu.as_ref().and_then(|m| m.wait())]).chain(pads).flatten().min()
+    }
+
+    /// Tells the other Androids whether a window of this one is in front.
+    fn note_front(&mut self) {
+        let places: Vec<_> = self.bars.iter().map(Bar::in_front).collect();
+        let now = if places.contains(&Some(true)) {
+            Some(true)
+        } else if places.contains(&Some(false)) {
+            Some(false)
+        } else {
+            self.in_front.filter(|_| !places.is_empty())
+        };
+        if now != self.in_front {
+            self.in_front = now;
+            self.setup.front.say(now);
+        }
     }
 
     fn has_menu(&self) -> bool {
@@ -1544,6 +1587,12 @@ impl Conn {
             let Some(m) = b.menu.as_mut().filter(|_| b.settled) else { continue };
             m.overlay.set_size(bar_draw::scaled(size.0, scale), bar_draw::scaled(size.1, scale), scale as f32 / 120.0);
             m.overlay.set_window_state(b.mode.fullscreen, b.mode.maximized, b.mode.active);
+            if std::mem::replace(&mut b.has_pads, b.mode.active) && !b.mode.active {
+                // What is held now is another window's from here on.
+                for id in self.pads.ids() {
+                    m.overlay.pad(id, 0, 0, 0);
+                }
+            }
             for (id, now) in &pads {
                 match now {
                     // Another window's, while that is in front.
@@ -1734,6 +1783,16 @@ pub fn first_window(screen: (i32, i32)) -> (i32, i32) {
 impl Bar {
     fn menu_scale(&self) -> u32 {
         if self.viewport != 0 { self.scale } else { 120 }
+    }
+
+    /// Whether it is in front, once that is known: the desktop may bring a new one there only after a moment.
+    fn in_front(&self) -> Option<bool> {
+        (self.told && (self.next.active || self.came.elapsed() >= ARRIVAL)).then_some(self.next.active)
+    }
+
+    /// How long until it is known without being told.
+    fn arrives(&self) -> Option<Duration> {
+        (self.told && !self.next.active).then(|| (self.came + ARRIVAL).checked_duration_since(Instant::now())).flatten()
     }
 
     /// How much of the window is above the game.
