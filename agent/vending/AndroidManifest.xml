@@ -13,6 +13,7 @@
     <application
         android:label="Offline Play Store"
         android:allowBackup="false"
+        android:forceQueryable="true"
         android:hasCode="true">
         <meta-data android:name="fake-signature" android:value="@string/google_certificate" />
 

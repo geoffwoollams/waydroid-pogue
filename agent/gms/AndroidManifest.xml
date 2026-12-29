@@ -6,6 +6,9 @@
      Only services with something better to say than "unavailable" are here. For any other, the
      game's own copy of Google's client library fails to bind and reports API_UNAVAILABLE.
 
+     Any app sees it (forceQueryable), as the real one: to those for Android 11 and later it would otherwise be missing, and
+     Google's client library then never answers some of them.
+
      The certificate it reports (@string/google_certificate, filled in by agent/build.sh) is Google's
      public one, which client libraries compare with. Android reports it only for the key that
      image/trust-gms.py put in services.jar. -->
@@ -17,6 +20,7 @@
     <application
         android:label="Offline Google Play services"
         android:allowBackup="false"
+        android:forceQueryable="true"
         android:hasCode="true">
         <meta-data android:name="fake-signature" android:value="@string/google_certificate" />
 
