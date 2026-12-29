@@ -141,6 +141,10 @@ impl Paths {
     pub fn apps(&self) -> PathBuf {
         self.root.join("apps.json")
     }
+    /// Which games may use the internet (access.rs)
+    pub fn access(&self) -> PathBuf {
+        self.root.join("network.json")
+    }
     pub fn icons(&self) -> PathBuf {
         self.root.join("icons")
     }

@@ -1,5 +1,6 @@
 //! waydroid-pogue: runs Android apps for Pogue, on a trimmed Waydroid image that boots in seconds.
 
+mod access;
 mod addon;
 mod android;
 mod apk;
@@ -17,6 +18,7 @@ mod notify;
 mod onefile;
 mod open;
 mod pads;
+mod packages;
 mod paths;
 mod program;
 mod props;
@@ -36,6 +38,7 @@ mod wire;
 mod x11;
 mod x11_input;
 
+use access::Settings;
 use anyhow::{bail, Context, Result};
 use container::Network;
 use paths::{Paths, Session};
@@ -65,7 +68,13 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
+  packages [--json]         a table of what is installed: names, packages, internet access and sizes.
+                            Android isn't started
   list                      installed packages, asked of Android (JSON)
+  disablenet [package]      no internet for games, or for one game: it then has no network at all. Kept until changed
+  enablenet [package]       the internet for games again, or for one game. A game's own setting counts for more than
+                            the one for all, and --no-network or --local-network for more than both
+  defaultnet <package>      take a game's own setting away again
   launch <package> [--no-network | --local-network] [--fullscreen] [--menu] [--keep-running]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
@@ -167,7 +176,13 @@ fn run(args: &[String]) -> Result<i32> {
         },
         "start" => {
             let t0 = Instant::now();
-            start(&session, &paths, Some(Network::of(args)), Asked::of(args))?;
+            let asked = Network::of(args);
+            let network = asked.map_or_else(|| Ok(Settings::load(&paths)?.network(None)), Ok::<_, anyhow::Error>)?;
+            start(&session, &paths, Some(Wanted { network, asked: asked.is_some() }), Asked::of(args))?;
+            if asked.is_some() {
+                access::asked(&paths, None, true)?;
+                access::apply(&paths)?;
+            }
             container::log::info(&format!("Android ready in {} ms", t0.elapsed().as_millis()));
             Ok(0)
         }
@@ -285,6 +300,14 @@ fn run(args: &[String]) -> Result<i32> {
         "uninstall" => {
             let a = start(&session, &paths, None, Asked::default())?;
             a.uninstall(args.get(1).context("uninstall which package?")?)?;
+            // (its user id can be another app's next)
+            let mut access = Settings::load(&paths)?;
+            if access.own(&args[1]).is_some() {
+                access.set(Some(&args[1]), None);
+                access.save(&paths)?;
+            }
+            access::asked(&paths, Some(&args[1]), false)?;
+            access::apply(&paths)?;
             a.refresh_apps()?;
             shortcut::remove(&session, &args[1]);
             Ok(0)
@@ -292,6 +315,24 @@ fn run(args: &[String]) -> Result<i32> {
         "list" => {
             let a = start(&session, &paths, None, Asked::default())?;
             println!("{}", serde_json::to_string_pretty(&a.list()?)?);
+            Ok(0)
+        }
+        "packages" => {
+            if let Some(o) = args[1..].iter().find(|o| *o != "--json") {
+                bail!("{o} is not an option of packages");
+            }
+            let all = packages::all(&session, &paths)?;
+            if args.len() > 1 {
+                println!("{}", serde_json::to_string_pretty(&all)?);
+            } else if all.is_empty() {
+                container::log::info("nothing is installed");
+            } else {
+                print!("{}", packages::table(&all, Settings::load(&paths)?.enabled()));
+            }
+            Ok(0)
+        }
+        "disablenet" | "enablenet" | "defaultnet" => {
+            internet(&paths, cmd, &args[1..])?;
             Ok(0)
         }
         "shortcut" => {
@@ -316,9 +357,8 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "launch" => {
             let pkg = args.get(1).context("launch which package?")?;
-            let network = Network::of(args);
             let keep = args.iter().any(|a| a == "--keep-running");
-            launch(&session, &paths, pkg, network, Asked::of(args), keep)?;
+            launch(&session, &paths, pkg, Network::of(args), Asked::of(args), keep)?;
             Ok(0)
         }
         "shell" => {
@@ -343,8 +383,42 @@ fn run(args: &[String]) -> Result<i32> {
     }
 }
 
+/// `disablenet`, `enablenet` and `defaultnet`.
+fn internet(paths: &Paths, cmd: &str, args: &[String]) -> Result<()> {
+    let package = match args {
+        [] if cmd != "defaultnet" => None,
+        [p] => Some(p.as_str()),
+        [] => bail!("defaultnet for which package? `packages` lists them"),
+        _ => bail!("{cmd} takes one package"),
+    };
+    if let Some(p) = package {
+        android::check_package_name(p)?;
+        if !packages::installed(paths)?.iter().any(|i| i == p) {
+            bail!("{p} is not installed: `packages` lists what is");
+        }
+    }
+    let mut access = Settings::load(paths)?;
+    access.set(package, match cmd {
+        "enablenet" => Some(true),
+        "disablenet" => Some(false),
+        _ => None,
+    });
+    access.save(paths)?;
+    let word = |on: bool| if on { "enabled" } else { "disabled" };
+    container::log::info(&match package {
+        Some(p) if access.own(p).is_none() => format!("{p}: internet access as for all games ({})", word(access.enabled())),
+        Some(p) => format!("{p}: internet access {}", word(access.allows(p))),
+        None => format!("internet access {} for all games without a setting of their own", word(access.enabled())),
+    });
+    access::apply(paths)?;
+    if access.network(package) != Network::None && container::running(paths).is_some_and(|s| s.reaches() == Network::None) {
+        container::log::info("Android is running without a network: stop it for this to count");
+    }
+    Ok(())
+}
+
 /// Installs the files and returns the games that were in them.
-fn install(session: &Session, paths: &Paths, files: &[String], older: bool, network: Option<Network>) -> Result<Vec<android::App>> {
+fn install(session: &Session, paths: &Paths, files: &[String], older: bool, network: Option<Wanted>) -> Result<Vec<android::App>> {
     let a = start(session, paths, network, Asked::default())?;
     // The clock is the computer's, so this tells which games are the new ones.
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64;
@@ -362,12 +436,15 @@ fn install(session: &Session, paths: &Paths, files: &[String], older: bool, netw
 }
 
 /// Runs a game until it ends. Android stops then, unless it was running before or is to be kept.
-fn launch(session: &Session, paths: &Paths, pkg: &str, network: Network, show: Asked, keep: bool) -> Result<()> {
+fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, show: Asked, keep: bool) -> Result<()> {
     let was_running = container::running(paths).is_some();
     let t0 = Instant::now();
     ending::expect();
     let play = || -> Result<()> {
-        let a = start(session, paths, Some(network), show)?;
+        let network = asked.map_or_else(|| Ok(Settings::load(paths)?.network(Some(pkg))), Ok::<_, anyhow::Error>)?;
+        let a = start(session, paths, Some(Wanted { network, asked: asked.is_some() }), show)?;
+        access::asked(paths, Some(pkg), asked.is_some())?;
+        access::apply(paths)?;
         show.note(paths);
         ending::listen();
         let since = a.launch(pkg)?;
@@ -394,12 +471,19 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, network: Network, show: A
     if ending::asked() { Ok(()) } else { r }
 }
 
-/// Starts Android if it is not running, and waits until it is ready. `network`: whether it must
-/// have one, or None when that doesn't matter.
-fn start(session: &Session, paths: &Paths, network: Option<Network>, show: Asked) -> Result<android::Android> {
+/// The network Android is to have. `asked`: on the command line, rather than by the settings.
+struct Wanted {
+    network: Network,
+    asked: bool,
+}
+
+/// Starts Android if it is not running, and waits until it is ready. `wanted`: the network it must
+/// have, or None when that doesn't matter.
+fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked) -> Result<android::Android> {
     let was = container::running(paths);
-    if let (Some(s), Some(n)) = (&was, network) {
-        if s.reaches() != n {
+    if let (Some(s), Some(w)) = (&was, &wanted) {
+        // (one that has more than the settings allow keeps it from the games that may not: access.rs)
+        if s.reaches() != w.network && (w.asked || w.network != Network::None) {
             let is = match s.reaches() {
                 Network::Internet => "with internet access",
                 Network::Local => "with the local network only",
@@ -409,8 +493,18 @@ fn start(session: &Session, paths: &Paths, network: Option<Network>, show: Asked
         }
     }
     let was = was.is_some();
+    let network = match wanted {
+        Some(w) => w.network,
+        None => Settings::load(paths)?.network(None),
+    };
     let boot = || {
-        container::start(session, paths, network.unwrap_or(Network::Internet), show.complete())?;
+        container::start(session, paths, network, show.complete())?;
+        if let Err(e) = access::apply_starting(paths) {
+            if !was {
+                container::stop(paths)?;
+            }
+            return Err(e);
+        }
         let a = android::Android::attach(paths)?;
         // (at once when it is ready; another command may have only just started it)
         let t = a.wait_boot(Duration::from_secs(90))?;

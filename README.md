@@ -48,6 +48,10 @@ An older file doesn't replace a newer game, and one from somebody else, with a d
 **The network is your choice.** With `--local-network` nothing on the internet can be reached, only your own network and VPNs; with `--no-network`,
 nothing at all. Both go with `start`, `launch`, `open` and `shortcut`, and count when Android starts.
 
+`waydroid-pogue disablenet` keeps all games from the internet until `enablenet`, and with a package name behind it, only that game. A game's own
+setting counts for more than the one for all, so one game can be let through, or kept out; `defaultnet` with its name takes that setting away
+again. A game kept from the internet has no network at all. The two options above count for more than these settings.
+
 **Games fit their window.** Snap it to half the screen or drag its edges: games that can change their size draw themselves anew
 for it, and the others are scaled, with black bars where the shapes differ.
 
@@ -57,7 +61,9 @@ with View+B on a controller, Shift+Esc or the title bar's menu button; while it 
 ```
 waydroid-pogue open Game.apk --fullscreen  # full screen from the start
 waydroid-pogue apps                        # the installed games and their package names
+waydroid-pogue packages                    # a table of what is installed: names, package names, internet access, sizes
 waydroid-pogue launch com.example.game     # plays an installed game
+waydroid-pogue disablenet com.example.game # no internet for this game; without a name, for all games
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
 waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
 waydroid-pogue uninstall com.example.game  # removes a game and its saves

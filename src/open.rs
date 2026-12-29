@@ -1,11 +1,12 @@
 //! Android files opened as programs are: with a double click the game in the file starts, and is installed or updated first where
 //! that is needed.
 
+use crate::access::Settings;
 use crate::apk::{self, Apk};
 use crate::paths::{ensure_dir, Paths, Session};
 use crate::show::Asked;
 use crate::texts::{text, with};
-use crate::{android, container, ending, program, shortcut, window};
+use crate::{android, container, ending, program, shortcut, window, Wanted};
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -147,13 +148,17 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     if desktop && !(working && window::open(&title)) {
         tell(file, &if plan == Plan::Keep { with("A newer version of {game} is installed: that one starts.", &[("game", &title)]) } else { String::new() });
     }
-    let network = container::Network::of(args);
+    let asked = container::Network::of(args);
+    let network = match asked {
+        Some(n) => n,
+        None => Settings::load(paths)?.network(Some(package.as_str()).filter(|p| !p.is_empty())),
+    };
     // (being asked to end stops Android from here on)
     ending::expect();
     let package = match plan {
         Plan::Install | Plan::Update => {
             window::step(if plan == Plan::Install { text("Installing the game…") } else { text("Updating the game. Its saves stay…") });
-            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false, Some(network));
+            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false, Some(Wanted { network, asked: asked.is_some() }));
             match installed {
                 Ok(apps) => apps[0].package.clone(),
                 Err(e) if format!("{e:#}").contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => bail!(others(&package)),
@@ -173,7 +178,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         return Ok(());
     }
     window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
-    crate::launch(session, paths, &package, network, Asked::of(args), false)
+    crate::launch(session, paths, &package, asked, Asked::of(args), false)
 }
 
 pub fn how() -> String {

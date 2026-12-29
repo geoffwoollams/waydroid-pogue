@@ -168,6 +168,11 @@ pub fn become_root() -> Result<()> {
 /// Runs `waydroid-pogue __userns ARGS` as Android's root, in a user namespace of its own:
 /// for files that belong to Android's users.
 pub fn run(session: &Session, args: &[&std::ffi::OsStr]) -> Result<()> {
+    ask(session, args).map(|_| ())
+}
+
+/// The same, and returns what it says.
+pub fn ask(session: &Session, args: &[&std::ffi::OsStr]) -> Result<String> {
     let map = Map::new(session)?;
     let mut child = Command::new(std::env::current_exe()?)
         .arg("__userns")
@@ -176,21 +181,25 @@ pub fn run(session: &Session, args: &[&std::ffi::OsStr]) -> Result<()> {
         .stdout(Stdio::piped())
         .spawn()?;
     // The namespace is there once the child says so; it goes on once it has its ids.
-    let mapped = child.stdout.take().unwrap().read_exact(&mut [0]).map_err(Into::into).and_then(|_| map.apply(child.id() as i32));
+    let mut from = child.stdout.take().unwrap();
+    let mapped = from.read_exact(&mut [0]).map_err(Into::into).and_then(|_| map.apply(child.id() as i32));
     let mut go = child.stdin.take().unwrap();
     if mapped.is_ok() {
         let _ = go.write_all(b"g");
     }
     drop(go);
+    let mut said = String::new();
+    let read = from.read_to_string(&mut said);
     let status = child.wait()?;
     mapped.context("making a user namespace")?;
     if !status.success() {
         bail!("failed as Android's root ({status})");
     }
-    Ok(())
+    read?;
+    Ok(said)
 }
 
-/// The other side of `run`.
+/// The other side of `ask`.
 pub fn child_main(args: &[String]) -> Result<i32> {
     sys::check(unsafe { libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) }, "making a user namespace")?;
     std::io::stdout().write_all(b"r")?;
@@ -207,6 +216,7 @@ pub fn child_main(args: &[String]) -> Result<i32> {
         }
         ["unpack", image, dest] => crate::erofs::unpack(Path::new(image), Path::new(dest))?,
         ["remove", dir] => std::fs::remove_dir_all(dir)?,
+        ["sizes", data] => print!("{}", crate::packages::sizes(Path::new(data))?),
         ["save", data, package, file] => crate::backup::save(Path::new(data), package, file)?,
         ["load", data, package, file] => crate::backup::load(Path::new(data), package, file)?,
         _ => bail!("__userns: unknown command"),

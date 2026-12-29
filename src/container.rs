@@ -31,9 +31,10 @@ pub enum Network {
 impl Network {
     pub const OPTIONS: [&str; 2] = ["--no-network", "--local-network"];
 
-    pub fn of(args: &[String]) -> Network {
+    /// What was asked for, if anything was: otherwise the settings say (access.rs).
+    pub fn of(args: &[String]) -> Option<Network> {
         let has = |o: &str| args.iter().any(|a| a == o);
-        if has("--no-network") { Network::None } else if has("--local-network") { Network::Local } else { Network::Internet }
+        if has("--no-network") { Some(Network::None) } else { has("--local-network").then_some(Network::Local) }
     }
 }
 
@@ -46,6 +47,12 @@ pub struct State {
     /// Whether that is only the local one.
     #[serde(default)]
     pub local: bool,
+    /// The games that the network was asked for on the command line (access.rs).
+    #[serde(default)]
+    pub asked: Vec<String>,
+    /// Whether some games are kept from it.
+    #[serde(default)]
+    pub blocks: bool,
     pub cgroup: PathBuf,
 }
 
@@ -60,6 +67,9 @@ impl State {
     pub fn load(paths: &Paths) -> Option<State> {
         let s: State = serde_json::from_slice(&std::fs::read(paths.state()).ok()?).ok()?;
         (sys::start_time(s.pid) == Some(s.start_time)).then_some(s)
+    }
+    pub fn save(&self, paths: &Paths) -> Result<()> {
+        sys::replace(&paths.state(), &serde_json::to_vec(self)?)
     }
 }
 
@@ -277,9 +287,11 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         start_time: sys::start_time(pid).unwrap_or(0),
         network: network != Network::None,
         local: network == Network::Local,
+        asked: Vec::new(),
+        blocks: false,
         cgroup,
     };
-    sys::replace(&paths.state(), &serde_json::to_vec(&state)?)?;
+    state.save(paths)?;
     log::info(&format!("container started in {} ms (pid {pid})", t0.elapsed().as_millis()));
     Ok(state)
 }
@@ -404,6 +416,11 @@ pub fn purge(session: &Session, paths: &Paths) -> Result<()> {
     }
     if paths.icons().exists() {
         std::fs::remove_dir_all(paths.icons())?;
+    }
+    // (one that can't be read stays: it may keep games from the internet)
+    if let Some(mut access) = paths.access().exists().then(|| crate::access::Settings::load(paths).ok()).flatten() {
+        access.forget_games();
+        access.save(paths)?;
     }
     Ok(())
 }
@@ -871,9 +888,9 @@ mod tests {
     #[test]
     fn what_android_may_reach() {
         let of = |a: &[&str]| Network::of(&a.iter().map(|a| a.to_string()).collect::<Vec<_>>());
-        assert_eq!((of(&["launch", "a.b"]), of(&["a.b", "--local-network"])), (Network::Internet, Network::Local));
+        assert_eq!((of(&["launch", "a.b"]), of(&["a.b", "--local-network"])), (None, Some(Network::Local)));
         // (the stricter one)
-        assert_eq!(of(&["--local-network", "--no-network"]), Network::None);
+        assert_eq!(of(&["--local-network", "--no-network"]), Some(Network::None));
         // (as an older one wrote it)
         let old: State = serde_json::from_str(r#"{"pid":1,"start_time":2,"network":true,"cgroup":"/x"}"#).unwrap();
         assert_eq!(old.reaches(), Network::Internet);

@@ -273,7 +273,7 @@ fn remove_games(session: &Session, paths: &Paths) -> Result<()> {
             std::fs::remove_dir_all(&d).with_context(|| format!("deleting {}", d.display()))?;
         }
     }
-    for f in ["downloaded.json", "x11-software", "unfinished"] {
+    for f in ["downloaded.json", "x11-software", "unfinished", "network.json"] {
         let _ = std::fs::remove_file(paths.root.join(f));
     }
     let _ = std::fs::remove_dir(&paths.root);
