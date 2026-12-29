@@ -19,6 +19,9 @@ pub fn generate(session: &Session, paths: &Paths, gpu: Option<&Gpu>, bar: bool) 
     set("ro.adb.secure", "1");
     set("ro.debuggable", "0");
     set("ro.vndk.lite", "true");
+    // "Isn't responding" after 30 seconds, not 5: a busy computer's disk can take that long to save an app's settings, which
+    // Android has it wait for. (The property is Android's own, for slow hardware.)
+    set("ro.hw_timeout_multiplier", "6");
     set("debug.stagefright.ccodec", "0");
     set("ro.hardware.camera", "v4l2");
     // Drivers are found by the name of the hardware, which is a Pixel's (image/phone.py).
