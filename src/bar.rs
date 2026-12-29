@@ -1616,7 +1616,10 @@ impl Conn {
             }
             self.draw_menu(i, out);
         }
-        self.pads.keep(self.bars.iter().any(|b| b.menu.as_ref().is_some_and(|m| m.overlay.has_input())));
+        let kept = self.pads.keep(self.bars.iter().any(|b| b.menu.as_ref().is_some_and(|m| m.overlay.has_input())));
+        for m in self.bars.iter_mut().filter_map(|b| b.menu.as_mut()) {
+            m.pause_when(kept);
+        }
     }
 
     /// The menu opened: the game lets go of everything.

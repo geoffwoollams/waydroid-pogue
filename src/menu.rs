@@ -10,6 +10,7 @@ use crate::paths::Paths;
 use anyhow::{Context, Result};
 use pogue_overlay::overlay::{key, Action, Overlay};
 use pogue_overlay::settings::{Disconnect, Settings};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -18,7 +19,17 @@ use std::time::{Duration, Instant};
 const STEPS: u32 = 15;
 const MUSIC: &str = "cmd media_session volume --stream 3";
 
+/// Android says that a game isn't responding when it doesn't take a press, or the letting go of one, for 5 seconds. So a
+/// game is stopped only once the controllers are kept from it, unless a button is held for longer than this,
+const HELD: Duration = Duration::from_millis(1000);
+/// and as long as one is, it goes on for a moment this often, to take what there is by then.
+const AGAIN: Duration = Duration::from_millis(2500);
+/// How long it has to take it all: what is under way when it is asked to stop reaches it in the first of these.
+const ARRIVES: Duration = Duration::from_millis(60);
+const TAKES: Duration = Duration::from_millis(1500);
+
 enum Job {
+    /// Stopping one that is stopped lets it take its input first, too.
     Pause(bool),
     /// In percent.
     Volume(u32),
@@ -37,6 +48,8 @@ pub struct Menu {
     jobs: mpsc::Sender<Job>,
     done: mpsc::Receiver<Done>,
     working: usize,
+    /// When to stop the game, if the controllers aren't kept from it before.
+    pausing: Option<Instant>,
     battery: Option<Instant>,
     wheel: f32,
 }
@@ -71,13 +84,14 @@ impl Menu {
         let (tell, done) = mpsc::channel();
         let (paths, package) = (paths.clone(), package.to_string());
         std::thread::spawn(move || worker(&paths, &package, &title, work, tell));
-        Some(Menu { overlay, started: Instant::now(), jobs, done, working: 1, battery: None, wheel: 0.0 })
+        Some(Menu { overlay, started: Instant::now(), jobs, done, working: 1, pausing: None, battery: None, wheel: 0.0 })
     }
 
     /// How long until `tick` may have something to do.
     pub fn wait(&self) -> Option<Duration> {
         let next = self.overlay.next_change().map(|ms| Duration::from_millis(ms.max(4)));
-        next.into_iter().chain((self.working > 0).then_some(Duration::from_millis(50))).min()
+        let pause = self.pausing.map(|t| t.saturating_duration_since(Instant::now()));
+        next.into_iter().chain((self.working > 0).then_some(Duration::from_millis(50))).chain(pause).min()
     }
 
     /// A notch turns it one item, however many events it comes in.
@@ -109,7 +123,11 @@ impl Menu {
     /// are left to the caller.
     pub fn act(&mut self, action: &Action) {
         let job = match action {
-            Action::SetPaused(on) => Job::Pause(*on),
+            Action::SetPaused(true) => {
+                self.pausing = Some(Instant::now() + HELD);
+                return;
+            }
+            Action::SetPaused(false) => Job::Pause(false),
             Action::SetVolume(percent) => Job::Volume(*percent),
             Action::Screenshot => {
                 self.working += 1;
@@ -119,7 +137,19 @@ impl Menu {
             Action::Quit(_) => Job::Pause(false),
             _ => return,
         };
+        if matches!(job, Job::Pause(_)) {
+            self.pausing = None;
+        }
         let _ = self.jobs.send(job);
+    }
+
+    /// Stops the game, if that is asked for and it is time. `kept`: whether the controllers are kept from it.
+    pub fn pause_when(&mut self, kept: bool) {
+        let now = Instant::now();
+        if self.pausing.is_some_and(|at| kept || at <= now) {
+            self.pausing = (!kept).then_some(now + AGAIN);
+            let _ = self.jobs.send(Job::Pause(true));
+        }
     }
 }
 
@@ -140,23 +170,30 @@ fn worker(paths: &Paths, package: &str, title: &str, work: mpsc::Receiver<Job>, 
         }
     }
     let mut paused = false;
-    let mut next = None;
-    while let Some(job) = next.take().or_else(|| work.recv().ok()) {
+    let mut next = VecDeque::new();
+    while let Some(job) = next.pop_front().or_else(|| work.recv().ok()) {
         let done = match job {
-            Job::Pause(on) => {
-                paused = on;
-                pause(paths, package, on)
+            Job::Pause(true) => {
+                if std::mem::replace(&mut paused, true) {
+                    let _ = pause(paths, package, false);
+                }
+                let taken = has_taken_all(paths, package, || {
+                    next.extend(work.try_iter());
+                    next.iter().any(|j| matches!(j, Job::Pause(_)))
+                });
+                // (not any more, if it is to go on by now)
+                if taken { pause(paths, package, true) } else { Ok(()) }
+            }
+            Job::Pause(false) => {
+                paused = false;
+                pause(paths, package, false)
             }
             Job::Volume(mut percent) => {
                 // Only the last of several, as the key is held.
-                while let Ok(job) = work.try_recv() {
-                    match job {
-                        Job::Volume(p) => percent = p,
-                        other => {
-                            next = Some(other);
-                            break;
-                        }
-                    }
+                next.extend(work.try_iter());
+                while let Some(Job::Volume(p)) = next.front() {
+                    percent = *p;
+                    next.pop_front();
                 }
                 let steps = (percent * STEPS + 50) / 100;
                 // (the smallest is still heard)
@@ -176,6 +213,37 @@ fn worker(paths: &Paths, package: &str, title: &str, work: mpsc::Receiver<Job>, 
     if paused {
         let _ = pause(paths, package, false);
     }
+}
+
+/// Waits until the game has taken the input there is for it, or for as long as it may take. False when `over` says so.
+fn has_taken_all(paths: &Paths, package: &str, mut over: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + TAKES;
+    std::thread::sleep(ARRIVES);
+    while !over() {
+        let waits = Android::attach(paths).and_then(|a| a.sh("dumpsys -t 1 input")).is_ok_and(|said| input_waits(&said, package));
+        if over() {
+            break;
+        }
+        if !waits || Instant::now() >= end {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    false
+}
+
+/// Whether Android has input that one of the package's windows didn't take yet, or that it has yet to give to any.
+fn input_waits(said: &str, package: &str) -> bool {
+    let mut its = false;
+    // (how it was when a game last didn't respond comes after it)
+    said.lines().map(str::trim).take_while(|l| !l.contains("at time of last ANR")).any(|l| {
+        if let Some((_, window)) = l.split_once("channelName='") {
+            let name = window.split('\'').next().unwrap_or("");
+            its = name.split([' ', '/']).any(|part| part == package);
+        }
+        let queue = |name: &str| l.strip_prefix(name).is_some_and(|rest| !rest.contains("<empty>"));
+        queue("InboundQueue:") || its && (queue("OutboundQueue:") || queue("WaitQueue:"))
+    })
 }
 
 fn pause(paths: &Paths, package: &str, on: bool) -> Result<()> {
@@ -267,6 +335,20 @@ pub fn key_for(evdev: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_that_waits() {
+        let said = |inbound: &str, game: &str, other: &str| {
+            let window = |name: &str, waits: &str| format!("    350: channelName='ae0e003 {name} (server)', windowName='ae0e003 {name} (server)', status=NORMAL\n      OutboundQueue: <empty>\n      WaitQueue: {waits}\n");
+            let now = format!("  InboundQueue: {inbound}\n  Connections:\n{}{}", window("a.game/a.game.Main", game), window("a.game.two/a.Main", other));
+            format!("Input Dispatcher State:\n{now}\nInput Dispatcher State at time of last ANR:\n{}", window("a.game/a.game.Main", "length=2"))
+        };
+        let (none, some) = ("<empty>", "length=1\n        KeyEvent, seq=4, age=1539ms");
+        assert!(!input_waits(&said(none, none, none), "a.game"));
+        assert!(input_waits(&said(none, some, none), "a.game") && input_waits(&said(some, none, none), "a.game"));
+        assert!(!input_waits(&said(none, none, some), "a.game") && input_waits(&said(none, none, some), "a.game.two"));
+        assert!(!input_waits("", "a.game"));
+    }
 
     #[test]
     fn androids_volume() {

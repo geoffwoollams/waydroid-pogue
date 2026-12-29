@@ -137,15 +137,17 @@ impl Pads {
     }
 
     /// Keeps them from Android, or no longer. Each is taken once nothing on it is held, or Android would never hear of its
-    /// being let go. Another Android that is in front isn't kept from them.
-    pub fn keep(&mut self, on: bool) {
-        let on = on && self.front.ours();
+    /// being let go. Another Android that is in front isn't kept from them. Returns whether all are as asked.
+    pub fn keep(&mut self, on: bool) -> bool {
+        let ours = self.front.ours();
+        let on = on && ours;
         for (path, d) in self.devices.iter_mut().filter(|(_, d)| d.held != on) {
             // (looked at through another file: Linux drops what a file has yet to tell of the buttons when it is asked)
             if (!on || File::open(path).is_ok_and(|f| at_rest(&f))) && unsafe { libc::ioctl(d.file.as_raw_fd(), EVIOCGRAB, on as libc::c_int) } == 0 {
                 d.held = on;
             }
         }
+        !ours || self.devices.values().all(|d| d.held == on)
     }
 
     /// How long until `read` has something to do without being told.
