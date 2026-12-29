@@ -32,7 +32,8 @@ leaves() {
   sleep 1; "$bin" launch $game --keep-running 2> /dev/null & local launch=$!
   wait $sniffer; in_android am force-stop $game; wait $launch
   "$bin" logcat -d -s BlockTest:I | sed 's/.*BlockTest: //' > "$folder/$1.said"
-  sleep 25 # (what is still under way isn't the next one's: Android tries to connect to where a download is for 20 s)
+  # (what is still under way isn't the next one's: Android tries to connect to where a download is for 20 s, and again after a while)
+  in_android cmd package clear com.android.providers.downloads > /dev/null; sleep 25
 }
 out() { sed -n 's/^OUT //p' "$folder/$1.out" | sort | tr '\n' ';'; }
 "$bin" enablenet $game 2> /dev/null; leaves allowed
@@ -53,6 +54,18 @@ is "allowed again, all is as it was" "$(out again)" "$(out allowed | sed 's/name
 "$bin" install "$repo/tests/open/files/v1.apk" > /dev/null; "$bin" disablenet io.pogue.opentest 2> /dev/null; leaves beside
 is "allowed beside one that is blocked" "$(out beside)" "$(out again | sed 's/service 3000[256];//g')"
 "$bin" enablenet io.pogue.opentest 2> /dev/null
+# what is already coming when that changes, by the game's own connection and by Android's download service
+in_android "$(cat "$repo/tests/block/far.sh")" > /dev/null
+coming() { in_android ss -tnie | grep -A1 ':30007 ' | grep -oE 'uid:[0-9]+|bytes_received:[0-9]+' | tr '\n' ' '; }
+for how in disablenet limitnet; do
+  in_android am start -n $game/.MainActivity --es fetch http://198.51.100.7:30007 > /dev/null; sleep 6
+  one=$(coming); sleep 1; two=$(coming)
+  is "before $how, both come" "$(grep -o uid <<< "$one" | wc -l) $([ "$one" = "$two" ] || echo more)" "2 more"
+  "$bin" $how $game 2> /dev/null; sleep 1; one=$(coming); sleep 5; two=$(coming)
+  # (Android's service gives up a download that may not be, the game's connection only hangs)
+  is "after it nothing comes" "$(grep -c "uid:$uid" <<< "$one") $([ "$one" = "$two" ] || echo more)" "1 "
+  in_android "am force-stop $game; cmd package clear com.android.providers.downloads" > /dev/null; "$bin" enablenet $game 2> /dev/null
+done
 # changed while Android is stopped, and with the local network only
 address='ip -6 addr add 2001:db8:5::2/64 dev eth0 nodad; ip -6 neigh add 2001:db8:5::1 lladdr 02:00:00:00:00:01 dev eth0'
 "$bin" stop; "$bin" disablenet $game 2> /dev/null; "$bin" start --local-network; in_android "$address" 2> /dev/null; leaves local

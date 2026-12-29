@@ -31,6 +31,21 @@ public class MainActivity extends Activity {
         } catch (Exception e) { say(who + "probe: " + e); }
     }
 
+    /** Fetches it twice, by a socket of its own and by Android's download service, and says how much came by the first. */
+    static void fetch(Context c, String address) {
+        step("download", () -> c.getSystemService(DownloadManager.class).enqueue(new DownloadManager.Request(Uri.parse(address + "/service")).setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)));
+        step("own", () -> {
+            HttpURLConnection h = (HttpURLConnection) new URL(address + "/own").openConnection();
+            InputStream in = h.getInputStream();
+            byte[] b = new byte[1 << 16];
+            long all = 0, last = 0;
+            for (int n; (n = in.read(b)) > 0; ) {
+                all += n;
+                if (SystemClock.elapsedRealtime() - last > 500) { last = SystemClock.elapsedRealtime(); say("own " + all); }
+            }
+        });
+    }
+
     interface Job { void run() throws Exception; }
     static void step(String what, Job job) {
         try { job.run(); say(what + ": done"); } catch (Throwable e) { say(what + ": " + e); }
@@ -39,6 +54,8 @@ public class MainActivity extends Activity {
     @Override
     public void onCreate(Bundle b) {
         super.onCreate(b);
+        String address = getIntent().getStringExtra("fetch");
+        if (address != null) { new Thread(() -> fetch(this, address)).start(); return; }
         ConnectivityManager net = getSystemService(ConnectivityManager.class);
         MediaPlayer[] players = { new MediaPlayer(), new MediaPlayer() };
         // (Android reads and writes the files it downloads through the main thread's looper, so nothing here waits on it)
