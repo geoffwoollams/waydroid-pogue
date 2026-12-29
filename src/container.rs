@@ -7,7 +7,7 @@
 
 use crate::paths::{ensure_dir, real, Display, Paths, Session};
 use crate::show::Show;
-use crate::{bar, binder, gpu, props, sandbox, setup, sys, userns, watcher, x11};
+use crate::{bar, binder, gpu, props, sandbox, setup, shared, sys, userns, watcher, x11};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
@@ -193,9 +193,9 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         }
     }
     let display = session.display().context("there is no desktop to show games on (neither Wayland nor X11)")?;
-    if paths.root.to_string_lossy().contains([',', ':']) {
+    if let Some(home) = [&paths.root, paths.system_home()].into_iter().find(|h| h.to_string_lossy().contains([',', ':'])) {
         // (they separate overlayfs's options)
-        bail!("Android can't run from {}: its path has a comma or a colon in it", paths.root.display());
+        bail!("Android can't run from {}: its path has a comma or a colon in it", home.display());
     }
     userns::check_tools()?;
     let missing = setup::missing(session);
@@ -207,7 +207,7 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     let system_img = images.join("system.img");
     let vendor_img = images.join("vendor.img");
     for img in [&system_img, &vendor_img] {
-        if !img.exists() && !unpacked(paths, img) {
+        if paths.system.is_none() && !img.exists() && !unpacked(paths, img) {
             bail!("{} is missing", img.display());
         }
     }
@@ -218,7 +218,7 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     // at it (its files can be setuid, and one of those users is the player).
     ensure_dir(&paths.root)?;
     std::fs::set_permissions(&paths.root, std::os::unix::fs::PermissionsExt::from_mode(0o700))?;
-    unpack_images(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
+    let _system = system(session, paths, [("system", &system_img), ("vendor", &vendor_img)])?;
     crate::ending::listen();
     let t0 = Instant::now();
     let data = paths.data();
@@ -315,6 +315,8 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
     drop(go_read);
     drop(err_write);
     drop(watcher_write);
+    // (it waits for the go: ending without that, it is no longer there either)
+    shared::note(paths, pid)?;
     bar::spawn(bar.map(|b| b.0), bar::Start { container: pid, display: &display, show, run: &paths.run }, log_file(paths))?;
 
     let result = (|| -> Result<PathBuf> {
@@ -440,17 +442,64 @@ fn own_folder(path: &Path) -> Result<()> {
     ensure_dir(path)
 }
 
+/// What an image is known by once it is unpacked.
+fn stamp(image: &Path) -> Result<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(image)?;
+    Ok(format!("{} {}.{}", m.len(), m.mtime(), m.mtime_nsec()))
+}
+
+/// Whether what is unpacked is of another image than the one that is there now, or missing. (An image may be deleted once it
+/// is unpacked, to save space.)
+fn outdated(paths: &Paths, name: &str, image: &Path) -> bool {
+    let (dir, noted) = (paths.rootfs().join(name), paths.rootfs().join(format!("{name}.stamp")));
+    let is = std::fs::read_to_string(noted).ok().filter(|_| dir.exists());
+    match stamp(image) {
+        Ok(wanted) => is != Some(wanted),
+        Err(_) => is.is_none(),
+    }
+}
+
+/// Sees to it that Android is unpacked, and that it stays as it is until what is returned goes.
+fn system(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]) -> Result<shared::Held> {
+    let Some(home) = &paths.system else {
+        if images.iter().any(|(n, i)| outdated(paths, n, i)) {
+            let _changing = shared::changing(paths, false)?;
+            unpack_images(session, paths, images)?;
+        }
+        return shared::reading(paths);
+    };
+    let there = || images.iter().all(|(n, _)| paths.rootfs().join(n).is_dir() && paths.rootfs().join(format!("{n}.stamp")).exists());
+    if !there() {
+        bail!("there is no Android in {} to share yet: start that one first", home.display());
+    }
+    let held = shared::reading(paths)?;
+    if !there() || images.iter().any(|(n, i)| outdated(paths, n, i)) {
+        bail!("the Android in {} is of another version than its images: start that one first", home.display());
+    }
+    let of = |n: &str| std::fs::read_to_string(paths.rootfs().join(format!("{n}.stamp")));
+    let now = format!("{}\n{}\n", of("system")?, of("vendor")?);
+    if std::fs::read_to_string(paths.ran()).ok().as_deref() != Some(&now) {
+        forget_system(paths);
+        std::fs::write(paths.ran(), now)?;
+    }
+    Ok(held)
+}
+
+/// What Android noted about its own apps: it goes by their dates, which are the same in every image.
+fn forget_system(paths: &Paths) {
+    let _ = std::fs::remove_dir_all(paths.data().join("system/package_cache"));
+}
+
 /// Unpacks the images again when they have changed (or for the first time).
 fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]) -> Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let base = paths.rootfs();
     ensure_dir(&base)?;
     let unpack = |name: &str, image: &Path| -> Result<()> {
         if !image.exists() {
             return Ok(()); // deleted once unpacked, to save space
         }
-        let m = std::fs::metadata(image)?;
-        let stamp = format!("{} {}.{}", m.len(), m.mtime(), m.mtime_nsec());
+        let stamp = stamp(image)?;
         let (dir, new, noted) = (base.join(name), base.join(format!("{name}.new")), base.join(format!("{name}.stamp")));
         if dir.exists() && std::fs::read_to_string(&noted).is_ok_and(|s| s == stamp) {
             return Ok(());
@@ -465,12 +514,11 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
         }
         std::fs::create_dir(&new)?;
         userns::run(session, &["unpack".as_ref(), image.as_os_str(), new.as_os_str()]).with_context(|| format!("unpacking {}", image.display()))?;
-        // What Android noted about its own apps: it goes by their dates, which are the same in every image.
-        let _ = std::fs::remove_dir_all(paths.data().join("system/package_cache"));
+        forget_system(paths);
         std::fs::rename(&new, &dir)?;
         std::fs::write(&noted, stamp)?;
         // It was an add-on once: an old one would be laid over Android's own.
-        if dir.join("system/product/app/webview").is_dir() && crate::addon::remove(paths, "webview")? {
+        if dir.join("system/product/app/webview").is_dir() && crate::addon::take_out(paths, "webview")? {
             log::info("add-on webview removed: Android has it now");
         }
         Ok(())
@@ -482,15 +530,17 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
 }
 
 /// Deletes the games, and data/ and rootfs/, which a plain `rm` can't: most of it belongs to
-/// Android's users.
+/// Android's users. (Another home's Android stays.)
 pub fn purge(session: &Session, paths: &Paths) -> Result<()> {
     if running(paths).is_some() {
         bail!("Android is running: stop it first");
     }
-    for dir in [paths.data(), paths.rootfs()].iter().filter(|d| d.exists()) {
+    let rootfs = paths.root.join("rootfs");
+    let _changing = if paths.system.is_none() && rootfs.exists() { Some(shared::changing(paths, false)?) } else { None };
+    for dir in [paths.data(), rootfs].iter().filter(|d| d.exists()) {
         userns::run(session, &["remove".as_ref(), dir.as_os_str()])?;
     }
-    for f in [paths.apps(), paths.settled()].iter().filter(|f| f.exists()) {
+    for f in [paths.apps(), paths.settled(), paths.ran()].iter().filter(|f| f.exists()) {
         std::fs::remove_file(f)?;
     }
     if paths.icons().exists() {
@@ -622,7 +672,7 @@ fn remove_cgroup(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir(dir)
 }
 
-fn log_file(paths: &Paths) -> std::process::Stdio {
+pub fn log_file(paths: &Paths) -> std::process::Stdio {
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -972,14 +1022,14 @@ mod tests {
             program: program.into(),
         };
         ensure_dir(run).unwrap();
-        state.save(&Paths { root: home.into(), run: run.into() }).unwrap();
+        state.save(&Paths { root: home.into(), run: run.into(), system: None }).unwrap();
         (child, state)
     }
 
     #[test]
     fn another_homes_android_is_left_alone() {
         let dir = crate::sys::test_dir("two");
-        let of = |home: &str, run: &str| Paths { root: dir.join(home), run: dir.join(run) };
+        let of = |home: &str, run: &str| Paths { root: dir.join(home), run: dir.join(run), system: None };
         let (one, two) = (of("one", "waydroid-pogue"), of("two", "waydroid-pogue-2"));
         let (mut a, _) = pretend(&one.run, &one.root, "/opt/a");
         assert!(running(&one).is_some() && surely_running(&one) && running(&two).is_none());
@@ -992,14 +1042,14 @@ mod tests {
         };
         assert!(error(&["/opt/x", "/opt/b"]).unwrap().contains(two.root.to_str().unwrap()) && error(&["/opt/x"]).is_none());
         // one that is noted in this home's folder, but isn't its: neither used nor stopped, and nothing of its is removed
-        let lost = Paths { root: dir.join("two"), run: one.run.clone() };
+        let lost = Paths { root: dir.join("two"), run: one.run.clone(), system: None };
         std::fs::write(lost.run.join("pasta.pid"), "x").unwrap();
         assert!(running(&lost).is_none() && !surely_running(&lost) && !stop(&lost).unwrap() && one.state().exists());
         let session = Session { uid: 0, gid: 0, user: "player".into(), home: dir.clone(), runtime_dir: dir.clone(), wayland_display: None };
         let e = start(&session, &lost, Network::None, Show { windowed: true, menu: false }).unwrap_err().to_string();
         assert!(e.starts_with("another Android is open"), "{e}");
         // and one with the same games by another way
-        let same = Paths { root: dir.join("one"), run: dir.join("waydroid-pogue-1") };
+        let same = Paths { root: dir.join("one"), run: dir.join("waydroid-pogue-1"), system: None };
         let e = start(&session, &same, Network::None, Show { windowed: true, menu: false }).unwrap_err().to_string();
         assert!(e.starts_with("another Android is open with the same games"), "{e}");
 

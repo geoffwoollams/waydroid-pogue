@@ -131,7 +131,7 @@ mod tests {
     #[test]
     fn a_game_in_an_android_that_runs() {
         let dir = crate::sys::test_dir("show");
-        let paths = Paths { root: dir.clone(), run: dir.clone() };
+        let paths = Paths { root: dir.clone(), run: dir.clone(), system: None };
         let started = Show { windowed: true, menu: false };
         assert_eq!(started.now(&paths), started);
         Asked::of(&["--fullscreen".into(), "--menu".into()]).note(&paths);

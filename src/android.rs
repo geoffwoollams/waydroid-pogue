@@ -50,6 +50,11 @@ impl Android {
         Ok(Android { state, exe: std::env::current_exe()?, paths: paths.clone() })
     }
 
+    /// The one that is known to run there.
+    pub fn of(paths: &Paths, state: &State) -> Android {
+        Android { state: state.clone(), exe: std::env::current_exe().unwrap_or_default(), paths: paths.clone() }
+    }
+
     /// A command run inside Android, as Android's root.
     pub fn command<S: AsRef<std::ffi::OsStr>>(&self, argv: &[S]) -> Command {
         let mut c = Command::new(&self.exe);
@@ -203,6 +208,15 @@ impl Android {
             }
         }
         self.install_parts(&mut zip, parts, true)
+    }
+
+    /// Installs a game's APKs, not in place of a newer version.
+    pub fn install_files(&self, files: &[PathBuf]) -> Result<()> {
+        let mut parts = Vec::new();
+        for f in files {
+            parts.push((f.file_name().context("an APK without a name")?.to_string_lossy().into_owned(), std::fs::metadata(f)?.len()));
+        }
+        self.install_session(parts, false, |n, to| pour(&mut File::open(&files[n])?, to))
     }
 
     /// Installs APKs, given as (name, size). `copy` writes one, by its number.
@@ -739,7 +753,7 @@ mod tests {
     fn pretend(dir: &Path) -> Android {
         let me = std::process::id() as i32;
         let state = State { pid: me, start_time: crate::sys::start_time(me).unwrap(), network: false, local: false, asked: vec![], blocks: false, cgroup: "/nonexistent".into(), home: PathBuf::new(), program: PathBuf::new() };
-        let paths = Paths { root: dir.to_path_buf(), run: dir.join("run") };
+        let paths = Paths { root: dir.to_path_buf(), run: dir.join("run"), system: None };
         std::fs::create_dir_all(&paths.run).unwrap();
         std::fs::create_dir_all(paths.data().join("pogue")).unwrap();
         std::fs::write(home_file(&paths), "").unwrap();

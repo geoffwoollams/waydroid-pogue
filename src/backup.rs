@@ -145,6 +145,51 @@ fn add_folder(zip: &mut zip::ZipWriter<File>, dir: &Path, name: &str, top: bool)
     Ok(())
 }
 
+/// As Android's root: a game's OBB files, as they are in another home's data. (Both homes have the same users.)
+pub fn copy_obb(from: &Path, data: &Path, package: &str) -> Result<()> {
+    check_package_name(package)?;
+    let (_, at, group) = PLACES[3];
+    let (from, to) = (from.join(at).join(package), data.join(at).join(package));
+    let own = std::fs::symlink_metadata(data.join("data").join(package)).with_context(|| format!("{package} is not installed"))?.uid();
+    let there = |dir: &Path| -> Result<Vec<std::fs::DirEntry>> {
+        match std::fs::read_dir(dir) {
+            Ok(d) => Ok(d.collect::<std::io::Result<Vec<_>>>()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e).with_context(|| format!("reading {}", dir.display())),
+        }
+    };
+    let same = |a: &std::fs::Metadata, b: &std::fs::Metadata| a.len() == b.len() && a.mtime() == b.mtime();
+    // (games have no folders in there)
+    let wanted: Vec<_> = there(&from)?.into_iter().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).collect();
+    for old in there(&to)? {
+        if old.file_type()?.is_file() && !wanted.iter().any(|e| e.file_name() == old.file_name()) {
+            std::fs::remove_file(old.path())?;
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(());
+    }
+    if !to.exists() {
+        std::fs::DirBuilder::new().mode(0o700).create(&to).with_context(|| to.display().to_string())?;
+        std::os::unix::fs::chown(&to, Some(own), group)?;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(0o2770))?;
+    }
+    for e in wanted {
+        let (is, file) = (e.metadata()?, to.join(e.file_name()));
+        if std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && same(&m, &is)) {
+            continue;
+        }
+        let _ = std::fs::remove_file(&file);
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&file).with_context(|| file.display().to_string())?;
+        std::io::copy(&mut File::open(e.path())?, &mut f).with_context(|| format!("copying {}", e.path().display()))?;
+        std::os::unix::fs::fchown(&f, Some(own), group)?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o660))?;
+        // (last: it tells that the file is whole)
+        f.set_modified(is.modified()?)?;
+    }
+    Ok(())
+}
+
 /// Which of PLACES an entry goes to, and where in it. Nothing gets out of there.
 fn place(entry: &str) -> Result<(usize, PathBuf)> {
     let (first, rest) = entry.split_once('/').unwrap_or((entry, ""));
@@ -227,6 +272,18 @@ mod tests {
         for bad in ["data/../x", "data//etc/passwd", "etc/passwd", "data/a/../../x", "../data/x"] {
             assert!(place(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_game_without_obb_files() {
+        let dir = crate::sys::test_dir("obb");
+        let (a, b, p) = (dir.join("a"), dir.join("b"), "com.example.game");
+        let obb = |home: &Path| home.join("media/0/Android/obb");
+        std::fs::create_dir_all(b.join("data").join(p)).unwrap();
+        copy_obb(&a, &b, p).unwrap();
+        assert!(!obb(&b).exists());
+        assert!(copy_obb(&a, &b, "a.b").is_err() && copy_obb(&a, &b, "../x").is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

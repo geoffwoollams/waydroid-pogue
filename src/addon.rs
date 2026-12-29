@@ -176,10 +176,15 @@ pub fn add(paths: &Paths, name: &str, zips: &[PathBuf]) -> Result<()> {
         let _ = std::fs::remove_dir_all(&tmp);
         return Err(e);
     }
-    let dir = base.join(name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::rename(&tmp, &dir)?;
-    Ok(())
+    let r = crate::shared::changing(paths, true).and_then(|_changing| {
+        let dir = base.join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(std::fs::rename(&tmp, &dir)?)
+    });
+    if r.is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+    r
 }
 
 fn walk_dirs(dir: &Path) -> Vec<PathBuf> {
@@ -195,6 +200,12 @@ fn walk_dirs(dir: &Path) -> Vec<PathBuf> {
 }
 
 pub fn remove(paths: &Paths, name: &str) -> Result<bool> {
+    let _changing = crate::shared::changing(paths, true)?;
+    take_out(paths, name)
+}
+
+/// The same, where nothing uses it.
+pub fn take_out(paths: &Paths, name: &str) -> Result<bool> {
     check_name(name)?;
     let dir = paths.addons().join(name);
     if !dir.exists() {
@@ -241,7 +252,7 @@ mod tests {
     #[test]
     fn links_stay_inside() {
         let dir = crate::sys::test_dir("addon");
-        let paths = Paths { root: dir.join("home"), run: dir.join("run") };
+        let paths = Paths { root: dir.join("home"), run: dir.join("run"), system: None };
         let (outside, zip) = (dir.join("outside"), dir.join("a.zip"));
         std::fs::create_dir(&outside).unwrap();
         let out = outside.to_str().unwrap();

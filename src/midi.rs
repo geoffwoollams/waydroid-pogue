@@ -221,7 +221,7 @@ mod tests {
         let dir = sys::test_dir("midi");
         let (snd, about) = (dir.join("snd"), dir.join("asound"));
         std::fs::create_dir_all(about.join("card2")).unwrap();
-        let mut k = Keyboards { container: 0, paths: Paths { root: dir.clone(), run: dir.clone() }, all: vec![], next: 0 };
+        let mut k = Keyboards { container: 0, paths: Paths { root: dir.clone(), run: dir.clone(), system: None }, all: vec![], next: 0 };
         // (no sound card at all)
         assert_eq!(k.look(&snd, &about), (String::new(), false));
         std::fs::create_dir(&snd).unwrap();
@@ -248,7 +248,7 @@ mod tests {
         let device = dir.join("midiC1D0");
         std::fs::write(&device, "note").unwrap();
         let one = Keyboard { device, inode: 1, name: "Piano".into(), inputs: 1, outputs: 1 };
-        let k = Keyboards { container: 0, paths: Paths { root: dir.clone(), run: dir.clone() }, all: vec![(7, one)], next: 7 };
+        let k = Keyboards { container: 0, paths: Paths { root: dir.clone(), run: dir.clone(), system: None }, all: vec![(7, one)], next: 7 };
         let (mut ours, theirs) = UnixStream::pair().unwrap();
         let ask = |text: &str, left: &mut Vec<u8>, ours: &mut UnixStream| {
             (&theirs).write_all(text.as_bytes()).unwrap();

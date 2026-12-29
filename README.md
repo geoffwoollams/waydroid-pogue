@@ -65,6 +65,21 @@ with View+B on a controller, Shift+Esc or the title bar's menu button; while it 
 game a controller of its own. `waydroid-pogue controllers` lists those that are plugged in with their ids, and `--controller` with one of them, for
 `launch`, `open` and `shortcut`, gives it to that start, whatever window is in front. The game then has no others; for several, write it once for each.
 
+**Two players, one Android game, one computer:** give the second player an Android too, with games and saves of its own. It is a folder of your
+choice, and each command for it starts with that folder and the first one's, which is `~/.local/share/waydroid-pogue`:
+
+```
+export FIRST=~/.local/share/waydroid-pogue SECOND=~/second-player
+second() { WAYDROID_POGUE_HOME=$SECOND WAYDROID_POGUE_SYSTEM=$FIRST waydroid-pogue "$@"; }
+second install --from $FIRST com.example.game                          # the game, as the first one has it
+waydroid-pogue launch com.example.game --controller ID &               # player one; `controllers` lists the ids
+second launch com.example.game --controller OTHER-ID --with $FIRST     # player two
+```
+
+`--with` puts a network cable between the two, so that games that look for others in the same Wi-Fi find each other. Nothing else is on it, and a
+game kept from the internet doesn't get it. The second Android takes about 0.5 GB of memory more, besides what the game needs. To remove it:
+`second stop`, `second purge`, and delete its folder.
+
 **MIDI keyboards work** in apps that support them, such as those for learning the piano: plug one in by USB, before or while you play. While an app
 uses it, other programs on the computer can't.
 

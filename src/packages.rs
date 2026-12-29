@@ -64,6 +64,45 @@ fn app_folders(data: &Path) -> Result<Vec<PathBuf>> {
     Ok(outer.flatten().filter_map(|e| std::fs::read_dir(e.path()).ok()).flatten().flatten().map(|e| e.path()).collect())
 }
 
+/// A game's APKs, by name. None: it isn't installed.
+pub fn apks(paths: &Paths, package: &str) -> Result<Vec<PathBuf>> {
+    // (an update can leave the old folder there for a moment)
+    let mine = app_folders(&paths.data())?.into_iter().filter(|d| owner(d) == Some(package));
+    let Some(dir) = mine.max_by_key(|d| std::fs::metadata(d).and_then(|m| m.modified()).ok()) else { return Ok(Vec::new()) };
+    let files = std::fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))?;
+    let mut v: Vec<PathBuf> = files.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "apk")).collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Whether these are the same files, by name and by what is in them.
+pub fn same(a: &[PathBuf], b: &[PathBuf]) -> Result<bool> {
+    use std::io::Read;
+    let size = |p: &PathBuf| std::fs::metadata(p).map(|m| m.len());
+    for (a, b) in a.iter().zip(b) {
+        if a.file_name() != b.file_name() || size(a)? != size(b)? {
+            return Ok(false);
+        }
+    }
+    for (a, b) in a.iter().zip(b) {
+        let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+        let (mut one, mut two) = (Vec::new(), Vec::new());
+        loop {
+            one.clear();
+            two.clear();
+            (&mut a).take(1 << 20).read_to_end(&mut one)?;
+            (&mut b).take(1 << 20).read_to_end(&mut two)?;
+            if one != two {
+                return Ok(false);
+            }
+            if one.is_empty() {
+                break;
+            }
+        }
+    }
+    Ok(a.len() == b.len())
+}
+
 fn owner(folder: &Path) -> Option<&str> {
     let (package, _) = folder.file_name()?.to_str()?.split_once('-')?;
     check_package_name(package).is_ok().then_some(package)
@@ -284,7 +323,7 @@ mod tests {
     #[test]
     fn packages_and_sizes() {
         let dir = crate::sys::test_dir("packages");
-        let paths = Paths { root: dir.clone(), run: dir.join("run") };
+        let paths = Paths { root: dir.clone(), run: dir.join("run"), system: None };
         assert!(installed(&paths).unwrap().is_empty());
         for d in ["app/~~x==/b.game-y-z==", "app/~~w==/a.game-v==", "app/vmdl1.tmp", "data/a.game"] {
             std::fs::create_dir_all(paths.data().join(d)).unwrap();

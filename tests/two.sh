@@ -1,8 +1,10 @@
 #!/bin/bash
 # Two real Androids at once, each with a home of its own, on an invisible desktop (scripts/hidden-display.sh): each has its own games,
-# data and network, and goes on while the other is frozen, crashes or stops. Needs 6 GB of free memory and the internet.
+# data and network, and goes on while the other is frozen, crashes or stops. The second runs from the first's unpacked system, which
+# stays as it is meanwhile, takes a game from it, and has a cable to it. Needs 6 GB of free memory and the internet.
 # usage: WAYDROID_POGUE_IMAGES=<a folder with system.img and vendor.img> tests/two.sh <an empty folder> [waydroid-pogue] [an older one, up to version 6]
 #   The older one starts an Android first, which the new one has to find and stop. WAYDROID_POGUE_LIBEXEC: where pasta is.
+#   LAN_TEST=<the APK that `tests/pads/build.sh <APK> tests/lan` made>: the cable is tried too.
 #   Both homes are made in the folder, and deleted again.
 set -uo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,12 +13,12 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$1"; folder=$(realpath "$1")
 [ -z "$(ls -A "$folder")" ] || { echo "$folder isn't empty" >&2; exit 2; }
 bin=${2:-$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue} old=${3:-}
-files=$repo/tests/open/files game=io.pogue.opentest bad=0
+files=$repo/tests/open/files game=io.pogue.opentest bad=0 lan=io.pogue.lantest
 in_home() { local home=$1; shift; WAYDROID_POGUE_HOME=$home "$bin" "$@"; }
 one() { in_home "$folder/one" "$@"; }
-two() { in_home "$folder/two" "$@"; }
+two() { WAYDROID_POGUE_SYSTEM=$folder/one in_home "$folder/two" "$@"; }
 over() {
-  for h in one two; do in_home "$folder/$h" stop --now; in_home "$folder/$h" purge; done 2>/dev/null
+  for h in two one; do $h stop --now; $h purge; done 2>/dev/null
   if grep -qF " $folder" /proc/mounts; then echo "something is still mounted in $folder" >&2; else rm -rf "$folder"; fi
 }
 trap over EXIT
@@ -43,10 +45,16 @@ if [ -n "$old" ]; then
   one stop; is "it is stopped" "$(one status)" '{"pid":null,"ready":false,"running":false}'
 fi
 
+# (what a command says that has to fail)
+refused() { local said; said=$("$@" 2>&1) && { echo "it did not fail"; return; }; grep -o "$words" <<< "$said" | head -1; }
 room 6
-one start & first=$!; two start & second=$!
-wait $first || { echo "FAIL the first does not start"; exit 1; }
-wait $second || { echo "FAIL the second does not start"; exit 1; }
+is "it says that it can" "$(two version --json | grep -o '"can":.*]')" '"can":["second-home","with","install-from"]'
+if [ -z "$old" ]; then words='start that one first'; is "no second without a first" "$(refused two start)" "$words"; fi
+one start || { echo "FAIL the first does not start"; exit 1; }
+two start || { echo "FAIL the second does not start"; exit 1; }
+is "one system for both" "$(ls "$folder/one/rootfs" | tr '\n' ' ')$(ls -d "$folder/two/rootfs" 2>/dev/null)" "system system.stamp vendor vendor.stamp "
+words='do that there'
+is "the second downloads nothing" "$(refused two download), $(refused two addon remove ndk)" "$words, $words"
 [ "$(pid one)" != "$(pid two)" ] || { echo "FAIL both are the same Android"; exit 1; }
 ls "$XDG_RUNTIME_DIR"
 one install "$files/v1.apk" > /dev/null || bad=1
@@ -88,8 +96,72 @@ is "the other plays on" "$(kill -0 $others && two shell pidof $game | wc -w) $(o
 one start || bad=1
 is "it starts again beside it" "$(version one) $(online one) $(version two)" "versionCode=1 HTTP/ versionCode=2"
 one stop
+words='is in use by'
+is "the first's Android stays while the second runs" "$(refused one purge), $(refused one addon remove ndk)" "$words, $words"
+cp -p "$folder/one/rootfs/system.stamp" "$folder/stamp"; echo old > "$folder/one/rootfs/system.stamp"
+is "no newer one is unpacked under it" "$(refused one start)" "$words"
+cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
 is "one is stopped, the other plays on" "$(answers two) $(kill -0 $others && two shell pidof $game | wc -w) $(online two)" "1 1 HTTP/"
 two stop; wait $others
-is "nothing is left" "$(one status | grep -c '"running":true') $(two status | grep -c '"running":true') $(pgrep -fc "$XDG_RUNTIME_DIR/.*pasta.pid")" "0 0 0"
+echo old > "$folder/one/rootfs/system.stamp"; words='of another version'
+is "the second waits for the first to unpack a newer one" "$(refused two start)" "$words"
+cp -p "$folder/stamp" "$folder/one/rootfs/system.stamp"
+
+# the first's game in the second
+[ -z "${LAN_TEST:-}" ] || {
+  has() { "$1" shell "ls /data/data/$lan/files/save" 2>/dev/null | grep -c save; }
+  end() { "$1" shell ip addr show dev lan0 2>/dev/null | grep -c 'inet '; }
+  # (until it is so, or for 20 s)
+  soon() { local n; for n in {1..40}; do [ "$("${@:2}")" = "$1" ] && break; sleep 0.5; done; "${@:2}"; }
+  ends() { echo "$(end one) $(end two)"; }
+  heard() { "$1" logcat -d -s LanTest:I | grep -oE 'heard (all|group|subnet)|talked' | sort -u | tr '\n' ' '; }
+  all='heard all heard group heard subnet talked '
+  play() { "$1" shell logcat -c; "$1" launch $lan --keep-running "${@:2}" 2> "$folder/$1.said" & }
+  one install "$LAN_TEST" > /dev/null || bad=1
+  one shell mkdir -p /sdcard/Android/obb/$lan; one shell "echo big > /sdcard/Android/obb/$lan/main.1.$lan.obb"
+  one disablemic $lan 2>/dev/null; one enableclipboard $lan 2>/dev/null
+  two install --from "$folder/one" $lan > "$folder/said" || bad=1
+  is "the first's game is in the second" "$(grep -c "\"package\": \"$lan\"" "$folder/said") $(two shell cat /sdcard/Android/obb/$lan/main.1.$lan.obb)" "1 big"
+  is "with what it may do" "$(tr -d ' \n' < "$folder/two/network.json" | grep -oE '"(microphone|clipboard)":[^]]*]' | tr '\n' ' ')" "\"microphone\":[] \"clipboard\":[\"$lan\"] "
+  words='not installed in'; is "only one that is there" "$(refused two install --from "$folder/one" a.b)" "$words"
+
+  # (a launch that sees its game end closes it, the one that comes right after it too: so that one waits)
+  quit() { two shell am force-stop $lan; one shell am force-stop $lan; wait; }
+  play two --with "$folder/one"; sleep 3; play one
+  is "a game finds itself in the other" "$(soon "$all" heard one), $(soon "$all" heard two)" "$all, $all"
+  is "and the internet is where it was" "$(online one) $(online two)" "HTTP/ HTTP/"
+  # one forwards all it gets, and two sends there what isn't for it
+  net=$(one shell ip -o -4 addr show dev lan0 | grep -oE 'inet [0-9]+\.[0-9]+\.[0-9]+' | cut -c6-)
+  peer=$net.$(($(one shell ip -o -4 addr show dev lan0 | grep -oE "inet $net\.[12]" | tail -c 2)))
+  one shell 'echo 1 > /proc/sys/net/ipv4/ip_forward; echo 1 > /proc/sys/net/ipv4/conf/all/forwarding'
+  two shell "ip route add 198.51.100.7 via $peer dev lan0; ip rule add pref 9 to 198.51.100.7 lookup main"
+  count() { one shell cat /sys/class/net/lan0/statistics/rx_packets; }
+  arrives() { local was; was=$(count); two shell "ping -c 50 -i 0.02 -W 1 $1" > /dev/null 2>&1; [ $(($(count) - was)) -ge 50 ] && echo yes || echo no; }
+  quit
+  is "the cable leads to the other, and no further" "$(arrives "$peer") $(arrives 198.51.100.7)" "yes no"
+
+  play one; play two --with "$folder/one"; soon "1 1" ends > /dev/null
+  one disablenet $lan 2>/dev/null
+  is "none for a game that may not use the network" "$(soon "0 0" ends) $(sleep 3; ends)" "0 0 0 0"
+  one enablenet $lan 2>/dev/null
+  is "there again when it may" "$(soon "1 1" ends)" "1 1"
+  one stop; is "the first ends" "$(soon 0 end two)" 0
+  play one; is "and comes again" "$(soon "1 1" ends), $(soon "$all" heard two)" "1 1, $all"
+  quit; play one; play two; is "none without --with" "$(soon "0 0" ends)" "0 0"
+  words="don't go together"; is "not without a network" "$(refused two launch $lan --with "$folder/one" --no-network)" "$words"
+  quit; two disablenet $lan 2>/dev/null; play two --with "$folder/one"; sleep 5
+  is "none in the second either" "$(ends) $(grep -c 'gets no cable' "$folder/two.said")" "0 0 1"
+  two enablenet $lan 2>/dev/null
+  two stop; one stop; wait
+  two install --from "$folder/one" $lan > /dev/null; is "nothing starts for what is there" "$(two status)" '{"pid":null,"ready":false,"running":false}'
+  play two --local-network --with "$folder/one"; play one
+  is "a cable beside the local network only" "$(soon "$all" heard two), $(online two)" "$all, "
+  saves=$(has two); is "its saves are its own" "$saves" 1
+  [ $bad = 0 ] || grep -ahi cable "$XDG_RUNTIME_DIR"/waydroid-pogue*/container.log
+  two stop; is "the second ends" "$(soon 0 end one)" 0
+  one stop; wait
+}
+is "nothing is left" "$(one status | grep -c '"running":true') $(two status | grep -c '"running":true') $(pgrep -fc "$XDG_RUNTIME_DIR/.*pasta.pid") $(pgrep -fc "__cable $folder")" "0 0 0 0"
+two purge; is "only the first is left" "$(ls "$folder/two" | grep -cx data) $(ls "$folder/one/rootfs" | wc -l)" "0 4"
 [ $bad = 0 ] && echo "All as it should be"
 exit $bad

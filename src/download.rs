@@ -79,6 +79,9 @@ fn choose(online: &str, own: &str, system: &str) -> String {
 
 /// Downloads Android and the add-ons this computer needs, and those asked for: "arm" is the translator for its processor.
 pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
+    if let Some(home) = &paths.system {
+        bail!("this Android uses the one in {}: download it there", home.display());
+    }
     if let Some(tool) = ["curl", "xz", "sha256sum"].iter().find(|t| which(t).is_none()) {
         bail!("{tool} is missing: install it first");
     }

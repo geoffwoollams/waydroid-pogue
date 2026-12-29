@@ -105,6 +105,14 @@ impl Settings {
         *self = Settings { enabled: self.enabled, ..Settings::default() };
     }
 
+    /// The game may do what it may do in another home, whose settings these are.
+    pub fn as_in(&mut self, others: &Settings, package: &str) {
+        self.set(Some(package), Some(others.allows(package)));
+        for what in [Private::Microphone, Private::Clipboard] {
+            self.allow(what, package, others.may(what, package));
+        }
+    }
+
     pub fn allows(&self, package: &str) -> bool {
         self.own(package).unwrap_or(self.enabled)
     }
@@ -207,6 +215,14 @@ pub fn apply_starting(paths: &Paths) -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Whether a game may use the network in this Android, which runs.
+pub fn may_reach(paths: &Paths, state: &State, package: &str) -> Result<bool> {
+    let users = users(paths)?;
+    let uid = users.iter().find(|(p, _)| p == package).map(|(_, uid)| *uid).with_context(|| format!("{package} is not installed"))?;
+    let blocked = Settings::load(paths)?.blocked(&users, &state.asked);
+    Ok(state.reaches() != Network::None && !blocked.iter().any(|(a, b)| (*a..=*b).contains(&uid)))
 }
 
 /// Has the settings count in the running Android. While it starts, this waits until netd has made its own rules, since it
@@ -326,7 +342,7 @@ mod tests {
     #[test]
     fn settings_are_kept() {
         let dir = crate::sys::test_dir("access");
-        let paths = Paths { root: dir.join("root"), run: dir.join("run") };
+        let paths = Paths { root: dir.join("root"), run: dir.join("run"), system: None };
         assert_eq!(Settings::load(&paths).unwrap(), Settings::default());
         let mut s = Settings::default();
         s.set(None, Some(false));

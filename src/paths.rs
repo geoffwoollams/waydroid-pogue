@@ -125,17 +125,21 @@ pub struct Paths {
     /// $XDG_RUNTIME_DIR/waydroid-pogue: state, log, generated props. Any other `root` than the usual one has a folder
     /// of its own beside it, so that each can have an Android open.
     pub run: PathBuf,
+    /// Another home, whose unpacked Android and add-ons this one uses as they are (shared.rs).
+    pub system: Option<PathBuf>,
 }
 
 impl Paths {
     pub fn new(session: &Session) -> Paths {
         let root = std::env::var_os("WAYDROID_POGUE_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| usual(session));
-        Paths::of(root, session)
+        let system = std::env::var_os("WAYDROID_POGUE_SYSTEM").filter(|h| !h.is_empty()).map(|h| real(Path::new(&h)));
+        Paths { system: system.filter(|s| *s != real(&root)), ..Paths::of(root, session) }
     }
-    fn of(root: PathBuf, session: &Session) -> Paths {
-        let shared = Paths { root, run: session.runtime_dir.join(RUN) };
+    /// Those of a home by itself.
+    pub fn of(root: PathBuf, session: &Session) -> Paths {
+        let shared = Paths { root, run: session.runtime_dir.join(RUN), system: None };
         let Some(tag) = shared.tag(session) else { return shared };
-        let own = Paths { root: shared.root.clone(), run: session.runtime_dir.join(format!("{RUN}-{tag}")) };
+        let own = Paths { root: shared.root.clone(), run: session.runtime_dir.join(format!("{RUN}-{tag}")), system: None };
         // Versions up to 6 had one folder for all: an Android they started is still to be found, and stopped.
         if crate::container::running(&own).is_none() && crate::container::surely_running(&shared) { shared } else { own }
     }
@@ -146,18 +150,22 @@ impl Paths {
         let sum = |b: &[u8]| b.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
         (root != real(&usual(session))).then(|| format!("{:016x}", sum(root.as_os_str().as_bytes())))
     }
+    /// The home whose unpacked Android this one runs.
+    pub fn system_home(&self) -> &Path {
+        self.system.as_deref().unwrap_or(&self.root)
+    }
     /// system.img and vendor.img
     pub fn images(&self) -> PathBuf {
-        std::env::var_os("WAYDROID_POGUE_IMAGES").map(PathBuf::from).unwrap_or_else(|| self.root.join("images"))
+        std::env::var_os("WAYDROID_POGUE_IMAGES").map(PathBuf::from).unwrap_or_else(|| self.system_home().join("images"))
     }
     /// The images unpacked, for running as the player: system/ and vendor/
     pub fn rootfs(&self) -> PathBuf {
-        self.root.join("rootfs")
+        self.system_home().join("rootfs")
     }
     /// Add-ons laid over the system image, one folder each (houdini/, ndk/ ...),
     /// each holding root/ (laid over Android's root: root/system/lib64/...) and an optional addon.prop.
     pub fn addons(&self) -> PathBuf {
-        self.root.join("addons")
+        self.system_home().join("addons")
     }
     /// Android's /data
     pub fn data(&self) -> PathBuf {
@@ -178,6 +186,10 @@ impl Paths {
     /// Names a game whose files were being installed. Still there afterwards: not all of them were.
     pub fn unfinished(&self) -> PathBuf {
         self.root.join("unfinished")
+    }
+    /// Which unpacked Android of another home this one ran from last
+    pub fn ran(&self) -> PathBuf {
+        self.root.join("system")
     }
     /// There once Android's first start is over (container::settle)
     pub fn settled(&self) -> PathBuf {

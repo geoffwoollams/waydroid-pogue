@@ -39,7 +39,7 @@ pub fn create(session: &Session, paths: &Paths, app: &App, options: &[&str]) -> 
 /// The command that starts this program again, with the folders it was told to use.
 pub fn this_program() -> Result<Vec<String>> {
     let exe = std::env::current_exe()?;
-    let folders = ["WAYDROID_POGUE_HOME", "WAYDROID_POGUE_IMAGES"]
+    let folders = ["WAYDROID_POGUE_HOME", "WAYDROID_POGUE_IMAGES", "WAYDROID_POGUE_SYSTEM"]
         .iter()
         .filter_map(|v| std::env::var(v).ok().map(|to| format!("{v}={to}")));
     let mut command: Vec<String> = folders.collect();
@@ -225,7 +225,7 @@ mod tests {
         let app = App { package: "a.b".into(), label: "Game".into(), version: "1".into(), updated: 0, icon: None, resize: None };
         let dir = crate::sys::test_dir("shortcuts");
         let session = Session { uid: 0, gid: 0, user: "player".into(), home: dir.clone(), runtime_dir: dir.clone(), wayland_display: None };
-        let of = |home: PathBuf| Paths { root: home, run: dir.join("run") };
+        let of = |home: PathBuf| Paths { root: home, run: dir.join("run"), system: None };
         let write = |name: &str, home: Option<&Path>| {
             let mut command: Vec<String> = home.map(|h| vec!["env".into(), format!("WAYDROID_POGUE_HOME={}", h.display())]).unwrap_or_default();
             command.extend(["/opt/waydroid-pogue".into(), "launch".into(), "a.b".into()]);

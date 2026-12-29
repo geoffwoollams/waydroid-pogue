@@ -220,6 +220,7 @@ pub fn child_main(args: &[String]) -> Result<i32> {
         ["clear", data, package, what] => crate::packages::clear(Path::new(data), package, what)?,
         ["clear-shared", data, package] => crate::packages::clear_shared(Path::new(data), package)?,
         ["save", data, package, file] => crate::backup::save(Path::new(data), package, file)?,
+        ["copy-obb", from, data, package] => crate::backup::copy_obb(Path::new(from), Path::new(data), package)?,
         ["load", data, package, file] => crate::backup::load(Path::new(data), package, file)?,
         _ => bail!("__userns: unknown command"),
     }

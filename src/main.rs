@@ -8,6 +8,7 @@ mod backup;
 mod bar;
 mod bar_draw;
 mod binder;
+mod cable;
 mod container;
 mod controllers;
 mod download;
@@ -27,6 +28,7 @@ mod props;
 mod report;
 mod sandbox;
 mod setup;
+mod shared;
 mod shell;
 mod shortcut;
 mod show;
@@ -48,6 +50,10 @@ use paths::{Paths, Session};
 use show::Asked;
 use std::time::{Duration, Instant};
 
+/// What a program that uses this one may ask for in `version --json`: a second Android beside the first (WAYDROID_POGUE_SYSTEM),
+/// `launch --with` and `install --from`.
+const CAN: [&str; 3] = ["second-home", "with", "install-from"];
+
 const USAGE: &str = "usage: waydroid-pogue <command>
 
   check                     what this machine supports
@@ -64,10 +70,13 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             In place of a newer one only with --force
   update [--check]          get the newest version, for this file and the installed one, and of Android what has changed.
                             Games and saves stay. --check only says whether there is a newer one
-  version                   the version of this one
+  version [--json]          the version of this one. --json: and what it can do, for programs that use it
   uninstall [--all]         undo that. Games and saves stay, unless --all: then they are deleted, and Android too
   install <file>...         install .apk / .xapk / .apks / .apkm files; prints the new games (JSON).
                             Leaves Android running, as every command but launch and open does: see stop
+  install --from <folder> <package>
+                            install or update a game with the files another Android of yours has, whose folder
+                            that is (see below). Its saves here stay
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
@@ -87,7 +96,7 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   cleardata <package> [--yes]
                             delete a game's saves and settings, as if it had just been installed. Asks first, unless --yes
   launch <package> [--no-network | --local-network] [--fullscreen] [--menu] [--keep-running]
-         [--controller <id>]...
+         [--controller <id>]... [--with <folder>]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
                             The game is in a window; its maximise button makes it full screen.
@@ -96,6 +105,8 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             --controller: this start has the controller for itself, also while another window is
                             in front, and no other; once for each controller. Without it, the game used last has
                             the controllers. All of an Android has the same: the last launch counts
+                            --with: a network cable to another Android of yours, whose folder that is, so that
+                            a game there and this one find each other
   controllers               the controllers that are plugged in, with their ids and names (JSON)
   shortcut <package> [--no-network | --local-network] [--fullscreen] [--menu] [--controller <id>]...
                             put the game, with its icon, on the desktop and in its menu
@@ -116,6 +127,11 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             houdini or ndk (ARM translation)
   addon remove <name>       remove an add-on
   addon list                installed add-ons (JSON)
+
+A second Android beside the first, with games and saves of its own, for two players at one computer: put
+WAYDROID_POGUE_HOME=<a new folder> WAYDROID_POGUE_SYSTEM=<the first one's folder> before each command for it.
+The first one's is ~/.local/share/waydroid-pogue. Android itself isn't downloaded or unpacked again. To remove the
+second: stop, purge, and delete its folder.
 ";
 
 fn main() {
@@ -149,6 +165,9 @@ fn run(args: &[String]) -> Result<i32> {
     if cmd == "__bar" {
         return bar::main(&args[1..]);
     }
+    if cmd == "__cable-end" {
+        return cable::end_main(&args[1..]);
+    }
     if cmd == "__userns" {
         return userns::child_main(&args[1..]);
     }
@@ -162,7 +181,16 @@ fn run(args: &[String]) -> Result<i32> {
         bail!("run this as the player, not as root: only setup needs it");
     }
     let (session, paths) = here()?;
+    if let Some(home) = &paths.system {
+        // (the program's own `install` and `uninstall` come without a file or package)
+        let programs = args[1..].iter().all(|a| a.starts_with("--"));
+        let changes = matches!(args.get(1).map(String::as_str), Some("add" | "remove"));
+        if matches!(cmd, "download" | "update") || cmd == "addon" && changes || matches!(cmd, "install" | "uninstall") && programs {
+            bail!("this Android uses the one in {}: do that there, without WAYDROID_POGUE_SYSTEM", home.display());
+        }
+    }
     match cmd {
+        "__cable" => cable::main(&session, &paths, &args[1..]),
         "check" => {
             println!("{}", serde_json::to_string_pretty(&check(&session, &paths))?);
             Ok(0)
@@ -235,12 +263,22 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "update" => update::run(&session, &paths, &args[1..]),
         "__updated" => program::updated(&session, &paths),
+        "version" if args[1..] == ["--json"] => {
+            println!("{}", serde_json::json!({ "version": download::version(), "can": CAN }));
+            Ok(0)
+        }
         "version" | "--version" => {
             println!("{}", download::version());
             Ok(0)
         }
         "licenses" => {
             onefile::licenses()?;
+            Ok(0)
+        }
+        "install" if args.get(1).is_some_and(|a| a == "--from") => {
+            let [_, _, home, package] = args else { bail!("install --from <folder> <package>") };
+            let from = Paths::of(home.into(), &session);
+            println!("{}", serde_json::to_string_pretty(&install_from(&session, &paths, &from, package)?)?);
             Ok(0)
         }
         "install" => {
@@ -400,7 +438,7 @@ fn run(args: &[String]) -> Result<i32> {
         "launch" => {
             let pkg = args.get(1).context("launch which package?")?;
             let keep = args.iter().any(|a| a == "--keep-running");
-            launch(&session, &paths, pkg, Network::of(args), Asked::of(args), controllers::asked(args)?, keep)?;
+            launch(&session, &paths, pkg, Network::of(args), Asked::of(args), controllers::asked(args)?, cable::asked(args)?, keep)?;
             Ok(0)
         }
         "shell" => {
@@ -499,8 +537,59 @@ fn install(session: &Session, paths: &Paths, files: &[String], older: bool, netw
     Ok(apps)
 }
 
+/// Installs a game as another home has it, or updates it: the same files, and it may do here what it may do there. Its saves
+/// stay. Android isn't started if they are all here already.
+fn install_from(session: &Session, paths: &Paths, from: &Paths, package: &str) -> Result<Vec<android::App>> {
+    android::check_package_name(package)?;
+    if paths::real(&from.root) == paths::real(&paths.root) {
+        bail!("--from takes another Android's folder, not this one's");
+    }
+    let files = packages::apks(from, package)?;
+    if files.is_empty() {
+        bail!("{package} is not installed in {}", from.root.display());
+    }
+    let mut access = Settings::load(paths)?;
+    access.as_in(&Settings::load(from)?, package);
+    access.save(paths)?;
+    let ours = |apps: Vec<android::App>| apps.into_iter().filter(|a| a.package == package).collect::<Vec<_>>();
+    let known = ours(android::known_apps(paths)?);
+    let unfinished = std::fs::read_to_string(paths.unfinished()).is_ok_and(|p| p == package);
+    if !known.is_empty() && !unfinished && packages::same(&files, &packages::apks(paths, package)?)? {
+        container::log::info(&format!("{package}: this version is installed"));
+        if container::running(paths).is_some() {
+            access::apply(paths)?;
+            access::guard(&android::Android::attach(paths)?, paths, &[package])?;
+        }
+        return Ok(known);
+    }
+    let a = start(session, paths, None, Asked::default(), None)?;
+    std::fs::write(paths.unfinished(), package)?;
+    a.install_files(&files).with_context(|| format!("installing {package}"))?;
+    let [there, here] = [from.data(), paths.data()];
+    userns::run(session, &["copy-obb".as_ref(), there.as_os_str(), here.as_os_str(), package.as_ref()])?;
+    let apps = ours(a.refresh_apps()?);
+    access::apply(paths)?;
+    access::guard(&a, paths, &[package])?;
+    std::fs::remove_file(paths.unfinished())?;
+    if apps.is_empty() {
+        bail!("installed, but there is nothing in it to play");
+    }
+    Ok(apps)
+}
+
 /// Runs a game until it ends. Android stops then, unless it was running before or is to be kept.
-fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, show: Asked, given: Option<Vec<String>>, keep: bool) -> Result<()> {
+fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, show: Asked, given: Option<Vec<String>>, with: Option<std::path::PathBuf>, keep: bool) -> Result<()> {
+    if let Some(other) = &with {
+        if *other == paths::real(&paths.root) {
+            bail!("--with takes the other Android's folder, not this one's");
+        }
+        if asked == Some(Network::None) {
+            bail!("--with and --no-network don't go together: a game without a network has no other Android either");
+        }
+        if !other.is_dir() {
+            bail!("there is no Android in {}", other.display());
+        }
+    }
     let was_running = container::running(paths).is_some();
     let t0 = Instant::now();
     ending::expect();
@@ -512,6 +601,16 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         access::guard(&a, paths, &[pkg])?;
         show.note(paths);
         controllers::note(paths, given.as_deref())?;
+        cable::take_away(paths);
+        cable::before(paths, &a.state, pkg)?;
+        if let Some(other) = &with {
+            if access::may_reach(paths, &a.state, pkg)? {
+                // (the game can be played without it)
+                cable::lay(paths, other).unwrap_or_else(|e| container::log::warn(&format!("{e:#}")));
+            } else {
+                container::log::warn(&format!("{pkg} may not use the network: it gets no cable to the other Android"));
+            }
+        }
         ending::listen();
         let since = a.launch(pkg)?;
         window::done();
@@ -603,7 +702,7 @@ fn check(session: &Session, paths: &Paths) -> serde_json::Value {
     let gpu = gpu::detect();
     let images = ["system.img", "vendor.img"].iter().all(|i| {
         let image = paths.images().join(i);
-        image.exists() || container::unpacked(paths, &image)
+        paths.system.is_none() && image.exists() || container::unpacked(paths, &image)
     });
     serde_json::json!({
         // Not empty: `waydroid-pogue setup` has to run once as root (e.g. through pkexec).

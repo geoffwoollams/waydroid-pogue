@@ -1,8 +1,8 @@
 #!/bin/bash
-# Build the test game that writes down what the controllers do, for run.sh.
-# usage: build.sh <the APK to make>    env (optional): ANDROID_SDK, JAVA_HOME
+# Build the test game that writes down what the controllers do, for run.sh, or the one in another folder (tests/lan, for two.sh).
+# usage: build.sh <the APK to make> [folder]    env (optional): ANDROID_SDK, JAVA_HOME
 set -euo pipefail
-here=$(cd "$(dirname "$0")" && pwd)
+here=$(cd "${2:-$(dirname "$0")}" && pwd)
 out=$(realpath -m "$1")
 sdk=${ANDROID_SDK:-$(ls -d ~/Unity/Hub/Editor/*/Editor/Data/PlaybackEngines/AndroidPlayer/SDK 2>/dev/null | tail -1)}
 jdk=${JAVA_HOME:-$(dirname "$sdk")/OpenJDK}

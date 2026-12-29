@@ -179,7 +179,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         return Ok(());
     }
     window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
-    crate::launch(session, paths, &package, asked, Asked::of(args), given, false)
+    crate::launch(session, paths, &package, asked, Asked::of(args), given, None, false)
 }
 
 pub fn how() -> String {
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn the_installed_game_is_found() {
         let dir = crate::sys::test_dir("open-installed");
-        let paths = Paths { root: dir.clone(), run: dir.join("run") };
+        let paths = Paths { root: dir.clone(), run: dir.join("run"), system: None };
         assert!(apk::installed(&paths, "io.pogue.opentest").is_none());
         for (folder, name) in [("~~a==/io.pogue.opentest-b==", "v2.apk"), ("~~c==/io.pogue.opentest2-d==", "v3.apk")] {
             let to = paths.data().join("app").join(folder);
