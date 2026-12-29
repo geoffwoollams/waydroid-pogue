@@ -1,17 +1,22 @@
-//! `packages`: what is installed, with its name, internet access and size. Android isn't started for it.
+//! `packages`: what is installed, with its name, internet access and size; `clearcache` and `cleardata`. Android isn't
+//! started for them.
 
 use crate::access::Settings;
-use crate::android::{check_package_name, known_apps};
+use crate::android::{check_package_name, known_apps, Android};
 use crate::paths::{Paths, Session};
-use crate::{apk, userns};
-use anyhow::{Context, Result};
-use serde::Serialize;
+use crate::{apk, container, userns};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where a package's files are in Android's /data, besides its APKs.
-const PLACES: [&str; 5] = ["data", "user_de/0", "media/0/Android/data", "media/0/Android/obb", "media/0/Android/media"];
+const PLACES: [&str; 5] = ["data", "user_de/0", "media/0/Android/data", "media/0/Android/media", OBB];
+/// Files that came with a game: it doesn't run without them.
+const OBB: &str = "media/0/Android/obb";
+/// The folders in those that a game can do without.
+const CACHES: [&str; 2] = ["cache", "code_cache"];
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +30,15 @@ pub struct Package {
     internet_allowed: bool,
     /// On the disk, saves and all, in bytes
     size: u64,
+    /// How much of that is cache
+    cache: u64,
+}
+
+/// In bytes
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+struct Size {
+    all: u64,
+    cache: u64,
 }
 
 /// The packages in data/app.
@@ -39,7 +53,7 @@ pub fn installed(paths: &Paths) -> Result<Vec<String>> {
 }
 
 /// data/app/~~xx==/com.example.game-yy==
-fn app_folders(data: &Path) -> Result<Vec<std::path::PathBuf>> {
+fn app_folders(data: &Path) -> Result<Vec<PathBuf>> {
     let outer = match std::fs::read_dir(data.join("app")) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -61,7 +75,7 @@ pub fn all(session: &Session, paths: &Paths) -> Result<Vec<Package>> {
     let settings = Settings::load(paths)?;
     let apps = known_apps(paths)?;
     let sizes = userns::ask(session, &["sizes".as_ref(), paths.data().as_os_str()]).context("adding up sizes")?;
-    let sizes: BTreeMap<String, u64> = serde_json::from_str(&sizes)?;
+    let sizes: BTreeMap<String, Size> = serde_json::from_str(&sizes)?;
     let mut v: Vec<Package> = packages
         .into_iter()
         .map(|p| Package {
@@ -73,7 +87,8 @@ pub fn all(session: &Session, paths: &Paths) -> Result<Vec<Package>> {
                 None => "default",
             },
             internet_allowed: settings.allows(&p),
-            size: sizes.get(&p).copied().unwrap_or(0),
+            size: sizes.get(&p).map_or(0, |s| s.all),
+            cache: sizes.get(&p).map_or(0, |s| s.cache),
             package: p,
         })
         .collect();
@@ -83,16 +98,107 @@ pub fn all(session: &Session, paths: &Paths) -> Result<Vec<Package>> {
 
 /// As Android's root: the bytes each package takes, as JSON.
 pub fn sizes(data: &Path) -> Result<String> {
-    let mut v = BTreeMap::<String, u64>::new();
+    let mut v = BTreeMap::<String, Size>::new();
     for dir in app_folders(data)? {
         if let Some(p) = owner(&dir) {
-            *v.entry(p.into()).or_default() += size(&dir);
+            v.entry(p.into()).or_default().all += size(&dir);
         }
     }
     for (p, n) in &mut v {
-        *n += PLACES.iter().map(|at| size(&data.join(at).join(p))).sum::<u64>();
+        n.all += PLACES.iter().map(|at| size(&data.join(at).join(p))).sum::<u64>();
+        n.cache = caches(data, p).iter().flat_map(|c| inside(c)).map(|f| size(&f)).sum();
     }
     Ok(serde_json::to_string(&v)?)
+}
+
+/// What is in a folder. Nothing for a link: a game can make one to anywhere, the player's own files too.
+fn inside(folder: &Path) -> Vec<PathBuf> {
+    let there = std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir());
+    there.then(|| std::fs::read_dir(folder).ok()).flatten().into_iter().flatten().flatten().map(|e| e.path()).collect()
+}
+
+/// A package's folders for its cache.
+fn caches(data: &Path, package: &str) -> Vec<PathBuf> {
+    let own = PLACES.iter().map(|at| data.join(at).join(package)).filter(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()));
+    own.flat_map(|d| CACHES.map(|c| d.join(c))).collect()
+}
+
+/// As Android's root: empties a package's cache, or takes away all it has saved. The folders themselves stay, as Android
+/// made them.
+pub fn clear(data: &Path, package: &str, what: &str) -> Result<()> {
+    check_package_name(package)?;
+    let mut files: Vec<PathBuf> = caches(data, package).iter().flat_map(|c| inside(c)).collect();
+    if what == "data" {
+        let all = PLACES.iter().filter(|at| **at != OBB).flat_map(|at| inside(&data.join(at).join(package)));
+        files.extend(all.filter(|f| !(CACHES.iter().any(|c| f.ends_with(c)) && std::fs::symlink_metadata(f).is_ok_and(|m| m.is_dir()))));
+    }
+    for f in files {
+        // (a link goes, not what it leads to)
+        let gone = if std::fs::symlink_metadata(&f)?.is_dir() { std::fs::remove_dir_all(&f) } else { std::fs::remove_file(&f) };
+        gone.with_context(|| format!("deleting {}", f.display()))?;
+    }
+    Ok(())
+}
+
+/// `clearcache [package]`: of all of them, without one.
+pub fn clear_cache(session: &Session, paths: &Paths, package: Option<&str>) -> Result<()> {
+    let _lock = container::lock(paths)?;
+    let all = all(session, paths)?;
+    if let Some(p) = package {
+        find(&all, p)?;
+    }
+    let mut freed = 0;
+    for p in all.iter().filter(|p| package.map_or(p.cache > 0, |only| p.package == only)) {
+        if runs(paths, &p.package) {
+            if package.is_some() {
+                bail!("{} is running: quit it first", p.label);
+            }
+            container::log::info(&format!("{} is running: its cache stays", p.label));
+            continue;
+        }
+        userns::run(session, &["clear".as_ref(), paths.data().as_os_str(), p.package.as_ref(), "cache".as_ref()])?;
+        freed += p.cache;
+    }
+    container::log::info(&format!("cache cleared: {}", human(freed)));
+    Ok(())
+}
+
+/// `cleardata <package>`: the player is asked first, unless `sure`.
+pub fn clear_data(session: &Session, paths: &Paths, package: &str, sure: bool) -> Result<()> {
+    let all = all(session, paths)?;
+    let p = find(&all, package)?;
+    if !sure {
+        if unsafe { libc::isatty(0) } != 1 {
+            bail!("this deletes the saves of {}: add --yes if that is wanted", p.label);
+        }
+        eprint!(
+            "This deletes the saves and settings of {}, for good. The game itself stays.\n\
+             To keep a copy of them, answer no and write: waydroid-pogue backup {package}\n\
+             Delete them? [y/N] ",
+            p.label.chars().filter(|c| !c.is_control()).collect::<String>()
+        );
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !["y", "yes"].contains(&answer.trim().to_lowercase().as_str()) {
+            container::log::info("nothing was deleted");
+            return Ok(());
+        }
+    }
+    let _lock = container::lock(paths)?;
+    if runs(paths, package) {
+        bail!("{} is running: quit it first", p.label);
+    }
+    userns::run(session, &["clear".as_ref(), paths.data().as_os_str(), package.as_ref(), "data".as_ref()])?;
+    container::log::info(&format!("{package}: saves and settings deleted"));
+    Ok(())
+}
+
+fn find<'a>(all: &'a [Package], package: &str) -> Result<&'a Package> {
+    all.iter().find(|p| p.package == package).with_context(|| format!("{package} is not installed: `packages` lists what is"))
+}
+
+fn runs(paths: &Paths, package: &str) -> bool {
+    Android::attach(paths).is_ok_and(|a| !a.game_pids(package).is_empty())
 }
 
 /// What a file or folder takes on the disk. (Links aren't followed, and what goes away meanwhile counts for nothing.)
@@ -106,17 +212,17 @@ fn size(path: &Path) -> u64 {
 pub fn table(packages: &[Package], enabled: bool) -> String {
     let word = |on: bool| if on { "enabled" } else { "disabled" };
     let default = format!("default ({})", word(enabled));
-    let mut rows = vec![["NAME", "PACKAGE", "INTERNET", "SIZE"].map(String::from)];
+    let mut rows = vec![["NAME", "PACKAGE", "INTERNET", "SIZE", "CACHE"].map(String::from)];
     rows.extend(packages.iter().map(|p| {
         let internet = if p.internet == "default" { &default } else { p.internet };
         // (a game chooses its own name: nothing in it is for the terminal)
-        [p.label.chars().filter(|c| !c.is_control()).collect(), p.package.clone(), internet.into(), human(p.size)]
+        [p.label.chars().filter(|c| !c.is_control()).collect(), p.package.clone(), internet.into(), human(p.size), human(p.cache)]
     }));
     let width = |n: usize| rows.iter().map(|r| r[n].chars().count()).max().unwrap_or(0);
-    let w = [width(0), width(1), width(2), width(3)];
+    let w = [width(0), width(1), width(2), width(3), width(4)];
     let mut out = String::new();
-    for [name, package, internet, size] in &rows {
-        out += &format!("{name:<0$}  {package:<1$}  {internet:<2$}  {size:>3$}\n", w[0], w[1], w[2], w[3]);
+    for [name, package, internet, size, cache] in &rows {
+        out += &format!("{name:<0$}  {package:<1$}  {internet:<2$}  {size:>3$}  {cache:>4$}\n", w[0], w[1], w[2], w[3], w[4]);
     }
     out
 }
@@ -136,12 +242,12 @@ mod tests {
     #[test]
     fn a_table() {
         let one = |label: &str, internet, size| Package {
-            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, size,
+            package: "a.b".into(), version_code: "1".into(), label: label.into(), internet, internet_allowed: true, size, cache: size / 2,
         };
         let t = table(&[one("Kōwhai\x1b[2J", "default", 1_240_000_000), one("B", "disabled", 90_000)], true);
-        assert_eq!(t, "NAME       PACKAGE  INTERNET             SIZE\n\
-                       Kōwhai[2J  a.b      default (enabled)  1.2 GB\n\
-                       B          a.b      disabled           0.1 MB\n");
+        assert_eq!(t, "NAME       PACKAGE  INTERNET             SIZE   CACHE\n\
+                       Kōwhai[2J  a.b      default (enabled)  1.2 GB  620 MB\n\
+                       B          a.b      disabled           0.1 MB  0.0 MB\n");
         assert_eq!((human(9_900_000), human(45_600_000)), ("9.9 MB".into(), "46 MB".into()));
     }
 
@@ -155,8 +261,59 @@ mod tests {
         }
         assert_eq!(installed(&paths).unwrap(), ["a.game", "b.game"]);
         std::fs::write(paths.data().join("data/a.game/save"), vec![1; 100_000]).unwrap();
-        let v: BTreeMap<String, u64> = serde_json::from_str(&sizes(&paths.data()).unwrap()).unwrap();
-        assert!(v["a.game"] >= 100_000 && v["b.game"] < 100_000, "{v:?}");
+        let sizes = || -> BTreeMap<String, Size> { serde_json::from_str(&sizes(&paths.data()).unwrap()).unwrap() };
+        let v = sizes();
+        assert!(v["a.game"].all >= 100_000 && v["a.game"].cache == 0 && v["b.game"].all < 100_000);
+        std::fs::create_dir_all(paths.data().join("data/a.game/cache/x")).unwrap();
+        std::fs::write(paths.data().join("data/a.game/cache/x/y"), vec![1; 50_000]).unwrap();
+        let v = sizes();
+        assert!(v["a.game"].all >= 150_000 && (50_000..100_000).contains(&v["a.game"].cache));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_is_the_games_goes() {
+        let dir = crate::sys::test_dir("clear");
+        let data = dir.join("data");
+        let write = |p: &str| {
+            let f = dir.join(p);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        };
+        let there = |p: &str| dir.join(p).exists();
+        let (game, sd) = ("data/data/a.game", "data/media/0/Android");
+        for f in ["mine/file", "data/data/b.game/cache/x", "data/data/b.game/save"] {
+            write(f);
+        }
+        for f in ["cache/x", "code_cache/d/x", "files/cache/save", "save"] {
+            write(&format!("{game}/{f}"));
+        }
+        for f in ["data/a.game/cache/x", "data/a.game/save", "media/a.game/save", "obb/a.game/main.obb"] {
+            write(&format!("{sd}/{f}"));
+        }
+        // links to elsewhere: in the cache, and as the cache
+        let link = |to: &str, at: &str| std::os::unix::fs::symlink(dir.join(to), dir.join(at)).unwrap();
+        link("mine", &format!("{game}/cache/link"));
+        std::fs::create_dir_all(dir.join("data/user_de/0/a.game")).unwrap();
+        link("mine", "data/user_de/0/a.game/cache");
+
+        clear(&data, "a.game", "cache").unwrap();
+        for f in ["cache/x", "cache/link", "code_cache/d"] {
+            assert!(!there(&format!("{game}/{f}")), "{f}");
+        }
+        assert!(!there(&format!("{sd}/data/a.game/cache/x")));
+        for f in ["save", "files/cache/save", "cache", "code_cache"] {
+            assert!(there(&format!("{game}/{f}")), "{f}");
+        }
+        assert!(there(&format!("{sd}/data/a.game/save")) && there("mine/file"));
+
+        clear(&data, "a.game", "data").unwrap();
+        assert_eq!(inside(&dir.join(game)).len(), CACHES.len());
+        assert!(!there(&format!("{sd}/data/a.game/save")) && !there(&format!("{sd}/media/a.game/save")));
+        assert!(std::fs::symlink_metadata(dir.join("data/user_de/0/a.game/cache")).is_err());
+        assert!(there(&format!("{sd}/obb/a.game/main.obb")) && there("mine/file"));
+        assert!(there("data/data/b.game/cache/x") && there("data/data/b.game/save"));
+        assert!(clear(&data, "../b", "data").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

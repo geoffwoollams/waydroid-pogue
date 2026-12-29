@@ -68,13 +68,16 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   uninstall <package>       remove an app and its data
   apps [--refresh]          the installed games with names and icons (JSON). Android isn't
                             started, unless asked to look again (--refresh)
-  packages [--json]         a table of what is installed: names, packages, internet access and sizes.
-                            Android isn't started
+  packages [--json]         a table of what is installed: names, packages, internet access, sizes, and
+                            how much of that is cache. Android isn't started
   list                      installed packages, asked of Android (JSON)
   disablenet [package]      no internet for games, or for one game: it then has no network at all. Kept until changed
   enablenet [package]       the internet for games again, or for one game. A game's own setting counts for more than
                             the one for all, and --no-network or --local-network for more than both
   defaultnet <package>      take a game's own setting away again
+  clearcache [package]      delete what a game, or every game, only keeps to be faster. Saves stay
+  cleardata <package> [--yes]
+                            delete a game's saves and settings, as if it had just been installed. Asks first, unless --yes
   launch <package> [--no-network | --local-network] [--fullscreen] [--menu] [--keep-running]
                             start Android if needed, run the app, wait until it ends,
                             then stop Android (unless it was already running or --keep-running)
@@ -329,6 +332,17 @@ fn run(args: &[String]) -> Result<i32> {
             } else {
                 print!("{}", packages::table(&all, Settings::load(&paths)?.enabled()));
             }
+            Ok(0)
+        }
+        "clearcache" => match &args[1..] {
+            [] => packages::clear_cache(&session, &paths, None).map(|_| 0),
+            [p] if !p.starts_with("--") => packages::clear_cache(&session, &paths, Some(p)).map(|_| 0),
+            _ => bail!("clearcache [package]"),
+        },
+        "cleardata" => {
+            let (options, names): (Vec<&str>, Vec<&str>) = args[1..].iter().map(String::as_str).partition(|a| a.starts_with("--"));
+            let ([package], true) = (&names[..], options.iter().all(|o| *o == "--yes")) else { bail!("cleardata <package> [--yes]") };
+            packages::clear_data(&session, &paths, package, !options.is_empty())?;
             Ok(0)
         }
         "disablenet" | "enablenet" | "defaultnet" => {

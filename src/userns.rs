@@ -217,6 +217,7 @@ pub fn child_main(args: &[String]) -> Result<i32> {
         ["unpack", image, dest] => crate::erofs::unpack(Path::new(image), Path::new(dest))?,
         ["remove", dir] => std::fs::remove_dir_all(dir)?,
         ["sizes", data] => print!("{}", crate::packages::sizes(Path::new(data))?),
+        ["clear", data, package, what] => crate::packages::clear(Path::new(data), package, what)?,
         ["save", data, package, file] => crate::backup::save(Path::new(data), package, file)?,
         ["load", data, package, file] => crate::backup::load(Path::new(data), package, file)?,
         _ => bail!("__userns: unknown command"),

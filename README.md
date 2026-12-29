@@ -61,11 +61,13 @@ with View+B on a controller, Shift+Esc or the title bar's menu button; while it 
 ```
 waydroid-pogue open Game.apk --fullscreen  # full screen from the start
 waydroid-pogue apps                        # the installed games and their package names
-waydroid-pogue packages                    # a table of what is installed: names, package names, internet access, sizes
+waydroid-pogue packages                    # a table of what is installed: names, package names, internet access, sizes, cache
 waydroid-pogue launch com.example.game     # plays an installed game
 waydroid-pogue disablenet com.example.game # no internet for this game; without a name, for all games
 waydroid-pogue shortcut com.example.game   # puts the game on the desktop and in its menu, with its own icon
 waydroid-pogue backup com.example.game     # the game and its saves in one file; `restore` puts them back
+waydroid-pogue clearcache com.example.game # frees disk space, saves stay; without a name, for all games
+waydroid-pogue cleardata com.example.game  # deletes a game's saves and settings, to start it over; asks first
 waydroid-pogue uninstall com.example.game  # removes a game and its saves
 waydroid-pogue report                      # a text file about your computer, for when you ask for help
 waydroid-pogue update                      # gets the newest version; games and saves stay
