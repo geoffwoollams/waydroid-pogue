@@ -108,6 +108,12 @@ pub fn test_dir(name: &str) -> std::path::PathBuf {
     dir
 }
 
+/// How many bytes are free there for this player, or 0.
+pub fn free(folder: &Path) -> u64 {
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(cstr(folder).as_ptr(), &mut st) } == 0 { st.f_bavail * st.f_frsize } else { 0 }
+}
+
 pub fn is_root() -> bool {
     unsafe { libc::geteuid() == 0 }
 }

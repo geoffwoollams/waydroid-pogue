@@ -3,8 +3,10 @@
 use crate::container::{log, which};
 use crate::paths::{ensure_dir, Paths};
 use crate::texts::text;
-use crate::{addon, container, window};
+use crate::newer::{self, Here, World};
+use crate::{addon, container, sys, window};
 use anyhow::{bail, Context, Result};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -112,6 +114,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     let current = |name: &str, there: bool, sha256: &str| there && before.get(name).is_none_or(|s| s == sha256);
 
     ensure_dir(&paths.images())?;
+    let web = Web::new(&folder);
     for name in ["system", "vendor"] {
         let item = find(&list, &here(name)).with_context(|| format!("no {name} image for this kind of computer yet"))?;
         let image = paths.images().join(format!("{name}.img"));
@@ -119,9 +122,18 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
             log::info(&format!("{name}: already here"));
             continue;
         }
+        let new = image.with_extension("new");
+        // (one that was unpacked for playing without root may be gone since, and what an earlier try downloaded is gone on with)
+        let older = before.get(name).filter(|_| image.is_file() && !place(&folder, name, item.sha256).exists());
+        if let (Some(sum), Some(url)) = (older, item.sources.first()) {
+            if newer::make(&web, name, url, item.sha256, Here::Sum(sum), &|_| Ok(image.clone()), &new)? {
+                std::fs::rename(&new, &image)?;
+                done(name, item.sha256.into())?;
+                continue;
+            }
+        }
         let packed = fetch(&folder, name, &item)?;
         log::info(&format!("{name}: unpacking"));
-        let new = image.with_extension("new");
         window::step(text("Unpacking Android…"));
         let status = window::run(Command::new("xz").args(["-dc", "-T0"]).arg(&packed).stdout(std::fs::File::create(&new)?), || ())?;
         if !status.success() {
@@ -149,6 +161,52 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// What newer.rs needs, by way of the same programs.
+pub struct Web<'a> {
+    folder: &'a Path,
+    /// What was asked for already: both images are of the same releases.
+    texts: RefCell<BTreeMap<String, Option<String>>>,
+}
+
+impl Web<'_> {
+    pub fn new(folder: &Path) -> Web<'_> {
+        Web { folder, texts: RefCell::default() }
+    }
+    fn ask(&self, url: &str, how: &[&str]) -> Option<String> {
+        let mut c = Command::new("curl");
+        c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "60", "--max-filesize"]);
+        c.args(how).arg("--").arg(url).stdin(Stdio::null()).stderr(Stdio::null());
+        c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+}
+
+impl World for Web<'_> {
+    fn text(&self, url: &str) -> Option<String> {
+        self.texts.borrow_mut().entry(url.into()).or_insert_with(|| self.ask(url, &["1000000"])).clone()
+    }
+    fn size(&self, url: &str) -> Option<u64> {
+        self.ask(url, &["4294967296", "-I"]).map(|heads| whole_size(&heads)).filter(|n| *n > 0)
+    }
+    fn file(&self, name: &str, sha256: &str, url: &str) -> Result<PathBuf> {
+        file(self.folder, name, sha256, url)
+    }
+    fn free(&self, folder: &Path) -> u64 {
+        sys::free(folder)
+    }
+    fn stopped(&self) -> bool {
+        window::closed()
+    }
+    fn made(&self, done: u64, of: u64) {
+        window::step(text("Unpacking Android…"));
+        window::part(done, of);
+    }
+}
+
+/// Where `file` puts it.
+pub fn place(folder: &Path, name: &str, sha256: &str) -> PathBuf {
+    folder.join(format!("{name}-{}", &sha256[..12.min(sha256.len())]))
+}
+
 /// One file from one place, checked against its checksum.
 pub fn file(folder: &Path, name: &str, sha256: &str, from: &str) -> Result<PathBuf> {
     fetch(folder, name, &Item { version: "", sha256, sources: vec![from] })
@@ -156,7 +214,7 @@ pub fn file(folder: &Path, name: &str, sha256: &str, from: &str) -> Result<PathB
 
 /// The file, checked. What an earlier try got of it is kept.
 fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
-    let to = folder.join(format!("{name}-{}", &item.sha256[..12.min(item.sha256.len())]));
+    let to = place(folder, name, item.sha256);
     if hash(&to).is_some_and(|h| h == item.sha256) {
         return Ok(to);
     }
@@ -206,7 +264,7 @@ fn whole_size(heads: &str) -> u64 {
     range.or(of("content-length")).and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-fn hash(file: &Path) -> Option<String> {
+pub fn hash(file: &Path) -> Option<String> {
     let out = Command::new("sha256sum").stdin(std::fs::File::open(file).ok()?).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     text.split_whitespace().next().map(str::to_owned)

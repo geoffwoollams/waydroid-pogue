@@ -3,6 +3,7 @@
 
 use crate::container::{self, log, which};
 use crate::paths::{ensure_dir, Paths, Session};
+use crate::newer::{self, Here};
 use crate::{download, onefile, program, show};
 use anyhow::{bail, Context, Result};
 use std::os::unix::fs::PermissionsExt;
@@ -97,7 +98,7 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<i32> {
         log::info(&format!("{} is up to date ({})", c.at.display(), c.version));
     }
     if !old.is_empty() {
-        let new = fetch(paths, &latest)?;
+        let new = fetch(paths, &latest, &old)?;
         // (nothing starts Android while they are being replaced)
         let _lock = container::lock(paths)?;
         stopped()?;
@@ -126,14 +127,39 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<i32> {
     Ok(failed.into())
 }
 
-/// The release's one file, checked, and seen to run here.
-fn fetch(paths: &Paths, tag: &str) -> Result<PathBuf> {
+/// The one file that this copy is, or was installed from: that is made again from what was in it.
+fn whole(copy: &Copy, to: &Path) -> Result<PathBuf> {
+    if matches!(onefile::kind(&copy.at)?, onefile::Kind::One { .. }) {
+        return Ok(copy.at.clone());
+    }
+    // (by the program that is there: each version packs in its own way)
+    let made = Command::new(&copy.at).arg("__one").arg(copy.at.parent().context("folder")?).arg(to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+    if !made.success() {
+        bail!("the file it was installed from can't be made again");
+    }
+    Ok(to.into())
+}
+
+/// The release's one file, checked, and seen to run here. It is made from one of the older ones if it can be.
+fn fetch(paths: &Paths, tag: &str, old: &[&Copy]) -> Result<PathBuf> {
     let base = format!("{RELEASES}/download/{tag}");
     let sums = curl(&format!("{base}/SHA256SUMS"), &[])?;
     let sum = sum(&sums, FILE).with_context(|| format!("{tag} has no {FILE} to download"))?;
     let folder = paths.root.join("downloads");
     ensure_dir(&folder)?;
-    let new = download::file(&folder, FILE, sum, &format!("{base}/{FILE}"))?;
+    let (url, to) = (format!("{base}/{FILE}"), download::place(&folder, FILE, sum));
+    if download::hash(&to).as_deref() != Some(sum) {
+        // (the .tar.xz unpacked somewhere may lie among other files, and isn't replaced)
+        let bases: Vec<&Copy> = old.iter().copied().filter(|c| c.installed || matches!(onefile::kind(&c.at), Ok(onefile::Kind::One { .. }))).collect();
+        let (made, again) = (folder.join("one.new"), folder.join("one.old"));
+        let older = |version: &str| whole(bases.iter().find(|c| c.version == version).context("another version")?, &again);
+        let r = newer::make(&download::Web::new(&folder), FILE, &url, sum, Here::Versions(bases.iter().map(|c| c.version.clone()).collect()), &older, &made);
+        let _ = std::fs::remove_file(&again);
+        if r? {
+            std::fs::rename(&made, &to)?;
+        }
+    }
+    let new = download::file(&folder, FILE, sum, &url)?;
     std::fs::set_permissions(&new, PermissionsExt::from_mode(0o755))?;
     if !matches!(onefile::kind(&new)?, onefile::Kind::One { .. }) || version_of(&new).as_deref() != Some(tag) {
         let _ = std::fs::remove_file(&new);

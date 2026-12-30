@@ -11,6 +11,9 @@ mod binder;
 mod cable;
 mod container;
 mod controllers;
+// (the same file as Pogue's, which uses all of it)
+#[allow(dead_code)]
+mod delta;
 mod download;
 mod ending;
 mod erofs;
@@ -18,6 +21,7 @@ mod filter;
 mod gpu;
 mod menu;
 mod midi;
+mod newer;
 mod notify;
 mod onefile;
 mod open;
@@ -181,6 +185,10 @@ fn run(args: &[String]) -> Result<i32> {
     }
     if cmd == "__userns-in" {
         return userns::in_main(&args[1..]);
+    }
+    // (for `update`, and scripts/release.sh)
+    if let ("__one", [_, folder, file]) = (cmd, args) {
+        return onefile::pack(folder.as_ref(), file.as_ref()).map(|()| 0);
     }
     if let Some(code) = onefile::before(args)? {
         return Ok(code);

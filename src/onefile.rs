@@ -1,8 +1,10 @@
 //! The release as one file: this program with the other files of the archive in a ZIP after it, and a checksum of everything
-//! at the very end (scripts/onefile.py makes it). It installs itself; until then it plays nothing.
+//! at the very end. It installs itself; until then it plays nothing. The program makes it from the archive's files, for a release as
+//! well as from an installed copy: the same version always makes the same file, which `update` needs (newer.rs).
 
 use crate::{program, texts::text, window};
 use anyhow::{bail, Context, Result};
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -93,6 +95,47 @@ pub fn unpack(file: &Path, program: u64, to: &Path) -> Result<()> {
         std::io::copy(&mut e, &mut File::create_new(&at)?).with_context(|| format!("unpacking {}", at.display()))?;
         let mode = if e.unix_mode().is_some_and(|m| m & 0o100 != 0) { 0o755 } else { 0o644 };
         std::fs::set_permissions(&at, PermissionsExt::from_mode(mode))?;
+    }
+    Ok(())
+}
+
+/// Makes the one file from the folder of the archive, or from where that was installed. Everything in the folder goes in.
+pub fn pack(folder: &Path, to: &Path) -> Result<()> {
+    let mut names = Vec::new();
+    list(folder, "", &mut names)?;
+    names.sort();
+    let mut out = std::io::BufWriter::new(File::create(to)?);
+    std::io::copy(&mut File::open(folder.join(program::NAME))?, &mut out)?;
+    let mut zip = zip::ZipWriter::new(out);
+    for name in names.iter().filter(|n| *n != program::NAME) {
+        let mut file = File::open(folder.join(name))?;
+        let mode = if file.metadata()?.permissions().mode() & 0o100 != 0 { 0o755 } else { 0o644 };
+        let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).compression_level(Some(9));
+        zip.start_file(name, how.last_modified_time(zip::DateTime::default()).unix_permissions(mode))?;
+        std::io::copy(&mut file, &mut zip)?;
+    }
+    zip.set_raw_comment([MARK, &[b'0'; SUM as usize]].concat().into())?;
+    zip.finish()?.into_inner().map_err(|e| e.into_error())?;
+    let mut whole = std::fs::read(to)?;
+    let end = whole.len() - SUM as usize;
+    let sum: String = Sha256::digest(&whole[..end]).iter().map(|b| format!("{b:02x}")).collect();
+    whole[end..].copy_from_slice(sum.as_bytes());
+    std::fs::write(to, whole)?;
+    Ok(std::fs::set_permissions(to, PermissionsExt::from_mode(0o755))?)
+}
+
+fn list(folder: &Path, under: &str, names: &mut Vec<String>) -> Result<()> {
+    for e in std::fs::read_dir(folder.join(under))? {
+        let e = e?;
+        let name = format!("{under}{}", e.file_name().to_str().context("a name that isn't text")?);
+        let kind = e.file_type()?;
+        if kind.is_dir() {
+            list(folder, &format!("{name}/"), names)?;
+        } else if kind.is_file() {
+            names.push(name);
+        } else {
+            bail!("{name} is a link");
+        }
     }
     Ok(())
 }
@@ -223,8 +266,7 @@ mod tests {
         }
         std::fs::set_permissions(tree.join("pasta"), PermissionsExt::from_mode(0o755)).unwrap();
         let one = dir.join("one");
-        let made = Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/onefile.py")).args([&tree, &one]).status().unwrap();
-        assert!(made.success());
+        pack(&tree, &one).unwrap();
 
         assert_eq!(kind(&tree.join(program::NAME)).unwrap(), Kind::Plain);
         assert_eq!(kind(&one).unwrap(), Kind::One { program: 300 });
@@ -236,7 +278,13 @@ mod tests {
         let mode = |f: &str| std::fs::metadata(to.join(f)).unwrap().permissions().mode() & 0o777;
         assert_eq!((mode(program::NAME), mode("pasta"), mode("NOTICE")), (0o755, 0o755, 0o644));
 
+        // what was installed from it makes the same file again
         let whole = std::fs::read(&one).unwrap();
+        pack(&to, &dir.join("again")).unwrap();
+        assert!(std::fs::read(dir.join("again")).unwrap() == whole);
+        std::os::unix::fs::symlink("pasta", to.join("link")).unwrap();
+        assert!(pack(&to, &dir.join("again")).is_err());
+
         let bad = dir.join("bad");
         for len in 0..whole.len() {
             std::fs::write(&bad, &whole[..len]).unwrap();

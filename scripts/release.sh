@@ -1,13 +1,13 @@
 #!/bin/bash
 # Build everything a waydroid-pogue release publishes into dist/<tag>/, and write
-# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, patch, zip, unzip, xz, gcc, cargo,
+# downloads_waydroid.txt for it. Needs root (image mounts), erofs-utils, patch, zip, unzip, xz, zstd, curl, gcc, cargo,
 # and docker for the ARM64 runtime and Android's side of NVIDIA's driver.
 # usage: scripts/release.sh <tag> <x86_64 system.img> <x86_64 vendor.img> <arm64 system.img> [arm64 vendor.img]
 #   without the last, nothing for ARM64 computers is built (the ARM64 system image has the libraries that ARM games need)
 #   the images: Waydroid's official LineageOS 20 (Android 13) ones, unzipped: VANILLA system and MAINLINE vendor for both
 #   kinds of computer, all of the same build date.
 #   every release has all the files, unchanged ones too, and is called waydroid-pogue<N>
-#   KEEP_SYSTEM=FILE: the last release's system.img.xz, where nothing in it changed: the same file again, so players needn't download it anew
+#   KEEP_SYSTEM=FILE: the last release's system.img.xz, where nothing in it changed: the same file again, so players needn't download it anew (its delta is a tiny one)
 # Then publish dist/<tag>/* as the GitHub release <tag>, and commit downloads_waydroid.txt here and the same file in pogue-data, where
 # `waydroid-pogue download` reads it.
 set -euo pipefail
@@ -15,6 +15,8 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 [[ $1 =~ ^waydroid-pogue[0-9]+$ ]] || { echo "the tag is waydroid-pogue<N>" >&2; exit 2; }
 tag=$1 system=$2 vendor=$3 arm_system=$4 arm_vendor=${5:-}
 out="$repo/dist/$tag"
+deltas="$repo/upstream/pogue-overlay/update/release_deltas.py"
+[ -x "$deltas" ] || { echo "upstream/pogue-overlay is too old: it has no update/release_deltas.py" >&2; exit 1; }
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -85,11 +87,15 @@ bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
   printf '\npasta: https://passt.top (GPL-2.0-or-later), source: passt-%s-source.tar.xz in this release\n' "$passt" >> "$d/NOTICE"
   tar -C "$d" --owner=0 --group=0 --mtime=@0 --sort=name -cJf "$out/waydroid-pogue-$1.tar.xz" .
   # the same in one file, for playing without Pogue
-  "$repo/scripts/onefile.py" "$d" "$out/$4"
+  "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" __one "$d" "$out/$4"
   if [ "$1" = "$(uname -m)" ]; then
     mkdir "$work/unpacked"
     "$out/$4" __unpack "$work/unpacked"
     diff -r "$d" "$work/unpacked"
+    # (`update` makes it again from an installed copy)
+    "$out/$4" __one "$work/unpacked" "$work/again"
+    cmp "$out/$4" "$work/again"
+    rm "$work/again"
     "$out/$4" help 2> "$work/help.txt"
     grep -q '^usage: waydroid-pogue' "$work/help.txt"
     "$out/$4" licenses > "$work/licenses.txt"
@@ -99,5 +105,6 @@ bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
 bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt" waydroid-pogue
 [ -z "$arm_vendor" ] || bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta" waydroid-pogue-aarch64
 list
-(cd "$out" && rm -f SHA256SUMS && sha256sum -- * > SHA256SUMS)
+# SHA256SUMS, and what changed since the last release (dist/ has its files, or they are downloaded), for `update` and Pogue
+"$deltas" waydroid-pogue "$tag" "$out" waydroid-pogue-x86_64.tar.xz waydroid-pogue system.img.xz vendor.img.xz
 ls -la "$out"

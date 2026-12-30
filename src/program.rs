@@ -11,7 +11,7 @@ use std::process::Command;
 
 pub const NAME: &str = "waydroid-pogue";
 /// What a release holds. Nothing else is taken from the folder it was unpacked in, which may be anyone's.
-const FILES: [&str; 8] = [NAME, "pasta", "nvidia", "icu70-arm", "licenses", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
+const FILES: [&str; 9] = [NAME, "pasta", "nvidia", "icu70-arm", "midi", "licenses", "LICENSE", "NOTICE", "THIRD-PARTY.md"];
 
 struct Places {
     /// ~/.local/lib/waydroid-pogue
@@ -309,13 +309,15 @@ mod tests {
         let from = dir.join("unpacked");
         let to = Places { folder: dir.join("lib/waydroid-pogue"), command: dir.join("bin/waydroid-pogue") };
         std::fs::create_dir_all(from.join("nvidia/root/lib")).unwrap();
-        for (f, t) in [(NAME, "1"), ("pasta", "p"), ("nvidia/root/lib/a.so", "a"), ("holiday.jpg", "mine")] {
+        std::fs::create_dir_all(from.join(crate::midi::FOLDER).join("root")).unwrap();
+        for (f, t) in [(NAME, "1"), ("pasta", "p"), ("nvidia/root/lib/a.so", "a"), ("midi/root/a.jar", "m"), ("holiday.jpg", "mine")] {
             std::fs::write(from.join(f), t).unwrap();
         }
         std::os::unix::fs::symlink("a.so", from.join("nvidia/root/lib/b.so")).unwrap();
         put(&to, |new| copy_files(&from, new)).unwrap();
         let read = |f: &str| std::fs::read_to_string(to.folder.join(f)).ok();
         assert_eq!((read(NAME), read("nvidia/root/lib/b.so"), read("holiday.jpg")), (Some("1".into()), Some("a".into()), None));
+        assert_eq!(read("midi/root/a.jar").as_deref(), Some("m"));
         assert_eq!(std::fs::read_to_string(&to.command).unwrap(), "1");
         std::fs::write(from.join(NAME), "2").unwrap();
         std::fs::remove_file(from.join("pasta")).unwrap();
