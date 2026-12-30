@@ -12,7 +12,8 @@ keyboard, mouse and touch, in 21 languages.
 
 - **The menu** opens with View+B (Create+Circle, Minus+A), Shift+Esc, or a short press of the Xbox or PS button while Steam
   isn't running: resume, save and load states, volume, screenshot, pause, quit, and items of the host's own such as changing
-  discs. While it is open no input reaches the game.
+  discs. While it is open no input reaches the game. Holding View+B (Create+Circle, Minus+A) for five seconds quits the
+  game.
 - **The title bar** has the game's name and picture, and buttons for the menu, minimise, full screen and close. It is above
   the picture in a window, and slides down in full screen when the pointer is at the top or on a swipe down from there. In
   Steam's game mode it is left out.

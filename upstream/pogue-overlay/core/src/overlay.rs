@@ -80,6 +80,8 @@ const STICK: i32 = 16000;
 const LIGHT_TILT: i32 = 6000;
 const REPEAT_FIRST: u64 = 400;
 const REPEAT: u64 = 120;
+/// The two buttons of the menu, held this long, quit the game.
+const QUIT_HOLD: u64 = 5000;
 const STEAM_AFTER_PAD: u64 = 150;
 const STEAM_BEFORE_PAD: u64 = 100;
 const PAD_STEADY: u64 = 3000;
@@ -247,6 +249,8 @@ pub struct Overlay {
     pad_seen: u32,
     pad_changed: Option<u64>,
     pad_repeat_at: u64,
+    /// The menu's two buttons are down: when they quit, once the clock has said when they came down.
+    quit_hold: Option<Option<u64>>,
     pads_steady: usize,
     pads_changed_at: u64,
     pads_lost_at: Option<u64>,
@@ -320,6 +324,7 @@ impl Overlay {
             pad_seen: 0,
             pad_changed: None,
             pad_repeat_at: 0,
+            quit_hold: None,
             pads_steady: 0,
             pads_changed_at: 0,
             pads_lost_at: None,
@@ -993,7 +998,11 @@ impl Overlay {
         let buttons = self.pads_together(STICK);
         let last = std::mem::replace(&mut self.pad_last, buttons);
         let is_chord = |b: u32| b & pad::CHORD == pad::CHORD;
-        if is_chord(buttons) && !is_chord(last) {
+        if !is_chord(buttons) {
+            self.quit_hold = None;
+        } else if !is_chord(last) {
+            // the host may have slept until now: the next tick says when this was
+            self.quit_hold = self.settings.menu.then_some(None);
             self.toggle_menu();
             return;
         }
@@ -1255,6 +1264,7 @@ impl Overlay {
             bar.tick(now, elapsed);
         }
         self.watch_pads();
+        self.watch_quit_hold();
         match self.phase {
             Phase::Closed => return,
             Phase::Closing(start) => {
@@ -1299,6 +1309,17 @@ impl Overlay {
         }
     }
 
+    fn watch_quit_hold(&mut self) {
+        let Some(hold) = &mut self.quit_hold else { return };
+        if self.now < *hold.get_or_insert(self.now + QUIT_HOLD) {
+            return;
+        }
+        self.quit_hold = None;
+        // as the menu's Quit Game does it; the buttons are kept from the game already
+        self.actions.push_back(Action::Quit(false));
+        self.close();
+    }
+
     /// The stripes move while the game doesn't, until the player has been away for a while.
     fn drifting(&self) -> bool {
         self.state.paused && self.settings.motion && self.has_input() && (self.drift_speed > 0.0 || !self.is_idle())
@@ -1341,6 +1362,9 @@ impl Overlay {
             at(self.pads_changed_at + PAD_STEADY);
         } else if self.pads.len() < self.pads_steady {
             at(self.pads_lost_at.unwrap_or(self.now) + PAD_LOST);
+        }
+        if let Some(hold) = self.quit_hold {
+            at(hold.unwrap_or(self.now));
         }
         match self.phase {
             Phase::Closed => {}
@@ -1569,12 +1593,107 @@ mod tests {
     }
 
     #[test]
+    fn the_two_buttons_held_for_five_seconds_quit() {
+        let quit = |actions: Vec<Action>| actions.iter().filter(|a| **a == Action::Quit(false)).count();
+        // closed by this press or opened by it
+        for open_before in [false, true] {
+            let mut h = host();
+            if open_before {
+                h.open();
+            }
+            h.o.pad(0, pad::BACK, 0, 0);
+            h.o.pad(0, pad::CHORD, 0, 0);
+            assert_eq!(h.o.has_input(), !open_before, "the press still opens or closes at once");
+            h.run(4900);
+            assert_eq!(quit(h.actions()), 0);
+            h.run(110);
+            let actions = h.actions();
+            assert_eq!(quit(actions.clone()), 1);
+            if !open_before {
+                // before the game runs again
+                assert_eq!(actions, [Action::Quit(false), Action::SetPaused(false), Action::MenuClosed]);
+            }
+            assert!(!h.o.has_input());
+            h.run(20000);
+            assert_eq!(quit(h.actions()), 0, "once a hold");
+            assert_eq!(h.o.pad(0, pad::CHORD, 0, 0), 0);
+            assert_eq!(h.o.pad(0, pad::B, 0, 0), 0);
+        }
+    }
+
+    #[test]
+    fn letting_go_or_unplugging_ends_the_hold() {
+        let mut h = host();
+        let quits = |h: &mut Host| h.actions().contains(&Action::Quit(false));
+        for left in [0, pad::BACK, pad::B] {
+            h.o.pad(0, pad::CHORD, 0, 0);
+            h.run(4900);
+            h.o.pad(0, left, 0, 0);
+            h.run(200);
+            h.o.pad(0, 0, 0, 0);
+            assert!(!quits(&mut h));
+        }
+        // pressed again, it counts from there
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.run(3000);
+        h.o.pad(0, pad::BACK, 0, 0);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.run(4900);
+        assert!(!quits(&mut h));
+        h.run(110);
+        assert!(quits(&mut h));
+        h.o.pad(0, 0, 0, 0);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.run(4000);
+        h.o.pad_removed(0);
+        h.run(10000);
+        assert!(!quits(&mut h));
+    }
+
+    #[test]
+    fn a_host_that_waits_is_woken_to_quit() {
+        let mut h = host_with(|s| s.bar = false);
+        // asleep for long, then the buttons: the five seconds begin now
+        assert_eq!(h.o.next_change(), None);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.o.pad(0, pad::BACK, 0, 0);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.run(300);
+        assert!(!h.o.has_input());
+        h.actions();
+        assert!(h.o.next_change().unwrap() <= QUIT_HOLD - 290);
+        h.now += 60000;
+        h.o.pad(0, 0, 0, 0);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.o.tick(h.now);
+        assert!(!h.actions().contains(&Action::Quit(false)));
+        // paused, the stripes resting: it says itself when to wake it
+        h.o.pad(0, 0, 0, 0);
+        h.run(menu::DRIFT_REST + 3000);
+        h.actions();
+        h.o.pad(0, pad::CHORD, 0, 0);
+        h.o.pad(0, 0, 0, 0);
+        h.o.pad(0, pad::CHORD, 0, 0);
+        assert!(h.o.has_input() && h.o.state.paused);
+        h.o.tick(h.now);
+        let start = h.now;
+        while !h.actions().contains(&Action::Quit(false)) {
+            // (while the menu slides it wants every frame)
+            h.now += h.o.next_change().expect("woken").max(1);
+            h.o.tick(h.now);
+            assert!(h.now - start <= QUIT_HOLD);
+        }
+        assert_eq!(h.now - start, QUIT_HOLD);
+    }
+
+    #[test]
     fn without_a_menu_everything_is_the_games() {
         let mut h = host_with(|s| s.menu = false);
         assert_eq!(h.o.pad(0, pad::CHORD, 0, 0), pad::CHORD);
         h.o.key(key::LEFT_SHIFT, true, false);
         assert!(!h.o.key(key::ESCAPE, true, false));
         h.o.open();
+        h.run(QUIT_HOLD + 100);
         assert!(!h.o.has_input() && h.actions().is_empty());
     }
 
