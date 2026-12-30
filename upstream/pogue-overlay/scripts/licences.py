@@ -56,9 +56,12 @@ out = ['# What is in pogue-overlay that others made', '',
        'Noto Sans Devanagari (Copyright 2015 Google Inc.), Noto Sans Thai (Copyright 2016 Google Inc.), Noto Sans Arabic',
        '(Copyright 2015-2020 Google LLC) and Noto Sans CJK (Copyright 2014-2021 Adobe). SIL Open Font License 1.1: `core/fonts/OFL.txt`. It lets any program',
        'include them; the fonts themselves stay under it.', '',
+       '**Zstandard** 1.5.7, its decoder only, in `update/zstddeclib.c`: Copyright (c) Meta Platforms, Inc. and affiliates. BSD-3-Clause OR GPL-2.0-only,',
+       'used under BSD-3-Clause. Its functions have other names here. A runner that has its `update` command from here has it in it.', '',
        '**SDL3** is not in it: the helper uses the host\'s. The demo has it built in (Zlib licence).', '', '## The texts', '']
 for text, names in sorted(texts.items(), key=lambda t: t[1]):
     out += [f"### {', '.join(names)}", '', '```', text.replace('```', "'''"), '```', '']
+out += ['### Zstandard', '', '```', (ROOT / 'update/zstd-LICENSE').read_text().strip(), '```', '']
 out = '\n'.join(out)
 target = ROOT / 'THIRD-PARTY.md'
 if '--check' in sys.argv:

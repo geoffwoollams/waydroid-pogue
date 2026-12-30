@@ -28,6 +28,9 @@ run() {   # name of the script, then the demo's options
 if cc -O2 -Wall -Wextra -Wno-format-truncation -o "$out/controllers" "$here/controllers.c" -lpthread && mkdir "$out/pads" && "$out/controllers" "$out/pads"; then :
 else echo "FAILED  controllers"; touch "$out/failed"; fi
 
+if python3 "$here/update.py" > "$out/update.log" 2>&1; then echo "ok      update ($(tail -1 "$out/update.log"))"
+else echo "FAILED  update"; cat "$out/update.log"; touch "$out/failed"; fi &
+
 validate=
 [ -e /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json ] && validate=--validate
 for script in keyboard controller mouse; do run $script --gl & done

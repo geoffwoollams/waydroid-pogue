@@ -40,6 +40,10 @@ add_library(pogue-controllers STATIC controllers/pogue_controllers.c)
 target_include_directories(pogue-controllers PUBLIC controllers)
 target_link_libraries(pogue-controllers PUBLIC Threads::Threads)
 
+# A runner's `update` command. By itself it needs nothing else
+add_library(pogue-update STATIC update/pogue_update.c)
+target_include_directories(pogue-update PUBLIC update)
+
 if(NOT TARGET SDL3::SDL3)
   find_package(SDL3)
 endif()
