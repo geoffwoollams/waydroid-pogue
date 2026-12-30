@@ -4,12 +4,14 @@ use crate::container::{log, which};
 use crate::paths::{ensure_dir, Paths};
 use crate::texts::text;
 use crate::newer::{self, Here, World};
+use crate::delta::contents_in;
 use crate::{addon, container, sys, window};
 use anyhow::{bail, Context, Result};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
 /// The files of this version, and what each must hash to.
 const LIST: &str = include_str!("../downloads_waydroid.txt");
@@ -76,7 +78,8 @@ fn choose(online: &str, own: &str, system: &str) -> String {
         return online.into();
     }
     let moved = |l: &str| online.lines().find(|o| o.split_whitespace().next() == l.split_whitespace().next() && o.split_whitespace().nth(2) == l.split_whitespace().nth(2));
-    own.lines().filter(|l| !l.starts_with('#')).filter(|l| !l.is_empty()).map(|l| moved(l).unwrap_or(l)).collect::<Vec<_>>().join("\n")
+    let files = own.lines().filter(|l| !l.starts_with('#') && !l.is_empty()).map(|l| moved(l).unwrap_or(l));
+    files.chain(own.lines().filter(|l| l.starts_with("#contents "))).collect::<Vec<_>>().join("\n")
 }
 
 /// Downloads Android and the add-ons this computer needs, and those asked for: "arm" is the translator for its processor.
@@ -125,8 +128,9 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         let new = image.with_extension("new");
         // (one that was unpacked for playing without root may be gone since, and what an earlier try downloaded is gone on with)
         let older = before.get(name).filter(|_| image.is_file() && !place(&folder, name, item.sha256).exists());
-        if let (Some(sum), Some(url)) = (older, item.sources.first()) {
-            if newer::make(&web, name, url, item.sha256, Here::Sum(sum), &|_| Ok(image.clone()), &new)? {
+        if let (Some(sum), Some(url), Some(inside)) = (older, item.sources.first(), contents_in(&list, item.sha256)) {
+            window::step(text("Downloading Android…"));
+            if newer::make(&web, name, url, item.sha256, Some(inside), Here::Sum(sum), &|_| Ok(image.clone()), &new)? {
                 std::fs::rename(&new, &image)?;
                 done(name, item.sha256.into())?;
                 continue;
@@ -166,26 +170,34 @@ pub struct Web<'a> {
     folder: &'a Path,
     /// What was asked for already: both images are of the same releases.
     texts: RefCell<BTreeMap<String, Option<String>>>,
+    /// It kept a question waiting for too long, and is asked no more.
+    slow: Cell<bool>,
 }
 
 impl Web<'_> {
     pub fn new(folder: &Path) -> Web<'_> {
-        Web { folder, texts: RefCell::default() }
+        Web { folder, texts: RefCell::default(), slow: Cell::new(false) }
     }
-    fn ask(&self, url: &str, how: &[&str]) -> Option<String> {
+    fn ask(&self, url: &str, within: Duration, how: &[&str]) -> Option<String> {
+        if self.slow.get() {
+            return None;
+        }
         let mut c = Command::new("curl");
-        c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "20", "--max-time", "60", "--max-filesize"]);
+        c.args(["-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", &format!("{:.3}", within.as_secs_f64()), "--max-filesize"]);
         c.args(how).arg("--").arg(url).stdin(Stdio::null()).stderr(Stdio::null());
-        c.output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        let out = c.output().ok()?;
+        // (28: the time is over)
+        self.slow.set(out.status.code() == Some(28));
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 
 impl World for Web<'_> {
-    fn text(&self, url: &str) -> Option<String> {
-        self.texts.borrow_mut().entry(url.into()).or_insert_with(|| self.ask(url, &["1000000"])).clone()
+    fn text(&self, url: &str, within: Duration) -> Option<String> {
+        self.texts.borrow_mut().entry(url.into()).or_insert_with(|| self.ask(url, within, &["1000000"])).clone()
     }
-    fn size(&self, url: &str) -> Option<u64> {
-        self.ask(url, &["4294967296", "-I"]).map(|heads| whole_size(&heads)).filter(|n| *n > 0)
+    fn size(&self, url: &str, within: Duration) -> Option<u64> {
+        self.ask(url, within, &["4294967296", "-I"]).map(|heads| whole_size(&heads)).filter(|n| *n > 0)
     }
     fn file(&self, name: &str, sha256: &str, url: &str) -> Result<PathBuf> {
         file(self.folder, name, sha256, url)
@@ -285,6 +297,37 @@ mod tests {
         }
         assert!(usable(LIST) && !usable("") && !usable("<html>404</html>") && !usable(&LIST.replace("https://", "http://")));
         assert!(number("waydroid-pogue10") > number("waydroid-pogue9") && number("x") == 0);
+    }
+
+    #[test]
+    fn what_the_list_says_is_in_a_file() {
+        let (a, b, c, d) = ("a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(64));
+        let plain = format!("system waydroid-pogue5 {a} 0 https://a/s\nvendor waydroid-pogue5 {b} 0 https://a/v\n");
+        let with = format!("#contents {a} {c}\n{plain}#contents {b} {d}\n#contents {a} {c}\n");
+        assert_eq!((contents_in(&with, &a), contents_in(&with, &b), contents_in(&with, &c), contents_in(&plain, &a)), (Some(c.as_str()), Some(d.as_str()), None, None));
+        // it changes nothing else, and stays with the files it is about when today's list is of another version
+        let read = |l: &str| ["system", "vendor"].map(|n| find(l, n).map(|i| (i.version.to_string(), i.sha256.to_string(), i.sources[0].to_string())));
+        assert!(usable(&with) && read(&with) == read(&plain));
+        let newer = format!("#contents {d} {c}\nsystem waydroid-pogue6 {d} 0 https://n/s\nvendor waydroid-pogue6 {b} 0 https://n/v\n#contents {b} {a}\n");
+        let l = choose(&newer, &with, "system");
+        assert_eq!((contents_in(&l, &a), contents_in(&l, &b), contents_in(&l, &d)), (Some(c.as_str()), Some(d.as_str()), None));
+        assert_eq!((find(&l, "system").unwrap().sha256, find(&l, "vendor").unwrap().sources[0]), (a.as_str(), "https://n/v"));
+        assert_eq!(contents_in(&choose(&with, &plain, "system"), &a), Some(c.as_str()));
+    }
+
+    /// One that takes the connection and says nothing.
+    #[test]
+    fn a_silent_server_is_asked_once() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (dir, url) = (crate::sys::test_dir("silent"), format!("https://{}/a", l.local_addr().unwrap()));
+        let (web, begun) = (Web::new(&dir), std::time::Instant::now());
+        assert_eq!(web.text(&url, Duration::from_millis(500)), None);
+        assert!(begun.elapsed() >= Duration::from_millis(450) && web.slow.get());
+        for _ in 0..3 {
+            assert_eq!((web.size(&url, Duration::from_secs(10)), web.text(&format!("{url}b"), Duration::from_secs(10))), (None, None));
+        }
+        assert!(begun.elapsed() < Duration::from_secs(8));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

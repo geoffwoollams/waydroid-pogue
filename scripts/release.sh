@@ -60,11 +60,11 @@ list() {
     line vendor/arm64 "$tag" vendor-arm64.img.xz
     grep -E '^addon/(houdini|ndk) ' "$repo/downloads_waydroid.txt"
   } > "$work/downloads_waydroid.txt"
-  mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 }
 # The runtime holds the list, for its own `download`; its own lines, which can't be in there yet, come after.
 rm -f "$out"/waydroid-pogue-*.tar.xz "$out"/waydroid-pogue "$out"/waydroid-pogue-aarch64
 list
+mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
@@ -105,6 +105,8 @@ bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
 bundle x86_64 "$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue" "$work/passt/passt" waydroid-pogue
 [ -z "$arm_vendor" ] || bundle aarch64 "$work/arm64/waydroid-pogue" "$work/arm64/pasta" waydroid-pogue-aarch64
 list
-# SHA256SUMS, and what changed since the last release (dist/ has its files, or they are downloaded), for `update` and Pogue
-"$deltas" waydroid-pogue "$tag" "$out" waydroid-pogue-x86_64.tar.xz waydroid-pogue system.img.xz vendor.img.xz
+# SHA256SUMS, and what changed since the last release (dist/ has its files, or they are downloaded), for `update` and Pogue. The list gets a
+# line about what is in each .xz of these
+"$deltas" waydroid-pogue "$tag" "$out" waydroid-pogue-x86_64.tar.xz waydroid-pogue system.img.xz vendor.img.xz --list "$work/downloads_waydroid.txt"
+mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 ls -la "$out"

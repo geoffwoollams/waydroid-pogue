@@ -153,7 +153,7 @@ fn fetch(paths: &Paths, tag: &str, old: &[&Copy]) -> Result<PathBuf> {
         let bases: Vec<&Copy> = old.iter().copied().filter(|c| c.installed || matches!(onefile::kind(&c.at), Ok(onefile::Kind::One { .. }))).collect();
         let (made, again) = (folder.join("one.new"), folder.join("one.old"));
         let older = |version: &str| whole(bases.iter().find(|c| c.version == version).context("another version")?, &again);
-        let r = newer::make(&download::Web::new(&folder), FILE, &url, sum, Here::Versions(bases.iter().map(|c| c.version.clone()).collect()), &older, &made);
+        let r = newer::make(&download::Web::new(&folder), FILE, &url, sum, None, Here::Versions(bases.iter().map(|c| c.version.clone()).collect()), &older, &made);
         let _ = std::fs::remove_file(&again);
         if r? {
             std::fs::rename(&made, &to)?;

@@ -2,8 +2,8 @@
 //! that is here.
 //!
 //! A file's contents are what is in it once xz has unpacked it (a .tar, an .img), or the file itself when it isn't an .xz.
-//! A release has `NAME.from-TAG.delta`, and in its `SHA256SUMS` the checksums of all its files and of their contents. A delta is a
-//! head, a packed table of pieces that are the new contents one after the other, and the pieces' data: new bytes, bytes as they are
+//! A release has `NAME.from-TAG.delta`, and in its `SHA256SUMS` the checksums of all its files, with those of what is in the .xz
+//! ones in comments. A delta is a head, a packed table of pieces that are the new contents one after the other, and the pieces' data: new bytes, bytes as they are
 //! in the old contents, or bytes packed with a part of the old contents as their prefix. Whatever it says is looked at before
 //! anything is made of it, and nothing in it makes this need more than a few hundred MB of memory.
 use sha2::{Digest, Sha256};
@@ -107,6 +107,14 @@ fn is_version(tag: &str, version: &str) -> bool {
 /// The checksum of this name in a SHA256SUMS.
 pub fn sum_in(sums: &str, name: &str) -> Option<String> {
     lines_of(sums).find(|(_, n)| *n == name).map(|(s, _)| s.to_string())
+}
+
+/// What a SHA256SUMS or a list of downloads says is in the file with this checksum, in a line that is a comment to everything else:
+/// `#contents <the file's> <that of its contents>`. Two that disagree are none.
+pub fn contents_in<'a>(text: &'a str, file: &str) -> Option<&'a str> {
+    let mut all = text.lines().filter_map(|l| l.strip_prefix("#contents ")?.split_once(' ')).filter(|(f, c)| *f == file && is_sum(f) && is_sum(c)).map(|(_, c)| c);
+    let first = all.next()?;
+    all.all(|c| c == first).then_some(first)
 }
 
 fn lines_of(sums: &str) -> impl Iterator<Item = (&str, &str)> {
@@ -407,7 +415,7 @@ pub fn unpack_xz(file: &Path, out: &mut File, most: u64, stop: Stop, done: &mut 
     let input = File::open(file).map_err(wrong)?;
     // (with every processor it may need gigabytes. One older than 5.4 doesn't know of this, and uses only one)
     static LIMIT: OnceLock<bool> = OnceLock::new();
-    const MEMORY: &str = "--memlimit-mt-decompress=400MiB";
+    const MEMORY: &str = "--memlimit-mt-decompress=300MiB";
     let limit = LIMIT.get_or_init(|| Command::new("xz").args([MEMORY, "--version"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()));
     let mut child = Command::new("xz").args(["-dc", "-T0"]).args(limit.then_some(MEMORY)).stdin(input).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| wrong(format!("xz: {e}")))?;
     let r = child.stdout.take().ok_or_else(|| wrong("xz")).and_then(|o| pour(o, out, most, stop, done));
@@ -596,6 +604,21 @@ pub mod tests {
         // names may have spaces in them
         let like = frame(&new, &old[..100]);
         assert_eq!(made(&d, &delta_of(("v1", "v2"), &old, &new, &format!("p 50000 {} 0 100 12 a b/c d\n", like.len()), &like), &old), Ok(new.clone()));
+    }
+
+    #[test]
+    fn what_a_list_says_is_in_a_file() {
+        let [a, b, c, d] = ["a", "b", "c", "d"].map(|x| x.repeat(64));
+        let good = format!("{a}  thing.tar.xz\n#contents {a} {c}\n# x\nthing v1 {b} 0 https://x/1\n#contents {b} {d}\n#contents {a} {c}");
+        assert_eq!([&a, &b, &c, &d].map(|f| contents_in(&good, f)), [Some(c.as_str()), Some(d.as_str()), None, None]);
+        assert_eq!((sum_in(&good, "thing.tar.xz"), sum_in(&good, &c), sum_in(&good, &format!("{a} {c}"))), (Some(a.clone()), None, None));
+        let bad = [format!("#contents {a} {c}\n#contents {a} {d}"), format!("# contents {a} {c}"), format!("#contents  {a} {c}"), format!("#contents {a}  {c}"), format!("#contents {a} {c} x"),
+                   format!("#contents {a} {c} "), format!("#contents {a} {}", "C".repeat(64)), format!("#contents {a} {}", &c[1..]), format!("#contents {a}"), format!(" #contents {a} {c}"),
+                   format!("#contents {c} {a}"), format!("{c}  thing.tar"), String::new()];
+        for text in bad {
+            assert_eq!(contents_in(&text, &a), None, "{text}");
+        }
+        assert_eq!(contents_in("#contents x y", "x"), None);
     }
 
     #[test]
