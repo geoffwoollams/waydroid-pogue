@@ -144,13 +144,24 @@ pub fn closed() -> bool {
 
 /// Runs a program that ends when the window is closed. `look` is called now and then while it runs.
 pub fn run(c: &mut std::process::Command, mut look: impl FnMut()) -> Result<std::process::ExitStatus> {
+    run_while(c, || {
+        look();
+        true
+    })
+}
+
+/// The same, ended too once `look` says no.
+pub fn run_while(c: &mut std::process::Command, mut look: impl FnMut() -> bool) -> Result<std::process::ExitStatus> {
     let mut child = c.spawn().with_context(|| format!("running {}", c.get_program().to_string_lossy()))?;
     HELPER.store(child.id() as i32, Ordering::SeqCst);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        look();
+        if !look() {
+            let _ = child.kill();
+            break child.wait()?;
+        }
         std::thread::sleep(Duration::from_millis(100));
     };
     HELPER.store(0, Ordering::SeqCst);

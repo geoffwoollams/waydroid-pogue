@@ -11,12 +11,18 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The files of this version, and what each must hash to.
 const LIST: &str = include_str!("../downloads_waydroid.txt");
 /// The same list as it is today: a file that has moved is found without a new waydroid-pogue.
 const ONLINE: &str = "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/downloads_waydroid.txt";
+
+/// How long a download may be silent: a whole file, and what is only the shorter way to one.
+const SILENCE: Duration = Duration::from_secs(60);
+const SMALL_SILENCE: Duration = Duration::from_secs(10);
+/// (the tests' server has no certificate)
+const ONLY: &str = if cfg!(test) { "=http,https" } else { "=https" };
 
 struct Item<'a> {
     version: &'a str,
@@ -136,7 +142,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
                 continue;
             }
         }
-        let packed = fetch(&folder, name, &item)?;
+        let packed = fetch(&folder, name, &item, SILENCE)?;
         log::info(&format!("{name}: unpacking"));
         window::step(text("Unpacking Android…"));
         let status = window::run(Command::new("xz").args(["-dc", "-T0"]).arg(&packed).stdout(std::fs::File::create(&new)?), || ())?;
@@ -156,7 +162,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
             log::info(&format!("add-on {name}: already here"));
             continue;
         }
-        let zip = fetch(&folder, name, &item)?;
+        let zip = fetch(&folder, name, &item, SILENCE)?;
         addon::add(paths, name, &[zip.clone()])?;
         std::fs::remove_file(zip)?;
         done(name, item.sha256.into())?;
@@ -200,7 +206,12 @@ impl World for Web<'_> {
         self.ask(url, within, &["4294967296", "-I"]).map(|heads| whole_size(&heads)).filter(|n| *n > 0)
     }
     fn file(&self, name: &str, sha256: &str, url: &str) -> Result<PathBuf> {
-        file(self.folder, name, sha256, url)
+        let r = fetch(self.folder, name, &Item { version: "", sha256, sources: vec![url] }, SMALL_SILENCE);
+        if r.is_err() && !self.stopped() {
+            self.slow.set(self.slow.get() || r.as_ref().is_err_and(|e| e.is::<Silent>()));
+            let _ = std::fs::remove_file(place(self.folder, name, sha256));
+        }
+        r
     }
     fn free(&self, folder: &Path) -> u64 {
         sys::free(folder)
@@ -221,11 +232,23 @@ pub fn place(folder: &Path, name: &str, sha256: &str) -> PathBuf {
 
 /// One file from one place, checked against its checksum.
 pub fn file(folder: &Path, name: &str, sha256: &str, from: &str) -> Result<PathBuf> {
-    fetch(folder, name, &Item { version: "", sha256, sources: vec![from] })
+    fetch(folder, name, &Item { version: "", sha256, sources: vec![from] }, SILENCE)
 }
 
-/// The file, checked. What an earlier try got of it is kept.
-fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
+/// Nothing came any more.
+#[derive(Debug)]
+struct Silent(String);
+
+impl std::fmt::Display for Silent {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} could not be downloaded: its server went silent", self.0)
+    }
+}
+impl std::error::Error for Silent {}
+
+/// The file, checked. What an earlier try got of it is kept. Given up once nothing came for as long as `silence`.
+fn fetch(folder: &Path, name: &str, item: &Item, silence: Duration) -> Result<PathBuf> {
+    let mut silent = false;
     let to = place(folder, name, item.sha256);
     if hash(&to).is_some_and(|h| h == item.sha256) {
         return Ok(to);
@@ -236,24 +259,33 @@ fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
         for _ in 0..2 {
             let resumed = to.exists();
             let mut c = Command::new("curl");
-            c.args(["-fL", "--proto", "=https", "--proto-redir", "=https", "--retry", "3", "--connect-timeout", "20", "-C", "-"]);
+            c.args(["-fLN", "--proto", ONLY, "--proto-redir", ONLY, "--retry", "3", "--connect-timeout", "20", "-C", "-"]);
             c.arg(if unsafe { libc::isatty(2) } == 1 { "--progress-bar" } else { "-sS" });
             let heads = to.with_extension("heads");
             window::step(if ["system", "vendor"].contains(&name) { text("Downloading Android…") } else { text("Downloading what runs games made for ARM phones…") });
             c.arg("-D").arg(&heads).arg("-o").arg(&to).arg("--").arg(from).stdin(Stdio::null());
-            let got = window::run(&mut c, || {
-                let whole = whole_size(&std::fs::read_to_string(&heads).unwrap_or_default());
-                window::part(std::fs::metadata(&to).map_or(0, |m| m.len()), whole);
+            let (mut last, mut since) = ((0, 0), Instant::now());
+            let ended = window::run_while(&mut c, || {
+                let said = std::fs::read_to_string(&heads).unwrap_or_default();
+                let now = (std::fs::metadata(&to).map_or(0, |m| m.len()), said.len());
+                window::part(now.0, whole_size(&said));
+                if now != last {
+                    (last, since) = (now, Instant::now());
+                }
+                since.elapsed() < silence
             });
+            silent = since.elapsed() >= silence;
             let _ = std::fs::remove_file(&heads);
-            let got = got?.success();
+            let ended = ended?;
+            let got = ended.success();
             if window::closed() {
                 bail!("stopped");
             }
             if got && hash(&to).is_some_and(|h| h == item.sha256) {
                 return Ok(to);
             }
-            if !got && !resumed {
+            // (18, 56: cut off in the middle)
+            if !got && (!resumed || silent || matches!(ended.code(), Some(18 | 56))) {
                 break; // (kept for the next try)
             }
             if got {
@@ -264,6 +296,9 @@ fn fetch(folder: &Path, name: &str, item: &Item) -> Result<PathBuf> {
                 break;
             }
         }
+    }
+    if silent {
+        return Err(Silent(name.into()).into());
     }
     bail!("{name} could not be downloaded");
 }
@@ -327,6 +362,63 @@ mod tests {
             assert_eq!((web.size(&url, Duration::from_secs(10)), web.text(&format!("{url}b"), Duration::from_secs(10))), (None, None));
         }
         assert!(begun.elapsed() < Duration::from_secs(8));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Serves these bytes at every address: `/half` only half of what is asked for, `/steady` in pieces, and then nothing for `/half`.
+    fn server(all: Vec<u8>) -> String {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut s in l.incoming().flatten() {
+            let all = all.clone();
+            std::thread::spawn(move || {
+                let (mut r, mut head) = (BufReader::new(s.try_clone().unwrap()), String::new());
+                while r.read_line(&mut head).is_ok_and(|n| n > 2) {}
+                let from: usize = head.lines().find_map(|l| l.strip_prefix("Range: bytes=")?.trim_end_matches('-').parse().ok()).unwrap_or(0);
+                let (body, range) = (&all[from..], format!("Content-Range: bytes {from}-{}/{}\r\n", all.len() - 1, all.len()));
+                let _ = write!(s, "HTTP/1.1 {}\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n", if from > 0 { "206 Partial Content" } else { "200 OK" }, body.len(), if from > 0 { &range } else { "" });
+                if head.contains("/half") {
+                    let _ = s.write_all(&body[..body.len() / 2]);
+                    std::thread::sleep(Duration::from_secs(40));
+                } else if head.contains("/cut") {
+                    let _ = s.write_all(&body[..body.len() / 2]);
+                } else if head.contains("/steady") {
+                    for piece in body.chunks(body.len().div_ceil(6)) {
+                        let _ = s.write_all(piece);
+                        std::thread::sleep(Duration::from_millis(1200));
+                    }
+                } else {
+                    let _ = s.write_all(body);
+                }
+            });
+        });
+        base
+    }
+
+    /// A server that stops in the middle, and never goes on: it is given up, and what came is there for the next time.
+    #[test]
+    fn silent_in_the_middle() {
+        let all: Vec<u8> = (0..200_000u32).flat_map(|n| n.to_le_bytes()).collect();
+        let (dir, base, sum) = (crate::sys::test_dir("stuck"), server(all.clone()), crate::delta::tests::sum(&all));
+        let get = |at: &str| fetch(&dir, "x", &Item { version: "", sha256: &sum, sources: vec![&format!("{base}/{at}")] }, Duration::from_secs(2));
+        let here = || std::fs::metadata(place(&dir, "x", &sum)).map_or(0, |m| m.len());
+        let begun = Instant::now();
+        assert!(get("half").unwrap_err().is::<Silent>());
+        assert!((2..6).contains(&begun.elapsed().as_secs()) && here() == 400_000);
+        // each time some more, also when it is cut off, and in the end all of it
+        assert!(get("half").unwrap_err().is::<Silent>() && here() == 600_000);
+        assert!(!get("cut").unwrap_err().is::<Silent>() && here() == 700_000);
+        assert!(std::fs::read(get("all").unwrap()).unwrap() == all);
+        // one that keeps coming may take longer than that
+        std::fs::remove_file(place(&dir, "x", &sum)).unwrap();
+        let begun = Instant::now();
+        assert!(std::fs::read(get("steady").unwrap()).unwrap() == all && begun.elapsed().as_secs() >= 5);
+        std::fs::remove_file(place(&dir, "x", &sum)).unwrap();
+        // a delta: nothing stays, and its server isn't asked for another one
+        let (web, begun) = (Web::new(&dir), Instant::now());
+        assert!(web.file("x", &sum, &format!("{base}/half")).is_err() && web.slow.get() && here() == 0);
+        assert!((10..16).contains(&begun.elapsed().as_secs()));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
