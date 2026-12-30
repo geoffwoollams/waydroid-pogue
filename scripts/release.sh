@@ -17,6 +17,7 @@ tag=$1 system=$2 vendor=$3 arm_system=$4 arm_vendor=${5:-}
 out="$repo/dist/$tag"
 deltas="$repo/upstream/pogue-overlay/update/release_deltas.py"
 [ -x "$deltas" ] || { echo "upstream/pogue-overlay is too old: it has no update/release_deltas.py" >&2; exit 1; }
+"$deltas" --check || exit 1
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
