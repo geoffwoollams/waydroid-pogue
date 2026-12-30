@@ -187,8 +187,7 @@ fn replace_file(old: &Path, new: &Path) -> Result<()> {
         let mut to = std::fs::File::create_new(&beside)?;
         std::io::copy(&mut std::fs::File::open(new)?, &mut to)?;
         to.set_permissions(mode)?;
-        to.sync_all()?;
-        Ok(std::fs::rename(&beside, old)?)
+        Ok(crate::sys::switch(&beside, old)?)
     })();
     if r.is_err() {
         let _ = std::fs::remove_file(&beside);
@@ -230,8 +229,8 @@ mod tests {
         std::fs::set_permissions(&old, PermissionsExt::from_mode(0o750)).unwrap();
         assert!(replace_file(&old, &dir.join("nothing")).is_err());
         assert_eq!(std::fs::read_to_string(&old).unwrap(), "old");
-        replace_file(&old, &new).unwrap();
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "new");
+        let is = { let old = old.clone(); move || std::fs::read_to_string(&old).unwrap() };
+        crate::sys::switching::check(is, "old", "new", &|| replace_file(&old, &new));
         assert_eq!(std::fs::metadata(&old).unwrap().permissions().mode() & 0o777, 0o750);
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         std::fs::remove_dir_all(dir).unwrap();

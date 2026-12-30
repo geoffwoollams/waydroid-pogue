@@ -170,8 +170,8 @@ fn put(to: &Places, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     }
     sys::sync(&new)?;
     // (some file systems can't have them change places in one go)
-    if folder.exists() && sys::exchange(&new, &folder).is_ok() {
-        let _ = std::fs::remove_dir_all(&new);
+    let gone = if folder.exists() && sys::exchange(&new, &folder).is_ok() {
+        &new
     } else {
         if folder.exists() {
             std::fs::rename(&folder, &old)?;
@@ -180,8 +180,10 @@ fn put(to: &Places, fill: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
             let _ = std::fs::rename(&old, &folder);
             return Err(e.into());
         }
-        let _ = std::fs::remove_dir_all(&old);
-    }
+        &old
+    };
+    sys::sync_folder_of(&folder);
+    let _ = std::fs::remove_dir_all(gone);
     if to.command.symlink_metadata().is_err() {
         ensure_dir(to.command.parent().unwrap())?;
         std::os::unix::fs::symlink(to.folder.join(NAME), &to.command).with_context(|| format!("making {}", to.command.display()))?;

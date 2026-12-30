@@ -531,7 +531,7 @@ fn unpack_images(session: &Session, paths: &Paths, images: [(&str, &PathBuf); 2]
         std::fs::create_dir(&new)?;
         userns::run(session, &["unpack".as_ref(), image.as_os_str(), new.as_os_str()]).with_context(|| format!("unpacking {}", image.display()))?;
         forget_system(paths);
-        std::fs::rename(&new, &dir)?;
+        crate::sys::switch(&new, &dir)?;
         std::fs::write(&noted, stamp)?;
         // It was an add-on once: an old one would be laid over Android's own.
         if dir.join("system/product/app/webview").is_dir() && crate::addon::take_out(paths, "webview")? {

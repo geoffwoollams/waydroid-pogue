@@ -151,8 +151,12 @@ pub fn add(paths: &Paths, name: &str, zips: &[PathBuf]) -> Result<()> {
     }
     let base = paths.addons();
     std::fs::create_dir_all(&base)?;
-    let tmp = base.join(format!(".{name}.new"));
-    let _ = std::fs::remove_dir_all(&tmp);
+    // (an old one that can't be deleted may still be where the last new one was)
+    let free = |tmp: &PathBuf| {
+        let _ = std::fs::remove_dir_all(tmp);
+        !tmp.exists()
+    };
+    let tmp = std::iter::once(base.join(format!(".{name}.new"))).chain((2..).map(|n| base.join(format!(".{name}.new{n}")))).find(free).unwrap();
     std::fs::create_dir_all(tmp.join("root"))?;
     let r = (|| -> Result<()> {
         let mut files = 0;
@@ -177,13 +181,10 @@ pub fn add(paths: &Paths, name: &str, zips: &[PathBuf]) -> Result<()> {
         return Err(e);
     }
     let r = crate::shared::changing(paths, true).and_then(|_changing| {
-        let dir = base.join(name);
-        let _ = std::fs::remove_dir_all(&dir);
-        Ok(std::fs::rename(&tmp, &dir)?)
+        Ok(crate::sys::switch(&tmp, &base.join(name))?)
     });
-    if r.is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
+    // (the old one, or the new one if that failed)
+    let _ = std::fs::remove_dir_all(&tmp);
     r
 }
 
@@ -271,6 +272,9 @@ mod tests {
         assert!(add(&[("root/long", &"x".repeat(5000), true)]).is_err());
         // The one there before is still whole.
         assert_eq!(std::fs::read_to_string(there.join("addon.prop")).unwrap(), "x=1");
+        let is = move || std::fs::read_to_string(there.join("addon.prop")).unwrap();
+        crate::sys::switching::check(is, "x=1", "x=2", &|| add(&[("root/system/a", "a", false), ("addon.prop", "x=2", false)]));
+        assert_eq!(std::fs::read_dir(paths.addons()).unwrap().count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

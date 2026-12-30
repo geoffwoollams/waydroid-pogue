@@ -116,7 +116,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
     let mut have: BTreeMap<String, String> = std::fs::read(&noted).ok().and_then(|t| serde_json::from_slice(&t).ok()).unwrap_or_default();
     let mut done = |name: &str, sha256: String| -> Result<()> {
         have.insert(name.into(), sha256);
-        Ok(std::fs::write(&noted, serde_json::to_vec_pretty(&have)?)?)
+        crate::sys::replace_safely(&noted, &serde_json::to_vec_pretty(&have)?)
     };
     let before = std::fs::read(&noted).ok().and_then(|t| serde_json::from_slice::<BTreeMap<String, String>>(&t).ok()).unwrap_or_default();
     // Something from elsewhere is left alone.
@@ -137,7 +137,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         if let (Some(sum), Some(url), Some(inside)) = (older, item.sources.first(), contents_in(&list, item.sha256)) {
             window::step(text("Downloading Android…"));
             if newer::make(&web, name, url, item.sha256, Some(inside), Here::Sum(sum), &|_| Ok(image.clone()), &new)? {
-                std::fs::rename(&new, &image)?;
+                crate::sys::switch(&new, &image)?;
                 done(name, item.sha256.into())?;
                 continue;
             }
@@ -149,7 +149,7 @@ pub fn run(paths: &Paths, asked: &[String]) -> Result<()> {
         if !status.success() {
             bail!("unpacking {} failed", packed.display());
         }
-        std::fs::rename(&new, &image)?;
+        crate::sys::switch(&new, &image)?;
         std::fs::remove_file(&packed)?;
         done(name, item.sha256.into())?;
     }

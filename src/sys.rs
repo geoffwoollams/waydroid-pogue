@@ -96,6 +96,79 @@ pub fn sync(folder: &Path) -> std::io::Result<()> {
     if unsafe { libc::syncfs(std::os::fd::AsRawFd::as_raw_fd(&dir)) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
+/// The same for which names are in the folder of this. (Some file systems have no way to do it for a folder: it is as it is.)
+pub fn sync_folder_of(path: &Path) {
+    let _ = path.parent().and_then(|d| std::fs::File::open(d).ok()).map(|d| d.sync_all());
+}
+
+/// Replaces a file in one step, and it is on the disk before the old one goes.
+pub fn replace_safely(path: &Path, text: &[u8]) -> Result<()> {
+    let new = path.with_extension("new");
+    std::fs::write(&new, text).with_context(|| format!("writing {}", new.display()))?;
+    switch(&new, path).with_context(|| format!("replacing {}", path.display()))
+}
+
+/// A new file or folder, beside its place, takes the place of what is there. When the power goes, the old or the new one is
+/// there: all of the new is on the disk before that, and the change is once this returns. Only then may an old folder go, which
+/// is where the new one was, and anything say that the new one is here. After an error what was there before still is.
+pub fn switch(new: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    switching::at("sync")?;
+    sync(new)?;
+    // (some file systems can't have them change places in one go)
+    if !new.is_dir() || to.symlink_metadata().is_err() {
+        std::fs::rename(new, to)?;
+    } else if exchange(new, to).is_err() {
+        let old = to.with_file_name(format!(".{}.old", to.file_name().unwrap_or_default().to_string_lossy()));
+        let _ = std::fs::remove_dir_all(&old);
+        std::fs::rename(to, &old)?;
+        if let Err(e) = std::fs::rename(new, to) {
+            let _ = std::fs::rename(&old, to);
+            return Err(e);
+        }
+        std::fs::rename(&old, new)?;
+    }
+    sync_folder_of(to);
+    #[cfg(test)]
+    switching::at("switched")?;
+    Ok(())
+}
+
+/// What a test looks at, or has fail, while something is put in place: before the disk is to hold it ("sync"), and once it is
+/// there, before the old one goes ("switched").
+#[cfg(test)]
+pub mod switching {
+    type Look = Box<dyn FnMut(&str) -> std::io::Result<()>>;
+    thread_local! {
+        static LOOK: std::cell::RefCell<Option<Look>> = const { std::cell::RefCell::new(None) };
+    }
+    pub fn at(step: &str) -> std::io::Result<()> {
+        LOOK.with(|l| l.borrow_mut().as_mut().map_or(Ok(()), |l| l(step)))
+    }
+    /// Do something with `look` called at each step of it.
+    fn watched<T>(look: impl FnMut(&str) -> std::io::Result<()> + 'static, f: impl FnOnce() -> T) -> T {
+        LOOK.with(|l| *l.borrow_mut() = Some(Box::new(look)));
+        let r = f();
+        LOOK.with(|l| *l.borrow_mut() = None);
+        r
+    }
+    /// What `put` puts in place of something else, by what `is` says is there: the old one until the new one is on the disk, and
+    /// the old one stays when the disk can't hold the new one.
+    pub fn check(is: impl Fn() -> String + Clone + 'static, old: &str, new: &str, put: &dyn Fn() -> anyhow::Result<()>) {
+        assert_eq!(is(), old);
+        assert!(watched(|_| Err(std::io::Error::other("no disk")), put).is_err());
+        assert_eq!(is(), old);
+        let steps = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (seen, now) = (steps.clone(), is.clone());
+        watched(move |s| {
+            seen.borrow_mut().push((s.to_string(), now()));
+            Ok(())
+        }, put).unwrap();
+        assert_eq!(*steps.borrow(), [("sync".to_string(), old.to_string()), ("switched".to_string(), new.to_string())]);
+        assert_eq!(is(), new);
+    }
+}
+
 /// An empty folder for one test.
 #[cfg(test)]
 pub fn test_dir(name: &str) -> std::path::PathBuf {
