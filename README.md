@@ -6,6 +6,10 @@
 
 <h3 align="center">✅ NVIDIA &nbsp; ✅ X11 &nbsp; ✅ Wayland &nbsp; ✅ AMD &nbsp; ✅ Intel</h3>
 
+<p align="center"><img src=".github/demo.webp" width="830" alt="A double click on an APK file in a file manager, and seconds later the game is running in its own window, then full screen."></p>
+
+<p align="center"><sub>Racing footage: <a href="https://github.com/agateau/pixelwheels">Pixel Wheels</a> by Aurélien Gâteau and contributors. It and this animation are under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</sub></p>
+
 Plays Android games on Linux with a double click. There is no home screen, status bar, settings or boot logo: the game opens in its own
 window, and Android stops when the game ends.
 
