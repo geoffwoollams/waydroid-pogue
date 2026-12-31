@@ -6,7 +6,7 @@
 
 <h3 align="center">✅ NVIDIA &nbsp; ✅ X11 &nbsp; ✅ Wayland &nbsp; ✅ AMD &nbsp; ✅ Intel</h3>
 
-<p align="center"><img src=".github/demo.webp" width="830" alt="A double click on an APK file in a file manager, and seconds later the game is running in its own window, then full screen."></p>
+<p align="center"><img src=".github/demo.webp" width="830" alt="Double-click an APK. It just opens: a double click on a file in a file manager, and seconds later the game is running in its own window, then full screen."></p>
 
 <p align="center"><sub>Racing footage: <a href="https://github.com/agateau/pixelwheels">Pixel Wheels</a> by Aurélien Gâteau and contributors. It and this animation are under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</sub></p>
 
