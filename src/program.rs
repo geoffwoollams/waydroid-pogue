@@ -110,7 +110,7 @@ pub fn updated(session: &Session, paths: &Paths) -> Result<i32> {
 }
 
 fn finish(session: &Session, paths: &Paths, update: bool) -> Result<i32> {
-    open::register(session)?;
+    open::register(session, update)?;
     log::info("Android games open with a double click now, and waydroid-pogue is in the menu of programs");
     if update {
         // (with the translator only where there is one)
@@ -265,7 +265,12 @@ pub fn uninstall(session: &Session, paths: &Paths, all: bool) -> Result<()> {
 
 /// Whether Pogue has Android games here, which are in the same folder.
 fn pogues(session: &Session) -> bool {
-    std::env::var_os("WAYDROID_POGUE_HOME").is_none() && shortcut::data(session).join("pogue/android/runtime").join(NAME).exists()
+    std::env::var_os("WAYDROID_POGUE_HOME").is_none() && pogues_own(session).is_some()
+}
+
+/// The one Pogue has for itself.
+pub fn pogues_own(session: &Session) -> Option<PathBuf> {
+    Some(shortcut::data(session).join("pogue/android/runtime").join(NAME)).filter(|p| p.exists())
 }
 
 fn remove_games(session: &Session, paths: &Paths) -> Result<()> {

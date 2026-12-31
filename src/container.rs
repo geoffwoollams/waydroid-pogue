@@ -176,6 +176,57 @@ pub fn lock(paths: &Paths) -> Result<std::fs::File> {
     Ok(file)
 }
 
+/// Who starts a command, for a program that lets only one of its own work at a time: `stop --unused`, which it calls between them,
+/// doesn't count one that it left behind when it was killed.
+const BY: &str = "WAYDROID_POGUE_BY";
+/// The bytes of the lock: the first for commands of the player's, the second for those of such a program.
+const PLAYERS: (i64, i64) = (0, 1);
+const PROGRAMS: (i64, i64) = (1, 1);
+const EVERYBODY: (i64, i64) = (0, 2);
+static USED: std::sync::OnceLock<std::fs::File> = std::sync::OnceLock::new();
+
+/// Until this program ends, `stop --unused` leaves Android alone. Waits for one that is at work. (As above, not passed on.)
+pub fn in_use(paths: &Paths) -> Result<()> {
+    if USED.get().is_none() {
+        let file = use_file(paths)?;
+        let ours = if std::env::var_os(BY).is_some_and(|b| !b.is_empty()) { PROGRAMS } else { PLAYERS };
+        sys::check(use_lock(&file, libc::F_RDLCK as _, libc::F_SETLKW, ours), "waiting for a stop")?;
+        let _ = USED.set(file);
+    }
+    Ok(())
+}
+
+/// Stops the Android that this command started, unless another one has come to use it meanwhile.
+pub fn stop_ours(paths: &Paths) -> Result<bool> {
+    // (nobody comes any more while it stops: the lock goes when this program ends)
+    if USED.get().is_some_and(|file| use_lock(file, libc::F_WRLCK as _, libc::F_SETLK, EVERYBODY) != 0) {
+        log::info("another command uses Android: it stays");
+        return Ok(false);
+    }
+    stop(paths)
+}
+
+/// None while another program plays or installs with this Android. Nobody starts to as long as it is kept.
+pub fn unused(paths: &Paths) -> Result<Option<std::fs::File>> {
+    let file = use_file(paths)?;
+    if use_lock(&file, libc::F_WRLCK as _, libc::F_SETLK, PLAYERS) == 0 {
+        return Ok(Some(file));
+    }
+    let e = std::io::Error::last_os_error();
+    if matches!(e.raw_os_error(), Some(libc::EAGAIN | libc::EACCES)) { Ok(None) } else { Err(e).context("looking whether Android is in use") }
+}
+
+fn use_file(paths: &Paths) -> Result<std::fs::File> {
+    ensure_dir(&paths.run)?;
+    Ok(std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(paths.run.join("used"))?)
+}
+
+fn use_lock(file: &std::fs::File, kind: libc::c_short, how: libc::c_int, bytes: (i64, i64)) -> libc::c_int {
+    let mut whole: libc::flock = unsafe { std::mem::zeroed() };
+    (whole.l_type, whole.l_start, whole.l_len) = (kind, bytes.0, bytes.1);
+    unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(file), how, &whole) }
+}
+
 /// Waits for the last processes of this home's Android if it crashed just now, or was ended by something else.
 fn gone(paths: &Paths) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);

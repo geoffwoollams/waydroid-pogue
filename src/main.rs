@@ -58,8 +58,8 @@ use show::Asked;
 use std::time::{Duration, Instant};
 
 /// What a program that uses this one may ask for in `version --json`: a second Android beside the first (WAYDROID_POGUE_SYSTEM),
-/// `launch --with` and `install --from`.
-const CAN: [&str; 4] = ["second-home", "with", "install-from", "internet-only"];
+/// `launch --with` and `install --from`; `about`, `window`, `icons` and `stop --unused`.
+const CAN: [&str; 8] = ["second-home", "with", "install-from", "internet-only", "about", "window", "icons", "stop-unused"];
 
 const USAGE: &str = "usage: waydroid-pogue <command>
 
@@ -72,7 +72,9 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             can be reached, only your own network and VPNs
                             --internet-only: only the internet, and nothing else on this computer, in your
                             network or in a VPN that links computers
-  stop [--now]              stop Android. A game that is running is closed first, so that it can save, unless --now
+  stop [--now | --unused]   stop Android. A game that is running is closed first, so that it can save, unless --now
+                            --unused: only if no other waydroid-pogue plays or installs with it. Otherwise it stays,
+                            and the exit status is 3
   status                    whether Android is running (JSON)
   install                   install waydroid-pogue itself, for you alone and without root: the command, an entry
                             in the menu of programs, a double click on Android files, and all it needs to download
@@ -130,6 +132,15 @@ const USAGE: &str = "usage: waydroid-pogue <command>
                             and show their own pictures in file managers. (GNOME's needs `setup` for that)
   icon <file> <picture.png> [size]
                             the picture of the game in such a file, without starting Android
+  icons [--register | --unregister]
+                            only the pictures in file managers. Without an option, how that is (JSON): shown, and
+                            setup if GNOME's still needs `setup`
+  about <file>              what `open` would do with a file, without doing it (JSON): its package, and the plan:
+                            install, update, play, keep (a newer one is installed), or unsigned or other-makers,
+                            which can't update the installed one
+  window [--class <name>] [--icon <png>]
+                            a small window for a program that uses this one. It shows the lines of JSON it is given
+                            (title, text, part, buttons), and prints what is pressed, or that it was closed
   backup <package> [file]   the game and its saves in one ZIP file
   restore <file>            install the game from such a file, with the saves in it in place of those here
   licenses                  the licences of waydroid-pogue and everything that comes with it
@@ -154,7 +165,8 @@ fn main() {
     // Files our caller left open are not for Android: zygote even stops when it finds one.
     const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
     unsafe { libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, CLOSE_RANGE_CLOEXEC) };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    // (a file's name can be anything: one that isn't text isn't found, and that is said)
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     match run(&args) {
         Ok(code) => std::process::exit(code),
         Err(e) => {
@@ -194,6 +206,9 @@ fn run(args: &[String]) -> Result<i32> {
     // (for file managers, some of which run it shut off from all else)
     if cmd == "icon" {
         return icon::main(&args[1..]);
+    }
+    if cmd == "window" {
+        return window::main(&args[1..]);
     }
     // (for `update`, and scripts/release.sh)
     if let ("__one", [_, folder, file]) = (cmd, args) {
@@ -260,7 +275,16 @@ fn run(args: &[String]) -> Result<i32> {
             Ok(0)
         }
         "stop" => {
-            if !args.iter().any(|a| a == "--now") {
+            let unused = if args.iter().any(|a| a == "--unused") {
+                let Some(ours) = container::unused(&paths)? else {
+                    container::log::info("Android is in use: it stays");
+                    return Ok(3);
+                };
+                Some(ours)
+            } else {
+                None
+            };
+            if unused.is_none() && !args.iter().any(|a| a == "--now") {
                 if let Some((a, game)) = android::Android::attach(&paths).ok().and_then(|a| a.playing().map(|g| (a, g))) {
                     if let Err(e) = ending::goodbye(&a, &game) {
                         container::log::warn(&format!("{e:#}"));
@@ -324,7 +348,7 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "open" => match args.get(1).map(String::as_str) {
             Some("--register") => {
-                open::register(&session)?;
+                open::register(&session, false)?;
                 Ok(0)
             }
             Some("--unregister") => {
@@ -336,6 +360,14 @@ fn run(args: &[String]) -> Result<i32> {
                 Ok(0)
             }
         },
+        "icons" => {
+            open::icons(&session, &args[1..])?;
+            Ok(0)
+        }
+        "about" => {
+            println!("{}", open::about(&paths, args.get(1).context("about which file?")?.as_ref())?);
+            Ok(0)
+        }
         "backup" => {
             let package = args.get(1).context("back up which package? `apps` lists them")?;
             let apps = android::known_apps(&paths)?;
@@ -666,7 +698,7 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         r = play();
     }
     if !was_running && !keep {
-        container::stop(paths)?;
+        container::stop_ours(paths)?;
     }
     // (asked to end while it was starting: that isn't an error)
     if ending::asked() { Ok(()) } else { r }
@@ -681,6 +713,7 @@ struct Wanted {
 /// Starts Android if it is not running, and waits until it is ready. `wanted`: the network it must
 /// have, or None when that doesn't matter. `given`: the controllers it has from the start.
 fn start(session: &Session, paths: &Paths, wanted: Option<Wanted>, show: Asked, given: Option<&[String]>) -> Result<android::Android> {
+    container::in_use(paths)?;
     let was = container::running(paths);
     if let (Some(s), Some(w)) = (&was, &wanted) {
         // (one that has more than the settings allow keeps it from the games that may not: access.rs)

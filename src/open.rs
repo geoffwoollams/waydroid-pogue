@@ -95,6 +95,40 @@ fn explain(e: &str) -> String {
     }
 }
 
+/// `about`: what opening a file would do, for programs that use this one. The words are fixed.
+pub fn about(paths: &Paths, file: &Path) -> Result<serde_json::Value> {
+    if !file.is_file() {
+        bail!("{} isn't there", file.display());
+    }
+    let (package, word) = match apk::read(file, &paths.root) {
+        Ok(new) => {
+            let word = word(&new, apk::installed(paths, &new.package).as_ref(), whole(paths, &new.package));
+            (new.package, word)
+        }
+        // (Android may make more of it)
+        Err(e) => {
+            container::log::info(&format!("{}: {e:#}", file.display()));
+            (String::new(), "install")
+        }
+    };
+    Ok(serde_json::json!({ "package": package, "plan": word }))
+}
+
+fn word(new: &Apk, old: Option<&Apk>, whole: bool) -> &'static str {
+    match plan(new, old, whole) {
+        Ok(Plan::Install) => "install",
+        Ok(Plan::Update) => "update",
+        Ok(Plan::Run) => "play",
+        Ok(Plan::Keep) => "keep",
+        Err(_) if !new.signed() => "unsigned",
+        Err(_) => "other-makers",
+    }
+}
+
+fn whole(paths: &Paths, package: &str) -> bool {
+    std::fs::read_to_string(paths.unfinished()).map_or(true, |p| p != package)
+}
+
 /// `open` with what follows it. Without a file, as from the menu of programs, the player chooses one.
 pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<()> {
     let desktop = unsafe { libc::isatty(2) } != 1;
@@ -109,7 +143,7 @@ pub fn run(session: &Session, paths: &Paths, args: &[String]) -> Result<()> {
     let was_running = container::running(paths).is_some();
     let r = play(session, paths, &file, args, desktop);
     if !was_running {
-        let _ = container::stop(paths);
+        let _ = container::stop_ours(paths);
     }
     // (stopped by the player: nothing went wrong)
     let r = if ending::asked() || window::closed() { Ok(()) } else { r };
@@ -136,8 +170,7 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     }
     let (package, plan) = match apk::read(file, &paths.root) {
         Ok(new) => {
-            let whole = std::fs::read_to_string(paths.unfinished()).map_or(true, |p| p != new.package);
-            let plan = plan(&new, apk::installed(paths, &new.package).as_ref(), whole)?;
+            let plan = plan(&new, apk::installed(paths, &new.package).as_ref(), whole(paths, &new.package))?;
             (new.package, plan)
         }
         // Android may make more of it. (It doesn't put an older one in place of a newer.)
@@ -219,7 +252,8 @@ fn choose(session: &Session) -> Option<PathBuf> {
 // The double click
 
 /// Has file managers open them with this program. Once it is installed, its entry is in the menu of programs too.
-pub fn register(session: &Session) -> Result<()> {
+/// `again`: after an update, when the player may have another program open them by now, which stays so.
+pub fn register(session: &Session, again: bool) -> Result<()> {
     let [pictures, entry, types, icon] = files(session);
     let mut command = shortcut::this_program()?;
     command.push("open".into());
@@ -236,8 +270,55 @@ pub fn register(session: &Session) -> Result<()> {
         std::fs::write(file, text)?;
     }
     update(session);
-    quiet(Command::new("xdg-mime").args(["default", ENTRY, APK, BUNDLE]));
+    let list = std::fs::read_to_string(shortcut::config(session).join("mimeapps.list")).unwrap_or_default();
+    let kinds: Vec<&str> = [APK, BUNDLE].into_iter().filter(|k| !again || opened_by(&list, k).is_none_or(|by| by == ENTRY)).collect();
+    if !kinds.is_empty() {
+        quiet(Command::new("xdg-mime").args(["default", ENTRY]).args(kinds));
+    }
     Ok(())
+}
+
+/// What opens a type of file in the player's list.
+fn opened_by<'a>(list: &'a str, kind: &str) -> Option<&'a str> {
+    let defaults = list.lines().skip_while(|l| l.trim() != "[Default Applications]").skip(1).take_while(|l| !l.starts_with('['));
+    let by = defaults.filter_map(|l| l.split_once('=')).find(|(k, _)| k.trim() == kind)?.1;
+    by.split(';').map(str::trim).find(|b| !b.is_empty())
+}
+
+/// `icons`: the pictures alone, for programs that open the files themselves.
+pub fn icons(session: &Session, args: &[String]) -> Result<()> {
+    let [entry, ..] = files(session);
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => {
+            let drawn_by = std::fs::read_to_string(&entry).ok().and_then(|t| drawn_by(&t));
+            let shown = drawn_by.is_some_and(|p| p.is_file() && crate::setup::copy().is_none_or(|c| c == p));
+            println!("{}", serde_json::json!({ "shown": shown, "setup": crate::setup::copy_wanted() }));
+        }
+        ["--register"] => draw_pictures(session, &entry)?,
+        ["--unregister"] => no_pictures(session, &entry),
+        _ => bail!("icons [--register | --unregister]"),
+    }
+    Ok(())
+}
+
+/// The program a thumbnailer's entry names.
+fn drawn_by(entry: &str) -> Option<PathBuf> {
+    entry.lines().find_map(|l| l.strip_prefix("TryExec=")).map(PathBuf::from)
+}
+
+/// This program draws them no longer. Pogue's or the installed one does where that is there.
+fn no_pictures(session: &Session, entry: &Path) {
+    let _ = std::fs::remove_file(entry);
+    let own = std::env::current_exe().ok();
+    // (Pogue's stays when Pogue itself is removed)
+    let pogues = program::pogues_own(session).filter(|_| shortcut::data(session).join("applications/pogue-android.desktop").exists());
+    let installed = Some(program::installed_at(session)).filter(|_| files(session)[1].exists());
+    for other in [installed, pogues].into_iter().flatten().filter(|p| p.is_file() && own.as_ref() != Some(p)) {
+        quiet(Command::new(other).args(["icons", "--register"]));
+        if entry.exists() {
+            return;
+        }
+    }
 }
 
 /// Tells file managers what draws the pictures: this program, or the copy that `setup` made where GNOME's can reach it.
@@ -255,10 +336,10 @@ fn draw_pictures(session: &Session, entry: &Path) -> Result<()> {
     Ok(())
 }
 
-/// After `setup`: only where games are opened with this program already.
+/// After `setup`: only where games are opened with this program, or have pictures, already.
 pub fn after_setup(session: &Session) -> Result<()> {
     let [pictures, entry, ..] = files(session);
-    if entry.exists() { draw_pictures(session, &pictures) } else { Ok(()) }
+    if entry.exists() || pictures.exists() { draw_pictures(session, &pictures) } else { Ok(()) }
 }
 
 /// File managers don't try a file again that had no picture once. This removes their notes about games.
@@ -283,9 +364,11 @@ fn of_a_game(note: &[u8]) -> bool {
 }
 
 pub fn unregister(session: &Session) {
-    for f in files(session) {
+    let [pictures, others @ ..] = files(session);
+    for f in others {
         let _ = std::fs::remove_file(f);
     }
+    no_pictures(session, &pictures);
     let list = shortcut::config(session).join("mimeapps.list");
     if let Some(without) = std::fs::read_to_string(&list).ok().and_then(|t| without_us(&t)) {
         let _ = crate::sys::replace(&list, without.as_bytes());
@@ -432,6 +515,25 @@ mod tests {
         assert!(!of_a_game(&note("file:///home/player/film.mkv")));
         assert!(!of_a_game(&note("file:///home/player/a.apk")[..30]));
         assert!(!of_a_game(b"tEXtThumb::URI\0"));
+    }
+
+    #[test]
+    fn words_for_other_programs() {
+        let [v1, v2, v3, other, unsigned] = ["v1.apk", "v2.apk", "v3.apk", "v2-other.apk", "v2-unsigned.apk"].map(file);
+        assert_eq!(word(&v2, None, true), "install");
+        for (new, says) in [(&v1, "keep"), (&v2, "play"), (&v3, "update"), (&other, "other-makers"), (&unsigned, "unsigned")] {
+            assert_eq!(word(new, Some(&v2), true), says);
+        }
+        assert_eq!(word(&v2, Some(&v2), false), "update");
+    }
+
+    #[test]
+    fn who_draws_and_who_opens() {
+        assert_eq!(drawn_by(&thumbnailer("/home/a player/waydroid-pogue")), Some("/home/a player/waydroid-pogue".into()));
+        assert_eq!(drawn_by("[Thumbnailer Entry]\n"), None);
+        let list = |by: &str| format!("[Added Associations]\n{APK}=pogue-android.desktop;\n[Default Applications]\n{APK}={by};\n");
+        assert_eq!(opened_by(&list(" ;other.desktop;b.desktop"), APK), Some("other.desktop"));
+        assert_eq!((opened_by(&list(ENTRY), APK), opened_by(&list(ENTRY), BUNDLE), opened_by("", APK)), (Some(ENTRY), None, None));
     }
 
     #[test]

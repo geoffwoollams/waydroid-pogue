@@ -53,6 +53,8 @@ struct Window {
 
 static WINDOW: Mutex<Option<Window>> = Mutex::new(None);
 static CLOSED: AtomicBool = AtomicBool::new(false);
+/// The window is another program's (`window`): closing it only tells that one.
+static ANOTHERS: AtomicBool = AtomicBool::new(false);
 /// A program that works for us while the window is open: it ends with it.
 static HELPER: AtomicI32 = AtomicI32::new(0);
 
@@ -67,7 +69,7 @@ pub fn open(title: &str) -> bool {
     let (tell, told) = std::sync::mpsc::channel();
     let now = View { title: title.into(), text: text("One moment…"), ..View::default() };
     let first = now.clone();
-    let thread = std::thread::spawn(move || match Shown::new(first) {
+    let thread = std::thread::spawn(move || match Shown::new(first, &Look::default()) {
         Ok(mut shown) => {
             let _ = tell.send(true);
             if let Err(e) = shown.run(&said, &press) {
@@ -171,6 +173,9 @@ pub fn run_while(c: &mut std::process::Command, mut look: impl FnMut() -> bool) 
 /// The player closed the window while something was being done: that ends.
 fn give_up() {
     CLOSED.store(true, Ordering::SeqCst);
+    if ANOTHERS.load(Ordering::SeqCst) {
+        return;
+    }
     unsafe {
         let helper = HELPER.load(Ordering::SeqCst);
         if helper > 0 {
@@ -179,6 +184,103 @@ fn give_up() {
         // (once Android is there, this has it stopped: ending.rs)
         libc::kill(libc::getpid(), libc::SIGTERM);
     }
+}
+
+// ---------------------------------------------------------------------------------------
+// The window for a program that uses this one
+
+/// A line of what that program writes: everything the window shows from then on.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct Line {
+    title: String,
+    text: String,
+    part: Option<f32>,
+    buttons: Vec<String>,
+}
+
+impl From<Line> for View {
+    fn from(l: Line) -> View {
+        View { title: l.title, text: l.text, part: l.part.map(|p| if p.is_finite() { p.clamp(0.0, 1.0) } else { 0.0 }), buttons: l.buttons }
+    }
+}
+
+/// Whose window it is for the desktop: the class, which leads to an entry in its menu, and a PNG for where none does.
+struct Look {
+    class: String,
+    icon: Option<std::path::PathBuf>,
+}
+
+impl Default for Look {
+    // (as the menu's entry is called, whose icon it gets)
+    fn default() -> Look {
+        Look { class: "waydroid-pogue-open".into(), icon: None }
+    }
+}
+
+/// `window [--class <name>] [--icon <png>]`: shows what comes in as lines of JSON, and prints what the player does.
+pub fn main(args: &[String]) -> Result<i32> {
+    use std::io::BufRead;
+    let mut look = Look::default();
+    for option in args.chunks(2) {
+        match option {
+            [o, class] if o == "--class" => look.class = class.replace('\0', ""),
+            [o, icon] if o == "--icon" => look.icon = Some(icon.into()),
+            _ => bail!("window [--class <name>] [--icon <png>]"),
+        }
+    }
+    ANOTHERS.store(true, Ordering::SeqCst);
+    let tell = |what: serde_json::Value| {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        // (the other program may have ended)
+        let _ = writeln!(out, "{what}").and_then(|()| out.flush());
+    };
+    // It isn't seen before the first line.
+    let mut shown = match Shown::new(View::default(), &look) {
+        Ok(shown) => shown,
+        Err(e) => {
+            crate::container::log::info(&format!("no window: {e:#}"));
+            tell(serde_json::json!({ "shown": false }));
+            return Ok(0);
+        }
+    };
+    tell(serde_json::json!({ "shown": true }));
+    let (say, said) = std::sync::mpsc::channel();
+    let (press, pressed) = std::sync::mpsc::channel::<usize>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+            match serde_json::from_str::<Line>(&line) {
+                Ok(l) => {
+                    let _ = say.send(Say::Show(l.into()));
+                }
+                Err(e) => crate::container::log::warn(&format!("window: {e}")),
+            }
+        }
+        let _ = say.send(Say::End);
+    });
+    let answers = std::thread::spawn(move || {
+        for n in pressed {
+            tell(serde_json::json!({ "pressed": n }));
+        }
+    });
+    let r = shown.run(&said, &press);
+    drop(press);
+    let _ = answers.join();
+    if closed() {
+        tell(serde_json::json!({ "closed": true }));
+    }
+    r.map(|()| 0)
+}
+
+/// A PNG as the desktop takes it: its size, and its pixels.
+fn picture(file: &std::path::Path) -> Result<Vec<u32>> {
+    let p = crate::icon_draw::picture(&std::fs::read(file)?)?;
+    let pixels = p.pixels().iter().map(|c| {
+        let c = c.demultiply();
+        u32::from_be_bytes([c.alpha(), c.red(), c.green(), c.blue()])
+    });
+    Ok([p.width(), p.height()].into_iter().chain(pixels).collect())
 }
 
 // ---------------------------------------------------------------------------------------
@@ -304,6 +406,7 @@ struct Shown {
     colours: Colours,
     view: View,
     size: (u16, u16),
+    seen: bool,
     buttons: Vec<Rect>,
     hot: Option<usize>,
     pressed: Option<usize>,
@@ -311,7 +414,8 @@ struct Shown {
 }
 
 impl Shown {
-    fn new(view: View) -> Result<Shown> {
+    /// Without a title it isn't seen yet.
+    fn new(view: View, look: &Look) -> Result<Shown> {
         let (x, n) = x11rb::connect(None).context("connecting to X11")?;
         let setup = x.setup().clone();
         let (screen, first_key) = (&setup.roots[n], setup.min_keycode);
@@ -330,25 +434,32 @@ impl Shown {
         x.create_window(24, id, screen.root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &aux)?;
         x.create_gc(gc, id, &CreateGCAux::new())?;
         let atom = |name: &str| -> Result<Atom> { Ok(x.intern_atom(false, name.as_bytes())?.reply()?.atom) };
+        let name = if ANOTHERS.load(Ordering::SeqCst) { "Pogue" } else { "waydroid-pogue" };
         let delete = atom("WM_DELETE_WINDOW")?;
         x.change_property32(PropMode::REPLACE, id, atom("WM_PROTOCOLS")?, AtomEnum::ATOM, &[delete])?;
-        x.change_property8(PropMode::REPLACE, id, atom("_NET_WM_NAME")?, atom("UTF8_STRING")?, b"waydroid-pogue")?;
-        x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, b"waydroid-pogue")?;
-        // (as the menu's entry is called, whose icon it gets)
-        x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, b"waydroid-pogue-open\0waydroid-pogue-open\0")?;
+        x.change_property8(PropMode::REPLACE, id, atom("_NET_WM_NAME")?, atom("UTF8_STRING")?, name.as_bytes())?;
+        x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_NAME, AtomEnum::STRING, name.as_bytes())?;
+        x.change_property8(PropMode::REPLACE, id, AtomEnum::WM_CLASS, AtomEnum::STRING, format!("{0}\0{0}\0", look.class).as_bytes())?;
+        if let Some(icon) = &look.icon {
+            match picture(icon) {
+                Ok(p) => drop(x.change_property32(PropMode::REPLACE, id, atom("_NET_WM_ICON")?, AtomEnum::CARDINAL, &p)?),
+                Err(e) => crate::container::log::warn(&format!("{}: {e:#}", icon.display())),
+            }
+        }
         let keys = x.get_keyboard_mapping(first_key, setup.max_keycode - first_key + 1)?.reply()?;
         let fonts = Fonts::new(language().code, None, &|_| {});
         let mut shown = Shown {
             x, id, gc, delete, keys, first_key, monitor, scale, fonts, colours, view,
-            size: (0, 0), buttons: vec![], hot: None, pressed: None, started: Instant::now(),
+            size: (0, 0), seen: false, buttons: vec![], hot: None, pressed: None, started: Instant::now(),
         };
         shown.draw()?;
-        shown.x.map_window(id)?;
-        shown.x.flush()?;
         Ok(shown)
     }
 
     fn draw(&mut self) -> Result<()> {
+        if self.view == View::default() {
+            return Ok(());
+        }
         let pulse = (self.started.elapsed().as_millis() % PULSE.as_millis()) as f32 / PULSE.as_millis() as f32;
         let (canvas, buttons) = draw(&self.view, &mut self.fonts, &self.colours, self.scale, pulse, self.hot);
         self.buttons = buttons;
@@ -368,6 +479,9 @@ impl Shown {
             }
             hints.set_normal_hints(&self.x, self.id)?;
             self.x.configure_window(self.id, &aux)?;
+        }
+        if !std::mem::replace(&mut self.seen, true) {
+            self.x.map_window(self.id)?;
         }
         // (X11 takes no more than 256 KB at once)
         let rows = (200_000 / (size.0 as usize * 4)).max(1);
@@ -425,6 +539,11 @@ impl Shown {
                     _ => {}
                 }
                 if let Some(n) = answer.filter(|_| !self.view.buttons.is_empty()) {
+                    let closed = n >= self.view.buttons.len();
+                    if closed && ANOTHERS.load(Ordering::SeqCst) {
+                        CLOSED.store(true, Ordering::SeqCst);
+                        return Ok(());
+                    }
                     self.view.buttons.clear();
                     stale = true;
                     let _ = press.send(n);
