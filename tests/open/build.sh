@@ -43,6 +43,10 @@ sign "$b/old.apk" "$out/v2-jar.apk" first --v1-signing-enabled true --v2-signing
 "$bt/apksigner" sign --v4-signing-enabled false --lineage "$b/lineage" --rotation-min-sdk-version 28 \
   --ks "$b/first.p12" --ks-pass pass:open-test --next-signer --ks "$b/second.p12" --ks-pass pass:open-test \
   --out "$out/v3-rotated.apk" "$b/3.apk"
+# One with a picture made of layers and drawings
+sed 's/VERSION/2/g; s/MINIMUM/26/; s/<application/<application android:icon="@mipmap\/game"/' "$here/AndroidManifest.xml" > "$b/AndroidManifest.xml"
+"$bt/aapt2" compile --dir "$here/icon" -o "$b/icon.zip"
+"$bt/aapt2" link -I "$jar" --manifest "$b/AndroidManifest.xml" -o "$out/icon.apk" "$b/icon.zip"
 # A bundle: the game, and a part with nothing in it
 sed 's/VERSION/2/g' "$here/split.xml" > "$b/AndroidManifest.xml"
 "$bt/aapt2" link -I "$jar" --manifest "$b/AndroidManifest.xml" -o "$b/split.apk"

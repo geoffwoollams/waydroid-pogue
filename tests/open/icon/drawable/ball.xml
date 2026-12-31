@@ -1,0 +1,9 @@
+<!-- A green ring by two arcs, right of the middle and turned under it by its group, of which the lowest part is cut off. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+  <group android:rotation="90" android:pivotX="54" android:pivotY="54">
+    <clip-path android:pathData="M0,0H81V108H0z" />
+    <path android:fillColor="#00ff00" android:fillType="evenOdd"
+        android:pathData="M58,54a14 14 0 1128 0a14 14 0 11-28 0zM66,54a6 6 0 1 0 12,0 6,6 0 1 0-12,0z" />
+  </group>
+</vector>

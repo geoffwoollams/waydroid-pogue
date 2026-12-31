@@ -88,6 +88,7 @@ pub fn install(session: &Session, paths: &Paths, shown: bool, force: bool) -> Re
     if !window::closed() {
         window::message(match &r {
             Ok(_) if !setup::missing(session).is_empty() => setup_needed(),
+            Ok(_) if setup::copy_wanted() => format!("{}\n\n{}", open::how(), icons_wanted()),
             Ok(_) => open::how(),
             Err(e) => format!("{e:#}"),
         });
@@ -121,10 +122,15 @@ fn finish(session: &Session, paths: &Paths, update: bool) -> Result<i32> {
     if let Some(advice) = to.command.ancestors().nth(3).and_then(|home| shell::advice(home, &to.command)) {
         log::info(&advice);
     }
+    let icons = setup::copy_wanted();
     if setup::missing(session).is_empty() {
         log::info("ready: double-click an Android game, or `waydroid-pogue open FILE`");
+        if icons {
+            log::info(&format!("for GNOME's file manager to show the games' own icons, once: {}", setup_command()));
+        }
     } else {
-        log::info(&format!("one thing left, once: {}", setup_command()));
+        let why = if icons { "for Android to run here, and for GNOME's file manager to show the games' own icons" } else { "for Android to run here" };
+        log::info(&format!("one thing left, once, {why}: {}", setup_command()));
     }
     Ok(0)
 }
@@ -247,6 +253,9 @@ pub fn uninstall(session: &Session, paths: &Paths, all: bool) -> Result<()> {
         }
         std::fs::remove_dir_all(&to.folder)?;
         log::info("waydroid-pogue is removed");
+        if let Some(copy) = setup::copies() {
+            log::info(&format!("its copy for GNOME's file manager is still there: sudo rm -r {}", copy.display()));
+        }
     }
     if !all && paths.root.exists() {
         log::info(&format!("your games and their saves are still in {}, for when you install it again", paths.root.display()));
@@ -277,6 +286,10 @@ fn remove_games(session: &Session, paths: &Paths) -> Result<()> {
     let _ = std::fs::remove_dir_all(paths.root.join(crate::shared::FILES[1]));
     let _ = std::fs::remove_dir(&paths.root);
     Ok(())
+}
+
+fn icons_wanted() -> String {
+    with("For GNOME's file manager to show the games' own icons, write this in a terminal, once:\n{command}", &[("command", &setup_command())])
 }
 
 fn setup_needed() -> String {

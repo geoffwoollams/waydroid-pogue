@@ -115,3 +115,7 @@ msgstr "Tākarohia ngā kēmu Android mā te pāwhiri-rua. Ka tāutahia a waydro
 #. A button: install waydroid-pogue
 msgid "Install"
 msgstr "Tāuta"
+
+#. After installing, on GNOME. {command} is what to write, on a line of its own
+msgid "For GNOME's file manager to show the games' own icons, write this in a terminal, once:\n{command}"
+msgstr "Kia whakaatu ai te pūwhakahaere kōnae o GNOME i ngā ata ake o ngā kēmu, tuhia tēnei ki tētahi matapihi whakahau, kia kotahi noa te wā:\n{command}"

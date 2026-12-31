@@ -117,3 +117,7 @@ msgstr "डबल-क्लिक से Android गेम खेलें. wayd
 #. A button: install waydroid-pogue
 msgid "Install"
 msgstr "इंस्टॉल करें"
+
+#. After installing, on GNOME. {command} is what to write, on a line of its own
+msgid "For GNOME's file manager to show the games' own icons, write this in a terminal, once:\n{command}"
+msgstr "GNOME के फ़ाइल मैनेजर में गेम के अपने आइकन दिखें, इसके लिए टर्मिनल में एक बार यह लिखें:\n{command}"

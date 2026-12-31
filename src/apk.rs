@@ -79,11 +79,11 @@ fn of(mut file: File) -> Result<Apk> {
 // ---------------------------------------------------------------------------------------
 // AndroidManifest.xml, in Android's binary form
 
-fn u16_at(b: &[u8], at: usize) -> Option<usize> {
+pub fn u16_at(b: &[u8], at: usize) -> Option<usize> {
     Some(u16::from_le_bytes(b.get(at..at.checked_add(2)?)?.try_into().ok()?) as usize)
 }
 
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+pub fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(b.get(at..at.checked_add(4)?)?.try_into().ok()?))
 }
 
@@ -124,7 +124,7 @@ fn about(xml: &[u8]) -> Option<(String, u64)> {
     }
 }
 
-fn string(pool: &[u8], n: usize) -> Option<String> {
+pub fn string(pool: &[u8], n: usize) -> Option<String> {
     let utf8 = u32_at(pool, 16)? & 0x100 != 0;
     if n >= u32_at(pool, 8)? as usize {
         return None;

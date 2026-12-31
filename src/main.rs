@@ -19,6 +19,8 @@ mod ending;
 mod erofs;
 mod filter;
 mod gpu;
+mod icon;
+mod icon_draw;
 mod menu;
 mod midi;
 mod newer;
@@ -124,7 +126,10 @@ const USAGE: &str = "usage: waydroid-pogue <command>
   open <file> [--no-network | --local-network | --internet-only] [--fullscreen] [--menu] [--controller <id>]...
                             start the game in an .apk / .xapk / .apks / .apkm file. It is installed first if it
                             isn't yet, or updated if the file is newer (saves stay); a newer one is kept
-  open --register           have a double click on such files do that (--unregister: no longer)
+  open --register           have a double click on such files do that (--unregister: no longer),
+                            and show their own pictures in file managers. (GNOME's needs `setup` for that)
+  icon <file> <picture.png> [size]
+                            the picture of the game in such a file, without starting Android
   backup <package> [file]   the game and its saves in one ZIP file
   restore <file>            install the game from such a file, with the saves in it in place of those here
   licenses                  the licences of waydroid-pogue and everything that comes with it
@@ -186,6 +191,10 @@ fn run(args: &[String]) -> Result<i32> {
     if cmd == "__userns-in" {
         return userns::in_main(&args[1..]);
     }
+    // (for file managers, some of which run it shut off from all else)
+    if cmd == "icon" {
+        return icon::main(&args[1..]);
+    }
     // (for `update`, and scripts/release.sh)
     if let ("__one", [_, folder, file]) = (cmd, args) {
         return onefile::pack(folder.as_ref(), file.as_ref()).map(|()| 0);
@@ -213,6 +222,10 @@ fn run(args: &[String]) -> Result<i32> {
         }
         "setup" => {
             setup::run(&session)?;
+            Ok(0)
+        }
+        "__after-setup" => {
+            open::after_setup(&session)?;
             Ok(0)
         }
         "addon" => match (args.get(1).map(String::as_str), args.get(2)) {

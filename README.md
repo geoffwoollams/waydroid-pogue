@@ -46,6 +46,13 @@ made for ARM phones, which most are: 460 to 520 MB. The file you downloaded can 
 **A double click on an Android game starts it.** A game that isn't there yet is installed first, and a newer file updates it and keeps its saves.
 An older file doesn't replace a newer game, and one from somebody else, with a different signature, changes nothing.
 
+**Game files show the game's own icon** in Dolphin, GNOME Files, Nemo, Thunar, Caja, PCManFM and PCManFM-Qt.
+
+- GNOME Files needs `sudo ~/.local/bin/waydroid-pogue setup` once. `install` and `update` say so when it has to be done, or done again.
+- Dolphin needs KDE Frameworks 6.6 or newer. If you have changed its previews before, tick "Android package" in its settings, under previews.
+- Nemo leaves out files over 1 MB until you raise that limit in its preferences, under previews.
+- Thunar needs the package `tumbler`.
+
 **Games start in a window.** Its maximise button makes the game full screen, where the title bar drops down when the mouse is at the top;
 `--fullscreen` starts it that way. In a handheld's game mode games are full screen from the start.
 
@@ -146,7 +153,8 @@ It is a cut-down Android 13 (LineageOS 20, from [Waydroid](https://waydro.id)); 
   once set up.
 - Android is made to start quickly, within a few seconds.
 - While a game plays, what waits for it to end sleeps instead of looking again and again.
-- A double click on a game starts it. Games fit their window, and come with a title bar, controllers, shortcuts and backups.
+- A double click on a game starts it, and game files show their own icons in file managers.
+- Games fit their window, and come with a title bar, controllers, shortcuts and backups.
 - It contacts nobody.
 - Android's network can't reach the services of your own computer, and names from a game's files are never run as commands.
 

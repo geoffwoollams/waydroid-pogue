@@ -140,7 +140,66 @@ pub fn run(session: &Session) -> Result<()> {
             command("setfacl", &["-m", &acl, &node.to_string_lossy()])?;
         }
     }
+    // (games play without it)
+    if let Err(e) = copy_for_pictures(session) {
+        println!("GNOME's file manager won't show the games' pictures: {e:#}");
+    }
     println!("waydroid-pogue is set up for {}", session.user);
+    Ok(())
+}
+
+/// GNOME's file manager runs what draws pictures of files where nothing but /usr is seen.
+const COPIES: &str = "/usr/local/lib/waydroid-pogue";
+
+/// The copy for that, if it draws as this program does. (An update can't change it.)
+pub fn copy() -> Option<std::path::PathBuf> {
+    let made = std::fs::read_to_string(format!("{COPIES}/pictures")).ok()?;
+    let copy = std::path::Path::new(COPIES).join(crate::program::NAME);
+    (made.trim() == crate::icon::VERSION.to_string() && copy.is_file()).then_some(copy)
+}
+
+/// Whether the player's file manager is GNOME's, and has to have a copy, or a newer one, that it can have.
+pub fn copy_wanted() -> bool {
+    let gnome = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")));
+    gnome && copy().is_none() && std::path::Path::new("/usr/local").canonicalize().is_ok_and(|p| p.starts_with("/usr"))
+}
+
+/// The folder it is in, whatever it draws like.
+pub fn copies() -> Option<&'static std::path::Path> {
+    Some(std::path::Path::new(COPIES)).filter(|c| c.exists())
+}
+
+fn copy_for_pictures(session: &Session) -> Result<()> {
+    use std::io::Read;
+    use std::os::unix::{fs::{OpenOptionsExt, PermissionsExt}, process::CommandExt};
+    let folder = std::path::Path::new(COPIES);
+    std::fs::create_dir_all(folder)?;
+    if !folder.canonicalize()?.starts_with("/usr") {
+        let _ = std::fs::remove_dir(folder);
+        bail!("/usr/local is elsewhere on this system");
+    }
+    // What runs now, without what a release's one file has behind the program
+    let length = match onefile::kind(&std::env::current_exe()?)? {
+        onefile::Kind::One { program } => program,
+        _ => u64::MAX,
+    };
+    let (new, copy) = (folder.join("new"), folder.join(crate::program::NAME));
+    let _ = std::fs::remove_file(&new);
+    let mut to = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    std::io::copy(&mut std::fs::File::open("/proc/self/exe")?.take(length), &mut to)?;
+    to.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    to.sync_all()?;
+    drop(to);
+    std::fs::rename(&new, &copy)?;
+    write(&format!("{COPIES}/pictures"), &format!("{}\n", crate::icon::VERSION))?;
+    println!("wrote {}", copy.display());
+    // The player's own files are changed as the player.
+    let mut then = Command::new(&copy);
+    then.arg("__after-setup").env_clear().env("HOME", &session.home).env("PATH", "/usr/bin:/bin").current_dir("/");
+    let status = then.uid(session.uid).gid(session.gid).status()?;
+    if !status.success() {
+        bail!("telling the file manager failed ({status})");
+    }
     Ok(())
 }
 

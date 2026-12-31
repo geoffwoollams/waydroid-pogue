@@ -117,3 +117,7 @@ msgstr "Mainkan game Android dengan klik dua kali. waydroid-pogue diinstal hanya
 #. A button: install waydroid-pogue
 msgid "Install"
 msgstr "Instal"
+
+#. After installing, on GNOME. {command} is what to write, on a line of its own
+msgid "For GNOME's file manager to show the games' own icons, write this in a terminal, once:\n{command}"
+msgstr "Agar pengelola file GNOME menampilkan ikon asli game, tulis ini di terminal, satu kali saja:\n{command}"

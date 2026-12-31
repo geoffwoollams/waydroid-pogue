@@ -7,7 +7,7 @@ use crate::paths::{ensure_dir, Paths, Session};
 use crate::show::Asked;
 use crate::texts::{text, with};
 use crate::{android, container, ending, program, shortcut, window, Wanted};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -29,9 +29,15 @@ const TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </mime-info>
 "#;
 
-fn files(session: &Session) -> [PathBuf; 3] {
+/// What a file manager asks for the picture of one of these files. (Bundles have types of Pogue's where that is installed.)
+fn thumbnailer(program: &str) -> String {
+    let (word, plain) = (shortcut::value(&shortcut::argument(program)), shortcut::value(program));
+    format!("[Thumbnailer Entry]\nTryExec={plain}\nExec={word} icon %i %o %s\nMimeType={APK};{BUNDLE};application/x-xapk;application/x-apks;application/x-apkm;\n")
+}
+
+fn files(session: &Session) -> [PathBuf; 4] {
     let data = shortcut::data(session);
-    [data.join("applications").join(ENTRY), data.join("mime/packages/waydroid-pogue.xml"), data.join("icons/hicolor/scalable/apps/waydroid-pogue.svg")]
+    [data.join("thumbnailers/waydroid-pogue.thumbnailer"), data.join("applications").join(ENTRY), data.join("mime/packages/waydroid-pogue.xml"), data.join("icons/hicolor/scalable/apps/waydroid-pogue.svg")]
 }
 
 // ---------------------------------------------------------------------------------------
@@ -214,7 +220,7 @@ fn choose(session: &Session) -> Option<PathBuf> {
 
 /// Has file managers open them with this program. Once it is installed, its entry is in the menu of programs too.
 pub fn register(session: &Session) -> Result<()> {
-    let [entry, types, icon] = files(session);
+    let [pictures, entry, types, icon] = files(session);
     let mut command = shortcut::this_program()?;
     command.push("open".into());
     let exec: Vec<String> = command.iter().map(|a| shortcut::argument(a)).collect();
@@ -224,6 +230,7 @@ pub fn register(session: &Session) -> Result<()> {
         "[Desktop Entry]\nType=Application\nName=waydroid-pogue\nExec={} %f\n{about}Terminal=false\nMimeType={APK};{BUNDLE};\n",
         shortcut::value(&exec.join(" "))
     );
+    draw_pictures(session, &pictures)?;
     for (file, text) in [(&entry, text.as_str()), (&types, TYPES), (&icon, ICON)].iter().take(if shown { 3 } else { 2 }) {
         ensure_dir(file.parent().unwrap())?;
         std::fs::write(file, text)?;
@@ -231,6 +238,48 @@ pub fn register(session: &Session) -> Result<()> {
     update(session);
     quiet(Command::new("xdg-mime").args(["default", ENTRY, APK, BUNDLE]));
     Ok(())
+}
+
+/// Tells file managers what draws the pictures: this program, or the copy that `setup` made where GNOME's can reach it.
+fn draw_pictures(session: &Session, entry: &Path) -> Result<()> {
+    let own = std::env::current_exe()?;
+    let copy = crate::setup::copy();
+    let program = copy.as_ref().unwrap_or(&own);
+    let text = thumbnailer(program.to_str().context("the program's path is not text")?);
+    if std::fs::read_to_string(entry).is_ok_and(|t| t == text) {
+        return Ok(());
+    }
+    ensure_dir(entry.parent().unwrap())?;
+    std::fs::write(entry, text)?;
+    forget_failed(session);
+    Ok(())
+}
+
+/// After `setup`: only where games are opened with this program already.
+pub fn after_setup(session: &Session) -> Result<()> {
+    let [pictures, entry, ..] = files(session);
+    if entry.exists() { draw_pictures(session, &pictures) } else { Ok(()) }
+}
+
+/// File managers don't try a file again that had no picture once. This removes their notes about games.
+fn forget_failed(session: &Session) {
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(session.home.join(".cache"));
+    let folders = std::fs::read_dir(cache.join("thumbnails/fail")).into_iter().flatten().flatten();
+    for note in folders.filter_map(|f| std::fs::read_dir(f.path()).ok()).flatten().flatten() {
+        let small = note.metadata().is_ok_and(|m| m.is_file() && m.len() < 64 << 10);
+        if small && std::fs::read(note.path()).is_ok_and(|b| of_a_game(&b)) {
+            let _ = std::fs::remove_file(note.path());
+        }
+    }
+}
+
+/// Whether a file manager's note, a PNG with the file's address in it, is about a game.
+fn of_a_game(note: &[u8]) -> bool {
+    const ADDRESS: &[u8] = b"tEXtThumb::URI\0";
+    let Some(at) = note.windows(ADDRESS.len()).position(|w| w == ADDRESS) else { return false };
+    let long = at.checked_sub(4).and_then(|l| Some(u32::from_be_bytes(note.get(l..at)?.try_into().ok()?) as usize));
+    let address = long.and_then(|l| note.get(at + ADDRESS.len()..at.checked_add(4)?.checked_add(l)?)).unwrap_or_default().to_ascii_lowercase();
+    [".apk", ".xapk", ".apks", ".apkm"].iter().any(|e| address.ends_with(e.as_bytes()))
 }
 
 pub fn unregister(session: &Session) {
@@ -361,6 +410,28 @@ mod tests {
             let _ = apk::read(&bad, &dir); // (it only has to end)
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn file_managers_are_told_who_draws() {
+        let t = thumbnailer("/home/a player/$x 100%/waydroid-pogue");
+        assert!(t.contains("\nTryExec=/home/a player/$x 100%/waydroid-pogue\n"));
+        assert!(t.contains("\nExec=\"/home/a player/\\\\$x 100%%/waydroid-pogue\" icon %i %o %s\n"));
+    }
+
+    #[test]
+    fn notes_about_games() {
+        let note = |address: &str| {
+            let mut b = b"\x89PNG\r\n\x1a\n".to_vec();
+            b.extend((address.len() as u32 + 11).to_be_bytes());
+            b.extend(format!("tEXtThumb::URI\0{address}").bytes());
+            b.extend([0; 4]);
+            b
+        };
+        assert!(of_a_game(&note("file:///home/player/A%20game.APK")));
+        assert!(!of_a_game(&note("file:///home/player/film.mkv")));
+        assert!(!of_a_game(&note("file:///home/player/a.apk")[..30]));
+        assert!(!of_a_game(b"tEXtThumb::URI\0"));
     }
 
     #[test]

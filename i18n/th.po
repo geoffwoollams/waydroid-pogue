@@ -117,3 +117,7 @@ msgstr "เล่นเกม Android ด้วยการดับเบิล
 #. A button: install waydroid-pogue
 msgid "Install"
 msgstr "ติดตั้ง"
+
+#. After installing, on GNOME. {command} is what to write, on a line of its own
+msgid "For GNOME's file manager to show the games' own icons, write this in a terminal, once:\n{command}"
+msgstr "เพื่อให้โปรแกรมจัดการไฟล์ของ GNOME แสดงไอคอนของตัวเกมเอง ให้พิมพ์คำสั่งนี้ในเทอร์มินัลเพียงครั้งเดียว:\n{command}"
