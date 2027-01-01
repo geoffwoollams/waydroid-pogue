@@ -602,6 +602,24 @@ fn install(session: &Session, paths: &Paths, files: &[String], older: bool, netw
     Ok(apps)
 }
 
+/// Installs a game's file to play it at once, and says which game it is. The list of games with their names and icons is
+/// made meanwhile: nothing here needs it, and what keeps a game from the microphone, the clipboard and the network goes
+/// by what is installed. Android::listed waits for the list.
+fn install_to_play(session: &Session, paths: &Paths, file: &str, network: Option<Wanted>) -> Result<String> {
+    // (a file that can't be read here goes the long way, and Android says what is wrong with it)
+    let Ok(apk) = apk::read(std::path::Path::new(file), &paths.root) else {
+        return Ok(install(session, paths, &[file.to_owned()], false, network)?[0].package.clone());
+    };
+    let a = start(session, paths, network, Asked::default(), None)?;
+    let t0 = Instant::now();
+    a.install(std::path::Path::new(file), false).with_context(|| format!("installing {file}"))?;
+    container::log::info(&format!("installed {file} in {} ms", t0.elapsed().as_millis()));
+    a.refresh_apps_meanwhile();
+    access::guard_others(&a, paths)?;
+    access::guard(&a, paths, &[&apk.package])?;
+    Ok(apk.package)
+}
+
 /// Installs a game as another home has it, or updates it: the same files, and it may do here what it may do there. Its saves
 /// stay. Android isn't started if they are all here already.
 fn install_from(session: &Session, paths: &Paths, from: &Paths, package: &str) -> Result<Vec<android::App>> {

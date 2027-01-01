@@ -198,9 +198,9 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
     let package = match plan {
         Plan::Install | Plan::Update => {
             window::step(if plan == Plan::Install { text("Installing the game…") } else { text("Updating the game. Its saves stay…") });
-            let installed = crate::install(session, paths, &[file.to_string_lossy().into_owned()], false, Some(Wanted { network, asked: asked.is_some() }));
+            let installed = crate::install_to_play(session, paths, &file.to_string_lossy(), Some(Wanted { network, asked: asked.is_some() }));
             match installed {
-                Ok(apps) => apps[0].package.clone(),
+                Ok(package) => package,
                 Err(e) if format!("{e:#}").contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE") => bail!(others(&package)),
                 Err(e) => return Err(e),
             }
@@ -215,10 +215,14 @@ fn play(session: &Session, paths: &Paths, file: &Path, args: &[String], desktop:
         }
     };
     if ending::asked() {
+        let _ = android::Android::listed();
         return Ok(());
     }
     window::step(with("Starting {game}…", &[("game", &label(&package).unwrap_or(title))]));
-    crate::launch(session, paths, &package, asked, Asked::of(args), given, None, false)
+    let played = crate::launch(session, paths, &package, asked, Asked::of(args), given, None, false);
+    // (when the game never got as far as needing it: the list is whole before this program ends)
+    let _ = android::Android::listed();
+    played
 }
 
 pub fn how() -> String {

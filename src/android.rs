@@ -38,6 +38,9 @@ pub fn known_apps(paths: &Paths) -> Result<Vec<App>> {
     }
 }
 
+/// The list of games that is being made while something else goes on (refresh_apps_meanwhile).
+static LISTING: std::sync::Mutex<Option<std::thread::JoinHandle<Result<Vec<App>>>>> = std::sync::Mutex::new(None);
+
 pub struct Android {
     pub state: State,
     exe: PathBuf,
@@ -304,6 +307,20 @@ impl Android {
         Ok(v)
     }
 
+    /// The same as refresh_apps, begun now and not waited for: it starts a Java program in Android, which takes a quarter
+    /// of a second, and a game that was just installed can be got ready for its start in that time. `listed` waits for it.
+    pub fn refresh_apps_meanwhile(&self) {
+        let _ = Self::listed();
+        let a = Android::of(&self.paths, &self.state);
+        *LISTING.lock().unwrap() = Some(std::thread::spawn(move || a.refresh_apps()));
+    }
+
+    /// Waits for the list that is being made meanwhile, if one is: what apps.json has afterwards is of now.
+    pub fn listed() -> Option<Result<Vec<App>>> {
+        let job = LISTING.lock().unwrap().take()?;
+        Some(job.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the list of games was not made"))))
+    }
+
     /// Asks Android for the installed games with their names and icons, and keeps the answer
     /// for `apps`.
     pub fn refresh_apps(&self) -> Result<Vec<App>> {
@@ -403,6 +420,8 @@ impl Android {
     /// the one the last game had, which Android keeps.
     fn offer_sizes(&self, package: &str) -> Result<()> {
         let of = |apps: &[App]| apps.iter().find(|a| a.package == package).and_then(|a| a.resize.clone());
+        // (one that did not work is made again below)
+        let _ = Self::listed();
         let mut can = known_apps(&self.paths).ok().and_then(|a| of(&a));
         let written = |p: PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         if can.is_none() || written(self.paths.apps()) < written(self.paths.rootfs().join("system.stamp")) {
