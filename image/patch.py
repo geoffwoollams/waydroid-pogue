@@ -17,12 +17,20 @@ init: every change of a persist.* setting waits for the disk twice, and all othe
   only a power cut at that moment could lose the latest settings.
 init.rc: leaves out start-up self-tests of the encryption library, and vold's checkpoint checks (for
   undoing a failed system update, which never happens here).
+MediaProvider.apk: after every start the shared storage (/sdcard) comes a whole second late. Before Android mounts it,
+  MediaProvider looks whether its FUSE daemon runs, which it never does yet at the first look, and sleeps a second before
+  the next of five. Now it looks again after 15, 62, 250, 1000 and 4000 ms: as patient in all. Installing a game waits
+  for that storage, so the first install after a start took a second longer. (The APK's signature no longer fits its
+  contents, which Android doesn't look at for what is in its own image.)
 Generic.kcm, Virtual.kcm: a controller's middle button would go to the home screen, and so end the game, in every game
   that has no use for it. Now it does nothing there.
 """
+import hashlib
 import re
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 NOP5 = b"\x0f\x1f\x44\0\0"
@@ -205,22 +213,70 @@ def init_rc(data, path):
     return {m.start(): b"#" * len(m[0]) for m in lines}
 
 
+def media_provider(data, path):
+    """Log.i(TAG, "Waiting 1000ms for FUSE start. Count " + n); sleep(1000)  ->  sleep(4000 >> (2 * n))"""
+    # classes.dex is stored as it is: it is changed in place, and its sums with it
+    local = [m.start() for m in re.finditer(rb"PK\x03\x04", data) if data[m.start() + 30:m.start() + 41] == b"classes.dex"
+             and struct.unpack_from("<H", data, m.start() + 26)[0] == 11]
+    if len(local) != 1:
+        sys.exit(f"{path}: classes.dex was found {len(local)} times, not once")
+    local = local[0]
+    method, crc, size, _, name, extra = struct.unpack_from("<HxxxxIIIHH", data, local + 8)
+    start = local + 30 + name + extra
+    dex = bytearray(data[start:start + size])
+    if method != 0 or zlib.crc32(dex) != crc:
+        sys.exit(f"{path}: classes.dex is compressed or damaged")
+    count, table = struct.unpack_from("<II", dex, 0x38)
+
+    def text(i):
+        at = struct.unpack_from("<I", dex, table + 4 * i)[0]
+        while dex[at] & 0x80:
+            at += 1
+        return bytes(dex[at + 1:dex.index(b"\0", at + 1)])
+    message = [i for i in range(count) if text(i) == b"Waiting 1000ms for FUSE start. Count "]
+    if len(message) != 1 or message[0] > 0xFFFF:
+        sys.exit(f"{path}: the message of the wait was found {len(message)} times, not once; has MediaProvider changed?")
+    # const-string v0, TAG; new-instance v2, StringBuilder; <init>; const-string v3, the message; append; append(I) v2, v1;
+    # toString; move-result-object v2; Log.i(v0, v2); const-wide/16 v2, #1000 (or what it is changed to); sleep(v2, v3)
+    m = once(rb"(\x1a\x00..\x22\x02..\x70\x10..\x02\x00\x1a\x03" + re.escape(struct.pack("<H", message[0])) +
+             rb"\x6e\x20..\x32\x00\x6e\x20..\x12\x00\x6e\x10..\x02\x00\x0c\x02\x71\x20..\x20\x00\x16\x02\xe8\x03|"
+             rb"\0{32}\x16\x02\xa0\x0f\xe0\x04\x01\x01\xa4\x02\x02\x04)\x71\x20..\x32\x00", bytes(dex), path)
+    # const-wide/16 v2, #4000; shl-int/lit8 v4, v1, #1; shr-long v2, v2, v4
+    new = b"\x16\x02\xa0\x0f\xe0\x04\x01\x01\xa4\x02\x02\x04"
+    if m[1].endswith(new):
+        return {}
+    dex[m.start(1):m.end(1)] = new.rjust(len(m[1]), b"\0")
+    dex[12:32] = hashlib.sha1(dex[32:]).digest()
+    struct.pack_into("<I", dex, 8, zlib.adler32(dex[12:]))
+    # the sum of the file, in front of it and in the list at the APK's end
+    listed = [m.start() for m in re.finditer(rb"PK\x01\x02", data) if struct.unpack_from("<I", data, m.start() + 42)[0] == local
+              and struct.unpack_from("<I", data, m.start() + 16)[0] == crc]
+    if len(listed) != 1:
+        sys.exit(f"{path}: classes.dex is listed {len(listed)} times, not once")
+    new_crc = struct.pack("<I", zlib.crc32(dex))
+    return {start: bytes(dex), local + 14: new_crc, listed[0] + 16: new_crc}
+
+
 def controller_keys(data, path):
     m = once(rb"(?m)^key BUTTON_MODE \{\n +base: +(fallback HOME|none {9})\n\}", data, path)
     return {m.start(1): b"none".ljust(13)}
 
 
+root = Path(sys.argv[1])
 vndk = "system/apex/com.android.vndk.current"
 FILES = {f"{d}/libhidlbase.so": hidl for d in ("system/lib", "system/lib64", f"{vndk}/lib", f"{vndk}/lib64")}
 FILES |= {"system/lib64/libbinder.so": binder, "system/bin/init": init,
           "system/etc/init/hw/init.rc": init_rc,
           "system/usr/keychars/Generic.kcm": controller_keys, "system/usr/keychars/Virtual.kcm": controller_keys}
+media = root / "system/apex/com.android.mediaprovider/priv-app"
+FILES |= {str(f.relative_to(root)): media_provider for f in media.glob("*/MediaProvider.apk")}
+if not any(fix is media_provider for fix in FILES.values()):
+    sys.exit(f"{media}: no MediaProvider.apk; has Waydroid moved it?")
 
-root = Path(sys.argv[1])
 for name, fix in FILES.items():
     path = root / name
     data = path.read_bytes()
-    if path.suffix not in (".rc", ".kcm") and data[:4] != b"\x7fELF":
+    if path.suffix not in (".rc", ".kcm", ".apk") and data[:4] != b"\x7fELF":
         sys.exit(f"{path}: not a program")
     changes = {at: new for at, new in fix(data, path).items() if data[at:at + len(new)] != new}
     with open(path, "r+b") as f:
