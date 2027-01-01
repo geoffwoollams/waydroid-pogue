@@ -684,7 +684,14 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
         let a = start(session, paths, Some(Wanted { network, asked: asked.is_some() }), show, given.as_deref())?;
         access::asked(paths, Some(pkg), asked.is_some())?;
         access::apply(paths)?;
-        access::guard(&a, paths, &[pkg])?;
+        // (beside the guard, which takes as long: both are done before the game is started)
+        let beside = android::Android::of(paths, &a.state);
+        let package = pkg.to_owned();
+        let prepared = std::thread::spawn(move || beside.prepare(&package));
+        let guarded = access::guard(&a, paths, &[pkg]);
+        let component = prepared.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the game's start was not prepared")));
+        guarded?;
+        let component = component?;
         show.note(paths);
         controllers::note(paths, given.as_deref())?;
         cable::take_away(paths);
@@ -698,7 +705,7 @@ fn launch(session: &Session, paths: &Paths, pkg: &str, asked: Option<Network>, s
             }
         }
         ending::listen();
-        let since = a.launch(pkg)?;
+        let since = a.launch(pkg, &component)?;
         window::done();
         container::log::info(&format!("{pkg} launched {} ms after the request", t0.elapsed().as_millis()));
         let r = a.wait_game_end(pkg, since);

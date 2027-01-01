@@ -367,11 +367,17 @@ impl Android {
         component.with_context(|| format!("{package} has nothing to launch (is it installed?)"))
     }
 
-    /// Starts the app and makes sure it is in front. Returns when it was last asked to start
-    /// (uptime_ms), for wait_game_end.
-    pub fn launch(&self, package: &str) -> Result<u64> {
+    /// What a game's start needs that can be done beside other things: which of its activities starts it (the answer),
+    /// and the display's size.
+    pub fn prepare(&self, package: &str) -> Result<String> {
         let component = self.launch_activity(package)?;
         self.offer_sizes(package)?;
+        Ok(component)
+    }
+
+    /// Starts the app and makes sure it is in front. Returns when it was last asked to start
+    /// (uptime_ms), for wait_game_end. After `prepare`, which says what to start.
+    pub fn launch(&self, package: &str, component: &str) -> Result<u64> {
         // Home already behind something (the game, left running): nothing to wait for.
         let home_behind = matches!(self.home_events().last(), Some(('P', _)));
         let mut since = Self::uptime_ms();
@@ -381,7 +387,7 @@ impl Android {
             // The display driver opens a window only for the apps named here (Waydroid's
             // "single window" mode: the app fills one window; nothing else is ever shown).
             self.run(&["setprop", "waydroid.active_apps", package])?;
-            let out = self.run(&["cmd", "activity", "start-activity", "-n", &component])?;
+            let out = self.run(&["cmd", "activity", "start-activity", "-n", component])?;
             if out.contains("Error") {
                 bail!("{}", out.trim());
             }
