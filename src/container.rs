@@ -121,6 +121,8 @@ struct ChildArgs {
     icu: Option<PathBuf>,
     /// Android's side of MIDI keyboards (midi.rs), laid over the system image.
     midi: Option<PathBuf>,
+    /// Whether Android's start-up scripts are changed (rc.rs). WAYDROID_POGUE_RC=0 runs them as they are, for comparing.
+    quick: bool,
     props: PathBuf,
     data: PathBuf,
     /// The graphics card's: where they are in Android's /dev too.
@@ -361,6 +363,7 @@ pub fn start(session: &Session, paths: &Paths, network: Network, show: Show) -> 
         driver,
         icu,
         midi,
+        quick: std::env::var("WAYDROID_POGUE_RC").as_deref() != Ok("0"),
         props: props_path,
         data,
         gpu_devices: gpu.map(|g| [vec![g.render_node], g.devices].concat()).unwrap_or_default(),
@@ -868,6 +871,17 @@ fn child(a: &ChildArgs, log: std::fs::File) -> Result<std::convert::Infallible> 
     };
     let (driver, icu, midi) = (own(&a.driver, "driver")?, own(&a.icu, "icu")?, own(&a.midi, "midi")?);
     let own_roots: Vec<_> = driver.iter().chain(&icu).chain(&midi).map(|d| d.join("root")).collect();
+    if a.quick {
+        // (the one Android would read: an add-on's, if it has one)
+        for name in crate::rc::FILES {
+            let theirs = own_roots.iter().chain(&a.addons).chain([&lower]).map(|d| d.join(name)).find(|f| f.exists());
+            if let Some(new) = theirs.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|text| crate::rc::quicker(&text)) {
+                let file = over.join(name);
+                std::fs::create_dir_all(file.parent().unwrap())?;
+                std::fs::write(file, new)?;
+            }
+        }
+    }
     let dirs: Vec<_> = [&over].into_iter().chain(&own_roots).chain(&a.addons).chain([&lower]).map(|p| p.to_string_lossy()).collect();
     sys::mount(Some("overlay"), &root, Some("overlay"), libc::MS_RDONLY, Some(&format!("lowerdir={}", dirs.join(":"))))?;
 

@@ -32,6 +32,7 @@ mod packages;
 mod paths;
 mod program;
 mod props;
+mod rc;
 mod report;
 mod sandbox;
 mod setup;
