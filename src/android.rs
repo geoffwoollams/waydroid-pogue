@@ -587,7 +587,9 @@ impl Android {
     fn crash(&self, package: &str) -> Option<String> {
         // (a native crash is written down a moment after the process is gone)
         for _ in 0..5 {
-            if crashed(&self.sh("logcat -d -b crash").unwrap_or_default(), package) {
+            let log = self.sh("logcat -d -b crash").unwrap_or_default();
+            if crashed(&log, package) {
+                self.tell_crash(&log, package);
                 // Many games' ads need WebView, and not all of them check that it is there.
                 let no_webview = !self.sh("logcat -d | grep -m1 MissingWebViewPackageException").unwrap_or_default().is_empty();
                 return Some(if no_webview { "the game crashed: it needs WebView" } else { "the game crashed" }.into());
@@ -595,6 +597,26 @@ impl Android {
             std::thread::sleep(Duration::from_millis(100));
         }
         None
+    }
+
+    /// For whoever looks into a crash: what Android wrote down about it, and the last of its log, on stderr (where
+    /// Pogue keeps the run's log). Android has to be still running. One that doesn't answer is not waited for long.
+    fn tell_crash(&self, crashes: &str, package: &str) {
+        let end = Instant::now() + Duration::from_secs(5);
+        let fetch = |argv: &[&str]| self.run_unless(argv, &mut || Instant::now() > end).unwrap_or_default();
+        let (entry, pid) = crash_entry(crashes, package);
+        let mut out = from_logcat(&format!("--- the crash of {package} ---"));
+        entry.iter().take(CRASH_LINES).for_each(|l| out += &from_logcat(l));
+        let mut log = pid.map(|pid| fetch(&["logcat", "-d", &format!("--pid={pid}")])).unwrap_or_default();
+        let mut whose = "the game's process";
+        if !log.lines().any(|l| !l.starts_with("---------")) {
+            log = fetch(&["logcat", "-d", "-t", &LOG_LINES.to_string()]);
+            whose = "all of Android";
+        }
+        out += &from_logcat(&format!("--- the end of the log, of {whose} ---"));
+        let lines: Vec<_> = log.lines().collect();
+        lines[lines.len().saturating_sub(LOG_LINES)..].iter().for_each(|l| out += &from_logcat(l));
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), out.as_bytes());
     }
 
     /// Host PIDs of the package's processes inside this Android.
@@ -717,10 +739,39 @@ fn log_check_encrypted<R: Read + Seek>(zip: &mut zip::ZipArchive<R>) -> Result<(
 
 /// Whether Android's crash log has a crash of the game itself (not of a helper process of its).
 fn crashed(log: &str, package: &str) -> bool {
-    log.lines().any(|l| {
-        l.split_once(" Process: ").is_some_and(|(_, p)| p.split(',').next() == Some(package))
-            || l.split_once("Cmdline: ").is_some_and(|(_, c)| c.trim() == package)
-    })
+    log.lines().any(|l| names_crash(l, package))
+}
+
+fn names_crash(line: &str, package: &str) -> bool {
+    line.split_once(" Process: ").is_some_and(|(_, p)| p.split(',').next() == Some(package))
+        || line.split_once("Cmdline: ").is_some_and(|(_, c)| c.trim() == package)
+}
+
+/// How much of a crash, and of the log before it, goes into the run's log.
+const CRASH_LINES: usize = 400;
+const LOG_LINES: usize = 300;
+
+/// The lines of the game's last crash in Android's crash log, and the number its process had there.
+fn crash_entry<'a>(log: &'a str, package: &str) -> (Vec<&'a str>, Option<u32>) {
+    // (date, time, process, thread, ...)
+    let by = |l: &str| l.split_whitespace().nth(2)?.parse::<u32>().ok();
+    let number = |l: &str, after: &str| l.split_once(after)?.1.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok();
+    let lines: Vec<&str> = log.lines().collect();
+    let Some(at) = lines.iter().rposition(|l| names_crash(l, package)) else { return (vec![], None) };
+    let writer = by(lines[at]);
+    // A Java crash is written by the game itself, and says its number; a native one is written by another
+    // process, which says the game's right after it names the game.
+    let game = number(lines[at], ", PID: ")
+        .or_else(|| lines[at..].iter().filter(|l| by(l) == writer).find_map(|l| number(l, " pid: ")))
+        .or(writer);
+    let entry = lines.into_iter().filter(|l| by(l).is_some_and(|p| Some(p) == writer || Some(p) == game)).collect();
+    (entry, game)
+}
+
+/// A line of Android's, marked so that it can't be taken for one of ours.
+fn from_logcat(line: &str) -> String {
+    let line: String = line.chars().take(1000).map(|c| if c.is_control() && c != '\t' { ' ' } else { c }).collect();
+    format!("logcat: {line}\n")
 }
 
 pub fn check_package_name(p: &str) -> Result<()> {
@@ -907,5 +958,31 @@ mod tests {
         assert!(crashed(java, "org.a.game") && crashed(native, "org.a.game"));
         assert!(!crashed(java, "org.a") && !crashed(native, "org.a.game2") && !crashed("", "org.a.game"));
         assert!(!crashed(&java.replace("game,", "game:ads,"), "org.a.game"));
+    }
+
+    #[test]
+    fn a_crash_is_told_with_its_own_lines() {
+        let java = "--------- beginning of crash\n\
+            12-22 08:00:00.000   500   501 E AndroidRuntime: Process: org.a.other, PID: 500\n\
+            12-22 08:54:42.935   756  1960 E AndroidRuntime: FATAL EXCEPTION: main\n\
+            12-22 08:54:42.935   756  1960 E AndroidRuntime: Process: org.a.game, PID: 756\n\
+            12-22 08:54:42.936   756  1960 E AndroidRuntime: \tat org.a.Main.run(Main.java:1)\n";
+        let (lines, pid) = crash_entry(java, "org.a.game");
+        assert_eq!((lines.len(), pid), (3, Some(756)));
+        let native = "12-22 08:54:53.300   640   700 F libc    : Fatal signal 11 (SIGSEGV) in tid 700\n\
+            12-22 08:54:53.314   719   890 F DEBUG   : Cmdline: org.a.game\n\
+            12-22 08:54:53.314   719   890 F DEBUG   : pid: 640, tid: 700, name: main  >>> org.a.game <<<\n\
+            12-22 08:54:53.315   719   890 F DEBUG   :       #00 pc 0001 libgame.so\n\
+            12-22 08:54:54.000   800   800 F libc    : another's\n";
+        let (lines, pid) = crash_entry(native, "org.a.game");
+        assert_eq!((lines.len(), pid), (4, Some(640)));
+        assert_eq!(crash_entry(native, "org.a"), (vec![], None));
+    }
+
+    #[test]
+    fn a_line_of_androids_is_marked_and_cut() {
+        assert_eq!(from_logcat("waydroid-pogue: the game crashed\r"), "logcat: waydroid-pogue: the game crashed \n");
+        assert_eq!(from_logcat("a\tb\u{1b}[0m"), "logcat: a\tb [0m\n");
+        assert_eq!(from_logcat(&"x".repeat(5000)).len(), "logcat: \n".len() + 1000);
     }
 }
