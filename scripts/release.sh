@@ -32,6 +32,7 @@ pack passt "passt-$passt-source.tar.xz" "$work" # (with our changes)
 make -C "$work/passt" static VERSION="$passt-pogue" >/dev/null
 
 "$repo/scripts/sources.sh" "$out"
+[ -n "${NO_UNSTRIPPED:-}" ] || export UNSTRIPPED_ANDROID="$work/unstripped-android"
 "$repo/image/nvidia/build.sh" "$system" "$vendor" "$work" "$work/nvidia-build"
 "$repo/image/sound/build.sh" "$vendor" "$work/sound" "$work/nvidia-build/prolapse/build/android-work/ndk/android-ndk-r29"
 rm -rf "$work/nvidia-build"
@@ -67,9 +68,18 @@ rm -f "$out"/waydroid-pogue-*.tar.xz "$out"/waydroid-pogue "$out"/waydroid-pogue
 list
 mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 
+# cargo strips as it links: built once with the symbols first, to keep, which the released build then writes over
+program="$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue"
+if [ -z "${NO_UNSTRIPPED:-}" ]; then
+  (cd "$repo" && CARGO_PROFILE_RELEASE_STRIP=false cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
+  cp "$program" "$work/waydroid-pogue-symbols"
+fi
 # (without this computer's folder names in it)
 (cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
 [ -z "$arm_vendor" ] || "$repo/scripts/build-arm64.sh" "$work/arm64"
+# for resolving crash reports later: the runtime, pasta, and the libraries of Android's side of NVIDIA's driver
+"$repo/scripts/keep-unstripped.sh" "$tag" "$work/waydroid-pogue-symbols=waydroid-pogue=$program" "$work/passt/passt=pasta" \
+  ${UNSTRIPPED_ANDROID:+"$UNSTRIPPED_ANDROID=android"}
 
 bundle() { # ARCHITECTURE RUNTIME PASTA ONE-FILE
   local d="$work/runtime-$1"

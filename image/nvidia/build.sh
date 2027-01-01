@@ -43,6 +43,9 @@ for abi in lib64:android:x86_64-linux-android:out lib:android32:i686-linux-andro
 done
 install -Dm755 "$work/hwcomposer/out/hwcomposer.waydroid.stripped.so" "$d/vendor/lib64/hw/hwcomposer.waydroid.so"
 strip=$b/build/android-work/ndk/android-ndk-r29/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip
+# (as they are now, for release.sh to keep)
+[ -z "${UNSTRIPPED_ANDROID:-}" ] || { mkdir -p "$UNSTRIPPED_ANDROID" && cp -a "$d/." "$UNSTRIPPED_ANDROID/" &&
+    cp "$work/hwcomposer/out/hwcomposer.waydroid.so" "$UNSTRIPPED_ANDROID/vendor/lib64/hw/"; }   # (that one is stripped already in $d)
 find "$d" -name '*.so*' -exec "$strip" --strip-unneeded {} +
 # the versions of NVIDIA's driver it knows, by their first part
 sed -n '/MAJOR_BRANCHES/,/^\];/s/^(\([0-9]*\),.*/\1/p' "$repo/upstream/nvidia/prolapse/rm/src/compat_data.rs" > "$d/drivers"
