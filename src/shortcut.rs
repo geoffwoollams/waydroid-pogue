@@ -167,7 +167,7 @@ fn entry(app: &App, command: &[String]) -> String {
     let icon = app.icon.as_ref().and_then(|i| i.to_str()).map(|i| format!("Icon={}\n", value(i))).unwrap_or_default();
     let exec: Vec<_> = command.iter().map(|a| argument(a)).collect();
     format!(
-        "[Desktop Entry]\nType=Application\nName={}\nExec={}\n{icon}Terminal=false\nCategories=Game;\nStartupWMClass={}\n{OURS}\n",
+        "[Desktop Entry]\nType=Application\nName={}\nExec={}\n{icon}Terminal=false\nCategories=Game;\nStartupWMClass=waydroid.{}\n{OURS}\n",
         value(&app.label),
         value(&exec.join(" ")),
         app.package
