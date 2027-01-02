@@ -68,14 +68,13 @@ rm -f "$out"/waydroid-pogue-*.tar.xz "$out"/waydroid-pogue "$out"/waydroid-pogue
 list
 mv "$work/downloads_waydroid.txt" "$repo/downloads_waydroid.txt"
 
-# cargo strips as it links: built once with the symbols first, to keep, which the released build then writes over
+# Built once, with its symbols, and then stripped: cargo's own stripping makes slightly other code, which the symbols wouldn't fit
 program="$repo/target/x86_64-unknown-linux-gnu/release/waydroid-pogue"
-if [ -z "${NO_UNSTRIPPED:-}" ]; then
-  (cd "$repo" && CARGO_PROFILE_RELEASE_STRIP=false cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
-  cp "$program" "$work/waydroid-pogue-symbols"
-fi
 # (without this computer's folder names in it)
-(cd "$repo" && cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
+(cd "$repo" && CARGO_PROFILE_RELEASE_STRIP=false cargo --offline --config "target.x86_64-unknown-linux-gnu.rustflags=[\"--remap-path-prefix=$HOME=/build\"]" build --release --quiet)
+cp "$program" "$work/waydroid-pogue-symbols"
+rm "$program" # (cargo has a second link to that file)
+strip -o "$program" "$work/waydroid-pogue-symbols"
 [ -z "$arm_vendor" ] || "$repo/scripts/build-arm64.sh" "$work/arm64"
 # for resolving crash reports later: the runtime, pasta, and the libraries of Android's side of NVIDIA's driver
 "$repo/scripts/keep-unstripped.sh" "$tag" "$work/waydroid-pogue-symbols=waydroid-pogue=$program" "$work/passt/passt=pasta" \
