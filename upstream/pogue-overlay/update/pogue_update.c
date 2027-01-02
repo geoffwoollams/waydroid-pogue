@@ -824,6 +824,7 @@ static bool find_step(const char *list, const char *stem, const char *own, Step 
 /* Pogue's signed list says which files are releases: what GitHub has is only taken when it is the file named there. It is the text
  * that Pogue goes by too: a first line, lines with signatures, an empty line, and what is signed. */
 #define SIGNED "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/signed.txt"
+#define SIGNED_SECOND "https://raw.githubusercontent.com/geoffwoollams/pogue/main/backup/signed.txt"    /* the second copy */
 #define SIGNED_FIRST "pogue-signed-list 1\n"
 #define SIGNED_AS "pogue signed list 1\n"
 #define SIGNED_BYTES (16L << 20)
@@ -883,6 +884,26 @@ static char *read_signed(const char *file)
     free(signed_), free(said);
     if (!good) free(text), text = NULL;
     return text;
+}
+
+/* The signed list from the first of the two places that gives one, by way of the file `to`: to be freed. Null if neither does, and why
+ * is said then. The second place is asked when the first can't be reached, answers with an error or sends what no key signed. */
+static char *get_signed(const Work *w, const char *to)
+{
+    char why[WHY] = "", *signed_ = NULL;
+    Work first = *w;
+    first.quiet = why;  /* (there is another way: it is given up early, and said only if that fails too) */
+    bool came = false, got = false;
+    for (int i = 0; !signed_ && !told_to_stop && i < 2; i++) {
+        got = fetch(i ? w : &first, i ? SIGNED_SECOND : SIGNED, to, SIGNED_BYTES, false, NULL, NULL);
+        if (got) came = true, signed_ = read_signed(to);
+        unlink(to);
+    }
+    if (!signed_ && !told_to_stop) {
+        if (!got && why[0]) say(w, "%s", why);
+        if (came) say(w, "Pogue's signed list can't be read, so nothing was changed: try again later");
+    }
+    return signed_;
 }
 
 /* Where the line of a list begins that this is in: in the signed text a line ends with \n, written as those two characters. */
@@ -1046,10 +1067,8 @@ static bool get(const Work *w, const PogueUpdate *u, const char *program, const 
     char url[URL], file[256], list[PATH_MAX], archive[PATH_MAX], new[PATH_MAX], sum[65], said[256];
     if (!put(list, sizeof list, "%s/signed", w->beside) || !put(archive, sizeof archive, "%s/archive", w->beside) || !put(new, sizeof new, "%s/new", w->beside)) return false;
     put(file, sizeof file, "%s-" ARCH ".tar.xz", u->name);
-    if (!fetch(w, SIGNED, list, SIGNED_BYTES, false, NULL, NULL)) return false;
-    char *signed_ = read_signed(list);
-    unlink(list);
-    if (!signed_) return FAIL(w, "Pogue's signed list can't be read, so nothing was changed: try again later");
+    char *signed_ = get_signed(w, list);
+    if (!signed_) return false;
     bool named = signed_sum(signed_, u, tag, file, sum), changed = named && get_changes(w, u, tag, file, signed_, sum);
     free(signed_);
     if (!named) return FAIL(w, "%s is out, but Pogue's signed list doesn't name its %s yet, so nothing was changed: try again later", tag, file);

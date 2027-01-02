@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(pogue-overlay VERSION 0.1.0 LANGUAGES C)
+project(pogue-overlay VERSION 0.2.0 LANGUAGES C)
 
 # A host needs only the core and, with SDL3, the helper:
 #   add_subdirectory(pogue-overlay)

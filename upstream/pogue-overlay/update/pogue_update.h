@@ -7,8 +7,9 @@
  * The release is that of github.com/geoffwoollams/NAME: its NAME-x86_64.tar.xz (or -aarch64). A release is called by a number
  * that only grows, after the last "-pogue" of its name: xbox-pogue3, 12.0-rc3-pogue21.
  *
- * Only a file that Pogue's signed list names is taken (signed.txt of github.com/geoffwoollams/pogue-data, signed with Ed25519):
- * its checksum is that of the release's line in a list of downloads there, or of the file of that name and version. A release
+ * Only a file that Pogue's signed list names is taken (signed.txt of github.com/geoffwoollams/pogue-data, signed with Ed25519;
+ * when that gives none, its second copy, in backup/ of github.com/geoffwoollams/pogue): its checksum is that of the release's
+ * line in a list of downloads there, or of the file of that name and version. A release
  * that the list doesn't name yet is left alone, and so is everything when the list isn't signed by one of Pogue's keys.
  *
  * It is unpacked and tried beside the program's folder, and the two folders change places in one step, so that the old one or

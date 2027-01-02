@@ -21,6 +21,7 @@ FILE = f"try-pogue-{ARCH}.tar.xz"
 REPO = "/geoffwoollams/try-pogue/releases"
 LIST = "SHA256SUMS"
 SIGNED = "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/signed.txt"
+SECOND = "https://raw.githubusercontent.com/geoffwoollams/pogue/main/backup/signed.txt"    # (nothing there, unless a check puts it)
 FILES = "https://release-assets.githubusercontent.com/"
 run = lambda *a, **k: subprocess.run([str(x) for x in a], check=True, **k)
 
@@ -283,6 +284,33 @@ def only_what_is_signed():
         lists(text, files); says(update(place(folder=f"named {i}")), 0, "is now try-pogue3")
 
 @check
+def the_second_place():
+    data = archive("try-pogue3")
+    def lists(first=None, second=None, late=0):
+        """The release, with these answers where the signed list is asked for. None: the good list first, nothing second."""
+        release("try-pogue3", data)
+        good = signed_now()
+        answers[SIGNED] = first or good
+        if second == "good": answers[SECOND] = good
+        elif second: answers[SECOND] = second
+        if late: waits[SIGNED] = late
+    # the first answers: the second isn't asked
+    lists(second="good"); folder = place(folder="first"); says(update(folder), 0, "is now try-pogue3")
+    is_("asked", [a for a in asked if "signed.txt" in a], [SIGNED])
+    # it is gone, sends rubbish, somebody else's list or somewhere else, or doesn't answer
+    bad = [(404, {}, b""), (451, {}, b""), (500, {}, b""), (200, {}, b"<html>"), (200, {}, sign(body({}), key=OTHER_KEY)), leads("https://example.com/x")]
+    for i, first in enumerate(bad):
+        lists(first, "good"); folder = place(folder=f"second {i}"); r = update(folder); says(r, 0, "is now try-pogue3")
+        is_("nothing is said of the first", r.stderr.count("GitHub"), 0)
+        is_("asked", [a for a in asked if "signed.txt" in a], [SIGNED, SECOND]); clean(folder)
+    lists(second="good", late=30); folder = place(folder="late"); says(update(folder), 0, "is now try-pogue3")
+    # neither gives one
+    folder = place(folder="neither")
+    lists((404, {}, b""), (404, {}, b"")); stays(folder, f"GitHub doesn't have it: {SIGNED}")
+    lists((451, {}, b""), (200, {}, b"<html>")); stays(folder, "Pogue's signed list can't be read, so nothing was changed")
+    lists((200, {}, b"<html>"), (404, {}, b"")); stays(folder, "Pogue's signed list can't be read, so nothing was changed")
+
+@check
 def answers_from_github():
     folder = place(); base = f"https://github.com{REPO}"
     for status, text in (404, "doesn't have it"), (429, "too many questions"), (403, "too many questions"), (410, "can't give it now (410)"), (200, "can't give it now (200)"):
@@ -303,7 +331,7 @@ def leading_elsewhere():
         for at in f"{base}/latest", SIGNED, f"{base}/download/try-pogue3/{FILE}":
             release("try-pogue3", data); answers["https://example.com/x"] = 200, {}, signed_now()[2] if at == SIGNED else data; answers[at] = leads(to)
             asked.clear(); stays(folder, "leads somewhere else")
-            is_("nobody else is asked", [a for a in asked if "github.com/geoff" not in a and "release-assets.githubusercontent.com" not in a and a != SIGNED], [])
+            is_("nobody else is asked", [a for a in asked if "github.com/geoff" not in a and "release-assets.githubusercontent.com" not in a and a not in (SIGNED, SECOND)], [])
 
 @check
 def too_large():
