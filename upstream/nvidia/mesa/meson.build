@@ -1344,6 +1344,7 @@ else
     '-Qunused-arguments',
     '-fno-common',
     '-Wno-unknown-pragmas',
+    '-fzero-init-padding-bits=unions',
     # Clang
     '-Wno-microsoft-enum-value',
     '-Wno-unused-function',
@@ -1365,6 +1366,7 @@ else
     # For now we disable this optimization.
     '-flifetime-dse=1',
     '-Wno-unknown-pragmas',
+    '-fzero-init-padding-bits=unions',
     # Clang
     '-Wno-microsoft-enum-value',
   ]
@@ -1639,6 +1641,8 @@ foreach f, prefix: functions_to_detect
   endif
 endforeach
 
+# Meson adds -fpermissive to GCC C++ checks, which would allow GNU qsort_r to
+# compile against a BSD prototype (not good)
 if cpp.links('''
     #define _GNU_SOURCE
     #include <stdlib.h>
@@ -1651,7 +1655,7 @@ if cpp.links('''
       qsort_r((void*)&arr[0], 1, 1, dcomp, t);
       return (0);
     }''',
-    args : pre_args,
+    args : pre_args + cpp.get_supported_arguments('-fno-permissive'),
     name : 'GNU qsort_r')
   pre_args += '-DHAVE_GNU_QSORT_R'
 elif cpp.links('''

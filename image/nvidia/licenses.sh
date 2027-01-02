@@ -19,7 +19,7 @@ done
 for f in "$from"/crates/rustc-hash-*/LICENSE*; do cp "$f" "$out/rustc-hash-${f##*/}.txt"; done
 cat > "$out/README.txt" << 'END'
 What is in the driver for NVIDIA's cards:
-- the Vulkan driver, NVK, from Mesa 26.2.5 (MIT and others): mesa/
+- the Vulkan driver, NVK, from Mesa 26.2.8 (MIT and others): mesa/
 - nvidia-prolapse (MIT), which lets NVK work on NVIDIA's own kernel driver: prolapse.txt
 - libdrm 2.4.134 (MIT): libdrm.txt
 - libelf 0.8.13 (LGPL-2.0-or-later), linked into the Vulkan driver: libelf.txt

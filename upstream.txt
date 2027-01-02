@@ -48,8 +48,8 @@ nvidia/prolapse https://github.com/Shiro836/nvidia-prolapse 4225eec515b5cc8da97c
     /video/tests/fuzz-regressions/
     /vendor/unicode-ident-*/tests/
     /vendor/zerocopy-*/AGENTS.md
-# mesa-26.2.5. Only what NVK needs is here.
-nvidia/mesa https://gitlab.freedesktop.org/mesa/mesa.git ddaf85e353442d9d7f192fdcf1823e652e3f2ee3
+# mesa-26.2.8. Only what NVK needs is here.
+nvidia/mesa https://gitlab.freedesktop.org/mesa/mesa.git 36cc09f44f7b267b27c399e039265c21bc98e691
     /docs/
     /.pick_status.json
     /src/amd/
