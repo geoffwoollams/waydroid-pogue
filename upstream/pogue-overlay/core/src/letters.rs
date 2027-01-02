@@ -102,6 +102,10 @@ impl Letters {
 
     fn wrap(fonts: &mut Fonts, paragraph: &str, across: f32, lines: &mut Vec<String>) {
         let tidy = |s: &str| s.trim().replace('\u{200b}', "");
+        // (no width to keep to: nothing to measure)
+        if across <= 0.0 || across.is_nan() {
+            return lines.push(tidy(paragraph));
+        }
         let mut start = 0;
         let mut fits = 0;
         let characters: Vec<(usize, char)> = paragraph.char_indices().collect();
@@ -154,6 +158,8 @@ mod tests {
             assert_eq!(prepared("en", text, 10.0).2, text);
         }
         assert_ne!(prepared("vi", "Thư mục", 0.0).2, "Thư mục");
+        // (a long line without a width to keep to isn't measured piece by piece)
+        assert_eq!(prepared("ja", &"保存".repeat(2000), 0.0).2, "\u{e000}");
     }
 
     #[test]

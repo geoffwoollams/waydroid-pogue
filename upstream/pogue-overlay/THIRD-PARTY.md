@@ -49,6 +49,9 @@ include them; the fonts themselves stay under it.
 **Zstandard** 1.5.7, its decoder only, in `update/zstddeclib.c`: Copyright (c) Meta Platforms, Inc. and affiliates. BSD-3-Clause OR GPL-2.0-only,
 used under BSD-3-Clause. Its functions have other names here. A runner that has its `update` command from here has it in it.
 
+**TweetNaCl** 20140427, in `update/tweetnacl.c` and `update/tweetnacl.h`: by Daniel J. Bernstein, Bernard van Gastel, Wesley Janssen, Tanja Lange,
+Peter Schwabe and Sjaak Smetsers. Public domain. A runner that has its `update` command from here has it in it.
+
 **SDL3** is not in it: the helper uses the host's. The demo has it built in (Zlib licence).
 
 ## The texts

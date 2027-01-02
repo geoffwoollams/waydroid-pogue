@@ -10,6 +10,8 @@ fn main() {
     println!("cargo::rerun-if-changed=pogue_update.c");
     println!("cargo::rerun-if-changed=pogue_update.h");
     println!("cargo::rerun-if-changed=zstddeclib.c");
+    println!("cargo::rerun-if-changed=tweetnacl.c");
+    println!("cargo::rerun-if-changed=tweetnacl.h");
     let (arch, same) = (target.split('-').next().unwrap(), target.split('-').next() == host.split('-').next());
     let compiler = var(&named).or_else(|| var("CC").filter(|_| same)).unwrap_or(if same { "cc".into() } else { format!("{arch}-linux-gnu-gcc") });
     let mut command = Command::new(&compiler);

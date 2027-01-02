@@ -33,6 +33,21 @@
 
 #include "zstddeclib.c"
 
+/* (it only makes keys with it, which nothing here does) */
+static void no_random_bytes(unsigned char *to, unsigned long long count);
+#define randombytes no_random_bytes
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpragmas"
+#pragma GCC diagnostic ignored "-Wunknown-warning-option"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunterminated-string-initialization"
+#include "tweetnacl.c"
+#pragma GCC diagnostic pop
+#undef randombytes
+#undef FOR
+#undef sv
+__attribute__((noreturn)) static void no_random_bytes(unsigned char *to, unsigned long long count) { (void)to, (void)count, abort(); }
+
 #if defined(__aarch64__)
 #define ARCH "aarch64"
 #else
@@ -349,18 +364,6 @@ static bool fetch(const Work *w, const char *from, const char *to, long largest,
     return FAIL(w, "GitHub's answers lead nowhere: try again later");
 }
 
-/* The checksum of `file` in a list as sha256sum writes it. */
-static bool checksum(const char *list, const char *file, char sum[65])
-{
-    char line[1024], name[512];
-    FILE *f = fopen(list, "re");
-    bool found = false;
-    while (f && !found && fgets(line, sizeof line, f))
-        found = sscanf(line, "%64[0-9a-f] %511[^\r\n]", sum, name) == 2 && strlen(sum) == 64 && !strcmp(name + strspn(name, " *"), file);
-    if (f) fclose(f);
-    return found;
-}
-
 /* Whether the file's checksum is that one. */
 static bool has_sum(const char *file, const char sum[65])
 {
@@ -396,17 +399,26 @@ static bool unpack(const Work *w, const char *archive, const char *new, const ch
     return true;
 }
 
-/* Whether a link in a folder `depth` below the release's leads out of that. */
-static bool leads_out(const char *link, int depth)
+/* Whether a link in the folder `from`, `depth` below the release's, leads out of that, or may: its way there is counted as it is
+ * written, which another link on that way would make wrong. Only its end may be one. */
+static bool leads_out(const char *from, const char *link, int depth)
 {
-    if (*link == '/') return true;
+    char at[PATH_MAX];
+    if (*link == '/' || !put(at, sizeof at, "%s", from)) return true;
     while (*link) {
-        size_t length = strcspn(link, "/");
-        if (length == 2 && !memcmp(link, "..", 2)) depth--;
-        else if (length && !(length == 1 && *link == '.')) depth++;
-        if (depth < 0) return true;
-        link += length;
-        link += strspn(link, "/");
+        size_t length = strcspn(link, "/"), here = strlen(at);
+        const char *rest = link + length + strspn(link + length, "/");
+        if (length == 2 && !memcmp(link, "..", 2)) {
+            if (--depth < 0) return true;
+            *strrchr(at, '/') = 0;
+        } else if (!(length == 1 && *link == '.')) {
+            struct stat s;
+            depth++;
+            if (here + 1 + length >= sizeof at) return true;
+            snprintf(at + here, sizeof at - here, "/%.*s", (int)length, link);
+            if (*rest && !lstat(at, &s) && S_ISLNK(s.st_mode)) return true;
+        }
+        link = rest;
     }
     return false;
 }
@@ -445,7 +457,8 @@ static bool is_plain(Walk *w, const char *inside, const struct stat *s, int dept
     ssize_t length = put(path, sizeof path, "%s/%s", w->top, inside) ? readlink(path, link, sizeof link - 1) : -1;
     if (length < 0) return false;
     link[length] = 0;
-    return !leads_out(link, depth);
+    *strrchr(path, '/') = 0;
+    return !leads_out(path, link, depth);
 }
 
 /* Of the folder that is there: from a release. Either the new one has it too, or it is of an older one: all that is in a release
@@ -806,39 +819,145 @@ static bool find_step(const char *list, const char *stem, const char *own, Step 
     return step->from[0];
 }
 
-/* The checksum of what is in the .xz with this one, by the list's line "#contents SUM SUM". False if there is none, or two that differ. */
+/* ---- the signed list */
+
+/* Pogue's signed list says which files are releases: what GitHub has is only taken when it is the file named there. It is the text
+ * that Pogue goes by too: a first line, lines with signatures, an empty line, and what is signed. */
+#define SIGNED "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/signed.txt"
+#define SIGNED_FIRST "pogue-signed-list 1\n"
+#define SIGNED_AS "pogue signed list 1\n"
+#define SIGNED_BYTES (16L << 20)
+static const char *const signers[] = {
+    "1f70c508d0e87ffb744df37ac8182f16de3388d2a42ab447326e86aeeb5f70cd",
+    "83b247bf334045e64d8156fb48e6a9b3a5422c9d952c3d7d0b44224804f5a69b",
+#ifdef POGUE_UPDATE_TEST_KEY
+    POGUE_UPDATE_TEST_KEY,      /* (only in what tests/update.py builds: everybody has that key) */
+#endif
+};
+
+static bool unhex(const char *text, unsigned char *to, size_t count)
+{
+    for (size_t i = 0; i < 2 * count; i++) {
+        const char *digit = text[i] ? strchr("0123456789abcdef", text[i]) : NULL;
+        if (!digit) return false;
+        to[i / 2] = (unsigned char)(to[i / 2] << 4 | (digit - "0123456789abcdef"));
+    }
+    return true;
+}
+
+/* What the signed list in this file says, if one of the keys signed it: to be freed. Null for anything else. */
+static char *read_signed(const char *file)
+{
+    struct stat s;
+    char *text = NULL, *signatures[8];
+    unsigned char *signed_ = NULL, *said = NULL, key[32];
+    size_t count = 0, first = strlen(SIGNED_FIRST), as = strlen(SIGNED_AS);
+    bool good = false;
+    int f = open(file, O_RDONLY | O_CLOEXEC);
+    if (f >= 0 && !fstat(f, &s) && s.st_size > 0 && s.st_size <= SIGNED_BYTES && (text = malloc((size_t)s.st_size + 1)) && read_at(f, text, s.st_size, 0)) {
+        text[s.st_size] = 0;
+        char *at = text + first;
+        bool whole = strlen(text) == (size_t)s.st_size && !strncmp(text, SIGNED_FIRST, first);
+        while (whole && !strncmp(at, "signature ", 10)) {
+            char *end = strchr(at, '\n');
+            if (!end) whole = false;
+            else if (end - at == 10 + 128 && count < sizeof signatures / sizeof *signatures) signatures[count++] = at + 10;
+            if (end) at = end + 1;
+        }
+        size_t length = whole && *at == '\n' ? strlen(++at) : 0;
+        /* (one of a later kind is for a later updater) */
+        if (length && !strncmp(at, "{\"format\":1,", 12) && (signed_ = malloc(64 + as + length)) && (said = malloc(64 + as + length))) {
+            memcpy(signed_ + 64, SIGNED_AS, as);
+            memcpy(signed_ + 64 + as, at, length);
+            for (size_t i = 0; !good && i < count; i++) {
+                if (!unhex(signatures[i], signed_, 64)) continue;
+                for (size_t k = 0; !good && k < sizeof signers / sizeof *signers; k++) {
+                    unsigned long long told;
+                    good = unhex(signers[k], key, 32) && !crypto_sign_open(said, &told, signed_, 64 + as + length, key);
+                }
+            }
+            if (good) memmove(text, at, length + 1);
+        }
+    }
+    if (f >= 0) close(f);
+    free(signed_), free(said);
+    if (!good) free(text), text = NULL;
+    return text;
+}
+
+/* Where the line of a list begins that this is in: in the signed text a line ends with \n, written as those two characters. */
+static const char *line_of(const char *list, const char *at)
+{
+    for (;;) {
+        while (at > list && at[-1] != '\\' && at[-1] != '"') at--;
+        if (at == list || at[-1] == '"') return at;
+        /* (other things are written with a \ too, and a \ itself with two) */
+        const char *first = at - 1;
+        while (first > list && first[-1] == '\\') first--;
+        if ((at - first) % 2 && *at == 'n') return at + 1;
+        at = first;
+    }
+}
+
+static bool ends_line(const char *at) { return *at == '"' || (at[0] == '\\' && at[1] == 'n'); }
+
+/* The checksum of this release's file as the signed list has it: in a line of a list of downloads (NAME TAG SUM POGUE ADDRESS...), or as
+ * one of its files. False: it doesn't name it. */
+static bool signed_sum(const char *list, const PogueUpdate *u, const char *tag, const char *file, char sum[65])
+{
+    char word[2 * TAG], url[URL], entry[256];
+    if (!put(word, sizeof word, " %s ", tag) || !put(url, sizeof url, " " OWNER "%s/releases/download/%s/%s", u->name, tag, file) ||
+        !put(entry, sizeof entry, "{\"name\":\"%s\",\"version\":\"%s\",\"arch\":\"" ARCH "\",\"sha256\":\"", u->name, tag)) return false;
+    size_t length = strlen(url);
+    const char *found = strstr(list, entry);
+    if (found && strspn(found += strlen(entry), "0123456789abcdef") == 64 && found[64] == '"') return memcpy(sum, found, 64), sum[64] = 0, true;
+    for (const char *at = list; (at = strstr(at, word)); at++) {
+        const char *line = line_of(list, at), *said = at + strlen(word), *end = at + strcspn(at, "\\\"");
+        if (!ends_line(end)) continue;
+        if (*line == '#' || memchr(line, ' ', (size_t)(at - line)) || strspn(said, "0123456789abcdef") != 64 || said[64] != ' ') continue;
+        for (const char *from = said + 64; (from = strstr(from, url)) && from < end; from++)
+            if (from + length == end || from[length] == ' ') return memcpy(sum, said, 64), sum[64] = 0, true;
+    }
+    return false;
+}
+
+/* The checksum of what is in the .xz with this one, by a line "#contents SUM SUM" of a list in the signed one, or by the signed one's own
+ * entry for the file. False if there is none, or two that differ. */
 static bool contents(const char *list, const char sum[65], char inside[65])
 {
-    char line[1024];
-    bool begins = true, same = true;
-    FILE *f = fopen(list, "re");
+    char word[128];
     inside[0] = 0;
-    while (f && same && fgets(line, sizeof line, f)) {
-        size_t length = strcspn(line, "\n");
-        bool whole = begins;
-        begins = line[length];
-        line[length] = 0;
-        if (!whole || length != 139 || strncmp(line, "#contents ", 10) || strncmp(line + 10, sum, 64) || line[74] != ' ' || strspn(line + 75, "0123456789abcdef") != 64) continue;
-        same = !inside[0] || !strcmp(inside, line + 75);
-        memcpy(inside, line + 75, 65);
+    put(word, sizeof word, "\"sha256\":\"%s\",\"size\":", sum);
+    for (const char *at = list; (at = strstr(at, word)); at++) {
+        const char *said = at + strlen(word);
+        said += strspn(said, "0123456789");
+        if (strncmp(said, ",\"contents\":\"", 13) || strspn(said += 13, "0123456789abcdef") != 64 || said[64] != '"') continue;
+        if (inside[0] && strncmp(inside, said, 64)) return false;
+        memcpy(inside, said, 64), inside[64] = 0;
     }
-    if (f) fclose(f);
-    return same && inside[0];
+    put(word, sizeof word, "#contents %s ", sum);
+    for (const char *at = list; (at = strstr(at, word)); at++) {
+        const char *said = at + strlen(word);
+        if (line_of(list, at) != at || strspn(said, "0123456789abcdef") != 64 || !ends_line(said + 64)) continue;
+        if (inside[0] && strncmp(inside, said, 64)) return false;
+        memcpy(inside, said, 64), inside[64] = 0;
+    }
+    return inside[0];
 }
 
 /* The steps from the release that is here to the newest, the last one first: how many, or 0. In `sum` is the checksum of the newest
  * one's archive, and then of that unpacked by xz. */
-static int find_steps(const Work *w, const PogueUpdate *u, const char *tag, const char *file, char sum[65], Step *steps)
+static int find_steps(const Work *w, const PogueUpdate *u, const char *tag, const char *signed_, char sum[65], Step *steps)
 {
     char url[URL], list[PATH_MAX], stem[256], same[65];
+    memcpy(same, sum, 65);
+    if (!contents(signed_, same, sum)) return 0;
     if (!is_tag(u->version) || !put(list, sizeof list, "%s/sums", w->beside)) return 0;
     put(stem, sizeof stem, "%s-" ARCH, u->name);
     for (int i = 0; i < STEPS; i++) {
         put(steps[i].to, TAG, "%s", i ? steps[i - 1].from : tag);
         put(url, sizeof url, OWNER "%s/releases/download/%s/" SUMS, u->name, steps[i].to);
-        /* (the newest one's is there, unless this runner's checksums have another name) */
-        if ((i || (u->sums && strcmp(u->sums, SUMS))) && !fetch(w, url, list, 65536, false, NULL, NULL)) return 0;
-        if (!i && (!checksum(list, file, same) || strcmp(same, sum) || !contents(list, same, sum))) return 0;
+        if (!fetch(w, url, list, 65536, false, NULL, NULL)) return 0;
         if (!find_step(list, stem, u->version, &steps[i])) return 0;
         if (!strcmp(steps[i].from, u->version)) return i + 1;
     }
@@ -847,7 +966,7 @@ static int find_steps(const Work *w, const PogueUpdate *u, const char *tag, cons
 
 /* The new release, made of the one that is here and what changed since, in `new`: far less to download. False if that can't be done,
  * for whatever reason: then nothing of it is left, and all of the release is to be downloaded. */
-static bool get_changes(const Work *loud, const PogueUpdate *u, const char *tag, const char *file, const char *sum)
+static bool get_changes(const Work *loud, const PogueUpdate *u, const char *tag, const char *file, const char *signed_, const char *sum)
 {
     char why[WHY] = "", url[URL], delta[PATH_MAX], archive[PATH_MAX], before[PATH_MAX], new[PATH_MAX], last[65], made[65];
     Work quiet = *loud, *w = &quiet;
@@ -858,7 +977,7 @@ static bool get_changes(const Work *loud, const PogueUpdate *u, const char *tag,
         !put(new, sizeof new, "%s/new", w->beside)) return false;
     memcpy(last, sum, 65);
     quiet.before = milliseconds() + PATIENCE * 1000;
-    int count = find_steps(w, u, tag, file, last, steps);
+    int count = find_steps(w, u, tag, signed_, last, steps);
     if (!count) {
         if (is_late(w) && !told_to_stop) say(loud, "GitHub doesn't say what changed since %s, so all of %s is downloaded", u->version, tag);
         return false;
@@ -910,7 +1029,7 @@ static bool begin(Work *w)
         }
         /* (the one before may have deleted it just now) */
         if (!fstat(w->lock, &locked) && !stat(path, &s) && s.st_dev == locked.st_dev && s.st_ino == locked.st_ino) {
-            static const char *const files[] = {"sums", "delta", "archive", "before"};
+            static const char *const files[] = {"sums", "signed", "delta", "archive", "before"};
             for (size_t f = 0; f < sizeof files / sizeof *files; f++)
                 if (put(path, sizeof path, "%s/%s", w->beside, files[f])) unlink(path);
             put(path, sizeof path, "%s/new", w->beside);
@@ -924,14 +1043,18 @@ static bool begin(Work *w)
 /* The release in `new`, checked, and seen to run here. Where it is goes into `top`. */
 static bool get(const Work *w, const PogueUpdate *u, const char *program, const char *tag, char *top)
 {
-    char url[URL], file[256], sums[PATH_MAX], archive[PATH_MAX], new[PATH_MAX], sum[65], said[256];
-    if (!put(sums, sizeof sums, "%s/sums", w->beside) || !put(archive, sizeof archive, "%s/archive", w->beside) || !put(new, sizeof new, "%s/new", w->beside)) return false;
+    char url[URL], file[256], list[PATH_MAX], archive[PATH_MAX], new[PATH_MAX], sum[65], said[256];
+    if (!put(list, sizeof list, "%s/signed", w->beside) || !put(archive, sizeof archive, "%s/archive", w->beside) || !put(new, sizeof new, "%s/new", w->beside)) return false;
     put(file, sizeof file, "%s-" ARCH ".tar.xz", u->name);
-    put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, u->sums ? u->sums : SUMS);
-    if (!fetch(w, url, sums, 65536, false, NULL, NULL)) return false;
-    if (!checksum(sums, file, sum)) return FAIL(w, "%s has no %s to download", tag, file);
+    if (!fetch(w, SIGNED, list, SIGNED_BYTES, false, NULL, NULL)) return false;
+    char *signed_ = read_signed(list);
+    unlink(list);
+    if (!signed_) return FAIL(w, "Pogue's signed list can't be read, so nothing was changed: try again later");
+    bool named = signed_sum(signed_, u, tag, file, sum), changed = named && get_changes(w, u, tag, file, signed_, sum);
+    free(signed_);
+    if (!named) return FAIL(w, "%s is out, but Pogue's signed list doesn't name its %s yet, so nothing was changed: try again later", tag, file);
 
-    if (!get_changes(w, u, tag, file, sum)) {
+    if (!changed) {
         if (told_to_stop) return false;
         say(w, "downloading %s", tag);
         put(url, sizeof url, OWNER "%s/releases/download/%s/%s", u->name, tag, file);
@@ -1005,6 +1128,17 @@ static bool replace(const Work *w, const PogueUpdate *u, const char *program, co
     sigfillset(&all);
     sigprocmask(SIG_BLOCK, &all, &before);
     bool good = !told_to_stop && swap(w, new);
+    /* One that was started since it was looked for runs from the old folder, which is deleted next: then that goes back.
+     * The old one is where the new one was, or in old after a swap in two steps. */
+    Work was = *w;
+    char old[PATH_MAX];
+    struct stat s;
+    bool apart = good && lstat(new, &s) && errno == ENOENT;
+    if (good && put(was.folder, sizeof was.folder, apart ? "%s/old" : "%s", apart ? w->beside : new) && put(old, sizeof old, "%s/%s", was.folder, program) && is_running(&was, old)) {
+        good = false;
+        if (apart ? rename(w->folder, new) || rename(was.folder, w->folder) : !swap(w, new)) say(w, "%s is in %s now: move it back", w->folder, was.folder);
+        else say(w, "%s is running: close it first", w->name);
+    }
     sigprocmask(SIG_SETMASK, &before, NULL);
     if (!good) return false;
     say(w, "%s: %s is now %s", own, u->version, tag);

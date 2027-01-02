@@ -5,13 +5,33 @@
  *                                                           "-", and makes MADE.NUMBER. A line for each: "made", or why it can't be used */
 #include "pogue_update.c"
 
+/* A list of downloads as it is in the signed list: between quotes, each line's end written as \n. Null if it can't be. */
+static char *as_signed(const char *file)
+{
+    FILE *f = fopen(file, "re");
+    size_t size = 0, room = 1 << 20;
+    char *text = malloc(2 * room + 3);
+    int c;
+    if (text) text[size++] = '"';
+    while (f && text && size < 2 * room && (c = getc(f)) != EOF) {
+        if (c == 0 || c == '\\' || c == '"' || c == '\r' || c == '\t') { free(text), text = NULL; break; }
+        if (c == '\n') text[size++] = '\\', c = 'n';
+        text[size++] = (char)c;
+    }
+    if (f) fclose(f);
+    if (text) text[size++] = '"', text[size] = 0;
+    return text;
+}
+
 int main(int argc, char **argv)
 {
     char why[WHY], made[PATH_MAX], sum[65];
     Step step;
     if (argc == 7 && !strcmp(argv[1], "find")) {
         put(step.to, TAG, "%s", argv[5]);
-        if (find_step(argv[2], argv[3], argv[4], &step)) printf("%s %s %s\n", step.from, step.sum, contents(argv[2], argv[6], sum) ? sum : "-");
+        char *list = as_signed(argv[2]);
+        if (find_step(argv[2], argv[3], argv[4], &step)) printf("%s %s %s\n", step.from, step.sum, list && contents(list, argv[6], sum) ? sum : "-");
+        free(list);
         return 0;
     }
     if (argc < 7) return 2;

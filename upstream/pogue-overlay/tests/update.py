@@ -8,8 +8,10 @@ usage: tests/update.py                                all the checks, several at
        tests/update.py --runner NAME PROGRAM FOLDER [SUMS]
                                                       a real runner, built as an older release: FOLDER is as in its release, and PROGRAM
                                                       where it is in that; SUMS is the file with its checksums. A copy of it is updated to a
-                                                      release made up here"""
-import concurrent.futures, hashlib, http.server, io, json, os, random, re, shutil, signal, socketserver, ssl, subprocess, sys, tarfile, tempfile, threading, time
+                                                      release made up here. Its updater has to take the key of these tests, which no
+                                                      released one does: built with -DPOGUE_UPDATE_TEST_KEY='"KEY"'
+       tests/update.py --key                          that KEY"""
+import base64, concurrent.futures, hashlib, http.server, io, json, os, random, re, shutil, signal, socketserver, ssl, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,13 +20,30 @@ ARCH = "aarch64" if os.uname().machine == "aarch64" else "x86_64"
 FILE = f"try-pogue-{ARCH}.tar.xz"
 REPO = "/geoffwoollams/try-pogue/releases"
 LIST = "SHA256SUMS"
+SIGNED = "https://raw.githubusercontent.com/geoffwoollams/pogue-data/main/signed.txt"
 FILES = "https://release-assets.githubusercontent.com/"
 run = lambda *a, **k: subprocess.run([str(x) for x in a], check=True, **k)
+
+# ---- the key of the tests: everybody has it, and only an updater built here takes it
+def make_key(seed, name):
+    pem = WORK / name
+    pem.write_text("-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n" % base64.b64encode(bytes.fromhex("302e020100300506032b657004220420") + seed).decode())
+    return pem, subprocess.run(["openssl", "pkey", "-in", pem, "-pubout", "-outform", "DER"], stdout=subprocess.PIPE, check=True).stdout[-32:].hex()
+KEY, PUBLIC = make_key(hashlib.sha256(b"tests/update.py").digest(), "signing-key")
+OTHER_KEY, _ = make_key(hashlib.sha256(b"somebody else").digest(), "other-key")
+def sign(body, key=None, context=b"pogue signed list 1\n"):
+    """The signed list with this in it."""
+    with tempfile.TemporaryDirectory(dir=WORK) as d:
+        (Path(d) / "in").write_bytes(context + body)
+        run("openssl", "pkeyutl", "-sign", "-inkey", key or KEY, "-rawin", "-in", Path(d) / "in", "-out", Path(d) / "out")
+        return b"pogue-signed-list 1\nsignature %s\n\n" % (Path(d) / "out").read_bytes().hex().encode() + body
+def body(lists, files=(), number=1):
+    return json.dumps({"format": 1, "number": number, "made": 1, "files": list(files), "lists": lists}, ensure_ascii=False, separators=(",", ":")).encode()
 
 # ---- the programs, one for each release
 def updater():
     out = Path(os.environ.get("UPDATER", WORK / "updater.o"))
-    if not out.exists(): run("cc", "-std=c11", "-O1", "-Wall", "-Wextra", *os.environ.get("CFLAGS", "").split(), "-c", "-o", out, HERE / "../update/pogue_update.c")
+    if not out.exists(): run("cc", "-std=c11", "-O1", "-Wall", "-Wextra", *os.environ.get("CFLAGS", "").split(), f'-DPOGUE_UPDATE_TEST_KEY="{PUBLIC}"', "-c", "-o", out, HERE / "../update/pogue_update.c")
     return out
 def program(version, where="try-pogue"):
     out = WORK / f"bin/{version}-{where.replace('/', '-')}"
@@ -64,7 +83,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
         url = f"https://{self.host}{self.path}"
         asked.append(url if self.command == "GET" else f"HEAD {url}")
         time.sleep(waits.get(url, 0))
-        status, heads, body = answers.get(url, (404, {}, b"Not Found"))
+        status, heads, body = answers.get(url) or (signed_now() if url == SIGNED else (404, {}, b"Not Found"))
         self.send_response(status)
         for k, v in heads.items(): self.send_header(k, v)
         if "Content-Length" not in heads and "Transfer-Encoding" not in heads: self.send_header("Content-Length", str(len(body)))
@@ -110,6 +129,21 @@ server = Server(("127.0.0.1", 0), Proxy)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 def leads(to, status=302): return status, {"Location": to}, b""
+def as_list():
+    """The list of downloads that goes with the releases here: an entry for each archive in a release's checksums, and what those say is in it."""
+    lines = []
+    for url, (status, _, text) in sorted(answers.items()):
+        found = re.fullmatch(re.escape(FILES) + r"([^/]+)/" + re.escape(LIST) + r"\?.*", url)
+        for line in text.decode(errors="replace").split("\n") if found and status == 200 else ():
+            entry = re.fullmatch(r"([0-9a-f]{64}) [ *](\S+\.tar\.xz)", line)
+            if entry: lines.append(f"runtime {found[1]} {entry[1]} 0 https://github.com{REPO}/download/{found[1]}/{entry[2]}")
+            elif not re.match(r"[0-9a-f]{64} ", line): lines.append(line)
+    return "# made up\n" + "\n".join(lines) + "\n"
+signed_made = {}
+def signed_now():
+    text = body({"downloads_try.txt": as_list()})
+    if text not in signed_made: signed_made[text] = sign(text)
+    return 200, {}, signed_made[text]
 def contents_line(data):
     """What a list says is in this .xz."""
     return f"#contents {hashlib.sha256(data).hexdigest()} {hashlib.sha256(subprocess.run(['xz', '-dc'], input=data, stdout=subprocess.PIPE, check=True).stdout).hexdigest()}\n"
@@ -186,7 +220,7 @@ def updates():
     is_("the folder's mode", folder.stat().st_mode & 0o777, 0o750)
     is_("saves", (folder.parent / "saves/one").read_text(), "mine")
     clean(folder)
-    is_("asked", asked, [f"https://github.com{REPO}/latest", f"https://github.com{REPO}/download/try-pogue10/SHA256SUMS", SUMS("try-pogue10"),
+    is_("asked", asked, [f"https://github.com{REPO}/latest", SIGNED,
                          f"https://github.com{REPO}/download/try-pogue10/{FILE}", ARCHIVE("try-pogue10")])
     asked.clear()
     stays(folder, f"{folder}/try-pogue is up to date (try-pogue10)", 0)
@@ -219,8 +253,34 @@ def damaged_downloads():
     stays(folder, "GitHub can't be reached")
     other = "0" * 64 + "  other.tar.xz\n"
     for sums in b"", b"<html>", other.encode(), f"abc  {FILE}\n".encode(), f"{hashlib.sha256(data).hexdigest()}  x{FILE}\n".encode():
-        release("try-pogue3", data, sums); stays(folder, f"try-pogue3 has no {FILE} to download")
+        release("try-pogue3", data, sums); stays(folder, f"Pogue's signed list doesn't name its {FILE} yet")
     release("try-pogue3", b"not an archive"); stays(folder, "try-pogue3 can't be unpacked")
+
+@check
+def only_what_is_signed():
+    folder = place(); data = archive("try-pogue3"); sum = hashlib.sha256(data).hexdigest(); address = f"https://github.com{REPO}/download/try-pogue3/{FILE}"
+    entry = f"runtime try-pogue3 {sum} 0 {address}"; other = "aarch64" if ARCH == "x86_64" else "x86_64"
+    def lists(text, files=(), **k): release("try-pogue3", data); answers[SIGNED] = 200, {}, text if isinstance(text, bytes) else sign(body({"downloads_try.txt": text}, files), **k)
+    def file(name="try-pogue", version="try-pogue3", arch=ARCH, sha256=sum): return {"name": name, "version": version, "arch": arch, "sha256": sha256, "size": len(data)}
+    good = sign(body({"downloads_try.txt": entry + "\n"})); start = good.index(b"\n\n") + 2
+    # nobody's, somebody else's, for something else, or changed since
+    unreadable = [b"", b"<html>", good[start:], b"pogue-signed-list 1\n\n" + good[start:], good.replace(b"signature ", b"signature 00", 1), good + b" ", good[:-1], good.replace(b"list 1", b"list 2", 1),
+                  sign(body({"downloads_try.txt": entry}), key=OTHER_KEY), sign(body({"downloads_try.txt": entry}), context=b""), sign(body({"downloads_try.txt": entry}).replace(b'"format":1', b'"format":2')),
+                  *(good[:i] + bytes([good[i] ^ 1]) + good[i + 1:] for i in (30, 100, start, start + 40, len(good) - 2))]
+    for text in unreadable: lists(text); asked.clear(); stays(folder, "Pogue's signed list can't be read, so nothing was changed"); is_("nothing is fetched", [a for a in asked if FILE in a], [])
+    release("try-pogue3", data); answers[SIGNED] = 404, {}, b""; stays(folder, "GitHub doesn't have it")
+    # signed, but this release isn't in it: another one, another file, a line that is none
+    unnamed = ["", "# " + entry, entry.replace("try-pogue3", "try-pogue4"), entry.replace("try-pogue3 ", "try-pogue30 "), entry.replace(FILE, FILE.replace(ARCH, other)), entry.replace("/try-pogue/", "/other-pogue/"),
+               entry.replace(address, address + ".sig"), entry.replace(address, address + "/x"), entry.replace(sum, sum[:-1]), entry.replace(sum, sum.upper()), entry.replace(" 0 ", "\t0 "), f"runtime x try-pogue3 {sum} 0 {address}",
+               f"#contents {sum} {sum}", entry.replace(f" {address}", f"\n{address}"), entry.replace("runtime ", "# x\truntime ")]
+    for text in unnamed: lists(text + "\n"); asked.clear(); stays(folder, f"try-pogue3 is out, but Pogue's signed list doesn't name its {FILE} yet"); is_("nothing is fetched", [a for a in asked if FILE in a], [])
+    for files in [file("other-pogue")], [file(version="try-pogue4")], [file(arch=other)], [file(sha256="x")]: lists("", files); stays(folder, "signed list doesn't name")
+    # named with another checksum: what GitHub has isn't it
+    for text, files in (entry.replace(sum, "0" * 64), ()), ("", [file(sha256="0" * 64)]): lists(text, files); stays(folder, "the download is damaged")
+    # and named: among others, with more addresses, at the list's end, or as a file of its own
+    for i, (text, files) in enumerate([(entry, ()), (f"# x\nruntime try-pogue2 {'0' * 64} 0 {address.replace('pogue3', 'pogue2')}\nruntime/arm64 try-pogue3 {'1' * 64} 0 {address.replace(ARCH, other)}\nruntime try-pogue3 {sum} 0 https://example.com/x {address} https://example.com/y\n", ()),
+                                       ("say \"x\" \\n\n" + entry + "\n", [file("other-pogue", sha256="0" * 64)]), ("", [file("pogue", "1.0", sha256="1" * 64), file()])]):
+        lists(text, files); says(update(place(folder=f"named {i}")), 0, "is now try-pogue3")
 
 @check
 def answers_from_github():
@@ -240,16 +300,16 @@ def leading_elsewhere():
     folder = place(); data = archive("try-pogue3"); base = f"https://github.com{REPO}"
     for to in "https://example.com/x", "http://github.com/x", "https://github.com.example.com/x", "https://github.com@example.com/x", "https://github.com:444/x", \
               "https://xgithubusercontent.com/x", "https://.githubusercontent.com.example.com/", "file:///etc/passwd", "ftp://github.com/x":
-        for at in "latest", "download/try-pogue3/SHA256SUMS", f"download/try-pogue3/{FILE}":
-            release("try-pogue3", data); answers[f"{base}/{at}"] = leads(to); answers["https://example.com/x"] = 200, {}, data
+        for at in f"{base}/latest", SIGNED, f"{base}/download/try-pogue3/{FILE}":
+            release("try-pogue3", data); answers["https://example.com/x"] = 200, {}, signed_now()[2] if at == SIGNED else data; answers[at] = leads(to)
             asked.clear(); stays(folder, "leads somewhere else")
-            is_("nobody else is asked", [a for a in asked if "github.com/geoff" not in a and "release-assets.githubusercontent.com" not in a], [])
+            is_("nobody else is asked", [a for a in asked if "github.com/geoff" not in a and "release-assets.githubusercontent.com" not in a and a != SIGNED], [])
 
 @check
 def too_large():
     folder = place(); release("try-pogue3", archive("try-pogue3"))
     answers[ARCHIVE("try-pogue3")] = 200, {"Content-Length": str(3 << 30)}, b"x"; stays(folder, "too large")
-    answers[SUMS("try-pogue3")] = 200, {"Transfer-Encoding": "chunked"}, b""; stays(folder, "too large")
+    answers[SIGNED] = 200, {"Transfer-Encoding": "chunked"}, b""; stays(folder, "too large")
 
 @check
 def no_network():
@@ -271,6 +331,7 @@ def wrong_archives():
         ("can't be unpacked", {"more": [info("../../../outside")]}), ("can't be unpacked", {"more": [info("mods/../../../../outside")]}),
         ("doesn't belong there", {"more": [info("l", tarfile.SYMTYPE, "../x")]}), ("doesn't belong there", {"more": [info("l", tarfile.SYMTYPE, "/etc")]}),
         ("doesn't belong there", {"more": [info("mods/a/l", tarfile.SYMTYPE, "../../x/../..")]}), ("doesn't belong there", {"more": [info("pipe", tarfile.FIFOTYPE)]}),
+        ("doesn't belong there", {"more": [info("mods/a/l", tarfile.SYMTYPE, "../.."), info("mods/a/m", tarfile.SYMTYPE, "l/../..")]}),
         ("", {"more": [info("l", tarfile.SYMTYPE, str(WORK)), info("l/outside")]}), ("can't be unpacked", {"more": [info("l", tarfile.LNKTYPE, "../../../../etc/passwd")]}),
         ("has no try-pogue in it", {"change": drop}), ("doesn't run on this computer", {"change": foreign}),
         ("isn't try-pogue3", {"change": lambda f: f.update({"try-pogue": program("try-pogue4")})}), ("isn't try-pogue3", {"change": lambda f: f.update({"try-pogue": program("try-pogue1")})}),
@@ -278,8 +339,8 @@ def wrong_archives():
         ("has no try-pogue in it", {"change": lambda f: f.update({"try-pogue": "/bin/true"})}),
     ]:
         release("try-pogue3", archive("try-pogue3", **kw)); stays(folder, text); is_("outside", outside.exists(), False)
-    # (tar takes the first / away: it stays inside)
-    release("try-pogue3", archive("try-pogue3", more=[info(str(outside))])); update(folder); is_("outside", outside.exists(), False); clean(folder)
+    # (tar takes the first / away: it stays inside; and a link may end at another)
+    release("try-pogue3", archive("try-pogue3", more=[info(str(outside)), info("mods/a/l", tarfile.SYMTYPE, "../link")])); says(update(folder), 0, "is now try-pogue3"); is_("outside", outside.exists(), False); clean(folder)
 
 @check
 def the_players_files():
@@ -501,9 +562,19 @@ def delta_of_one_step():
     is_("says", r.stderr.splitlines()[:2], ["try-pogue: looking for the newest release", "try-pogue: downloading what changed from try-pogue2 to try-pogue3"])
     is_("times", {p.lstat().st_mtime for p in folder.rglob("*") if p.is_file()}, {0})
     base = f"https://github.com{REPO}"
-    is_("asked", asked, [f"{base}/latest", f"{base}/download/try-pogue3/SHA256SUMS", SUMS("try-pogue3"), f"HEAD {base}/download/try-pogue3/{FILE}", "HEAD " + ARCHIVE("try-pogue3"),
+    is_("asked", asked, [f"{base}/latest", SIGNED, f"{base}/download/try-pogue3/SHA256SUMS", SUMS("try-pogue3"), f"HEAD {base}/download/try-pogue3/{FILE}", "HEAD " + ARCHIVE("try-pogue3"),
         f"HEAD {base}/download/try-pogue3/{DELTA('try-pogue2')}", "HEAD " + DELTAS("try-pogue2", "try-pogue3"), f"{base}/download/try-pogue3/{DELTA('try-pogue2')}", DELTAS("try-pogue2", "try-pogue3")])
     is_("the same", state(folder) == state(place(folder="whole", data=b)), True)
+
+@check
+def delta_for_a_file_of_the_signed_list():
+    a, b, d = pair(big=1 << 20); full = hashlib.sha256(b).hexdigest(); inside = contents_line(b).split()[2]; base = {"name": "try-pogue", "version": "try-pogue3", "arch": ARCH, "sha256": full, "size": len(b)}
+    def lists(text="", **more): release("try-pogue3", b, deltas={"try-pogue2": d}); answers[SIGNED] = 200, {}, sign(body({"downloads_try.txt": text}, [{**base, **more}]))
+    lists(contents=inside); with_delta(place(data=a), "is now try-pogue3")
+    folder = place(folder="none", data=a)
+    for more in {}, {"contents": inside[:-1]}, {"contents": inside.upper()}, {"inside": inside}: lists(**more); without_delta(folder, None, a)
+    lists(f"#contents {full} {'0' * 64}\n", contents=inside); without_delta(folder, None, a)       # two that differ
+    lists(contents="0" * 64); without_delta(folder, "it doesn't make try-pogue3)", a)
 
 @check
 def delta_in_a_folder_of_the_archive():
@@ -811,7 +882,7 @@ def looking_before_a_release():
     is_("all is there", look(), (0, "", "")); real = {t: shutil.which(t) for t in ("curl", "cc", "zstd", "xz", "tar", "sha256sum", "env", "python3")}
     for without in "curl", "cc", "zstd", "xz":
         path = Path(tempfile.mkdtemp(dir=WORK)); [(path / t).symlink_to(at) for t, at in real.items() if t != without]; is_(f"no {without}", look(path=path), (1, "", f"release_deltas.py: install {without} first: the deltas are made with it\n"))
-    for without in "make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c":
+    for without in "make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c", "tweetnacl.c", "tweetnacl.h":
         to = WORK / f"without {without}"; shutil.copytree(HERE / "../update", to); (to / without).unlink(); is_(f"no {without}", look(to), (1, "", f"release_deltas.py: {to} is too old: it has no {without}\n"))
 
 @check
@@ -908,6 +979,7 @@ def a_real_runner(name, where, given, sums="SHA256SUMS"):
     is_("the new one", state(folder) == new, True); is_("a save", (kept / "save").read_text(), "mine"); clean(folder)
     print(err, end="")
 
+if sys.argv[1:] == ["--key"]: print(PUBLIC); shutil.rmtree(WORK, ignore_errors=True); sys.exit()
 if sys.argv[1:2] == ["--pair"]:
     pair_ = sys.argv[2:]; checks[:] = [lambda: a_real_pair(*pair_)]; checks[0].__name__ = "a real pair"; sys.argv[1:] = ["=a real pair"]
 if sys.argv[1:2] == ["--runner"]:

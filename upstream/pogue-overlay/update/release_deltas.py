@@ -151,7 +151,7 @@ def work_on(a, files, work, made):
     part.replace(a.folder / "SHA256SUMS")
 
 def look():
-    files = [f for f in ("make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c") if not (HERE / f).is_file()]
+    files = [f for f in ("make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c", "tweetnacl.c", "tweetnacl.h") if not (HERE / f).is_file()]
     programs = [p for p in ("curl", "cc", "zstd", "xz", "tar", "sha256sum") if not shutil.which(p)]
     if files: raise Wrong(f"{HERE} is too old: it has no {', '.join(files)}")
     if programs: raise Wrong(f"install {', '.join(programs)} first: the deltas are made with it")
